@@ -1143,6 +1143,7 @@ dependencies = [
  "hex",
  "rayon",
  "rscue-core",
+ "rscue-loader",
  "rscue-parser",
  "rustc-hash",
  "semver",

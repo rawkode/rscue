@@ -1,0 +1,350 @@
+//! In-process mock OCI Distribution registry for tests (`test-support` feature).
+//!
+//! Serves CUE module artifacts (`manifests`, `blobs`, `tags/list`) over plain HTTP on
+//! `127.0.0.1`, optionally behind a Bearer token challenge, and records every request line.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use sha2::{Digest, Sha256};
+
+use crate::registry::{CUE_MODULE_ARTIFACT_TYPE, CUE_MODULE_FILE_MEDIA_TYPE, ZIP_MEDIA_TYPE};
+
+const MANIFEST_MEDIA_TYPE: &str = "application/vnd.oci.image.manifest.v1+json";
+const IO_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_BODY_BYTES: u64 = 16 * 1024 * 1024;
+
+#[derive(Default)]
+struct State {
+    /// `(repository, digest)` → blob bytes.
+    blobs: HashMap<(String, String), Vec<u8>>,
+    /// `(repository, tag or digest)` → manifest JSON.
+    manifests: HashMap<(String, String), Vec<u8>>,
+    bearer_token: Option<String>,
+    requests: Vec<String>,
+}
+
+/// A mock OCI registry listening on an ephemeral `127.0.0.1` port; shut down on drop.
+pub struct MockRegistry {
+    addr: SocketAddr,
+    state: Arc<Mutex<State>>,
+    shutdown: Arc<AtomicBool>,
+    accept_thread: Option<JoinHandle<()>>,
+}
+
+impl MockRegistry {
+    /// Starts the registry on a background thread.
+    pub fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock registry");
+        let addr = listener.local_addr().expect("mock registry address");
+        let state = Arc::new(Mutex::new(State::default()));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let accept_thread = {
+            let (state, shutdown) = (Arc::clone(&state), Arc::clone(&shutdown));
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    if shutdown.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if let Ok(stream) = stream {
+                        let state = Arc::clone(&state);
+                        std::thread::spawn(move || {
+                            let _ = serve(stream, addr, &state);
+                        });
+                    }
+                }
+            })
+        };
+        Self {
+            addr,
+            state,
+            shutdown,
+            accept_thread: Some(accept_thread),
+        }
+    }
+
+    /// `127.0.0.1:<port>`, usable directly in `CUE_REGISTRY` (localhost defaults to insecure).
+    pub fn host(&self) -> String {
+        self.addr.to_string()
+    }
+
+    /// Requires `Authorization: Bearer <token>`, issued anonymously by the `/token` realm.
+    pub fn require_bearer_token(&self, token: &str) {
+        self.lock().bearer_token = Some(token.to_owned());
+    }
+
+    /// Stores a CUE module artifact at `repository:tag`. `files` must contain `cue.mod/module.cue`.
+    pub fn push_module<K: AsRef<str>, V: AsRef<[u8]>>(
+        &self,
+        repository: &str,
+        tag: &str,
+        files: &[(K, V)],
+    ) {
+        let module_file = files
+            .iter()
+            .find(|(name, _)| name.as_ref() == "cue.mod/module.cue")
+            .map(|(_, bytes)| bytes.as_ref().to_vec())
+            .expect("module files must include cue.mod/module.cue");
+        let mut zip_bytes = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut zip_bytes));
+            for (name, bytes) in files {
+                zip.start_file(name.as_ref(), zip::write::SimpleFileOptions::default())
+                    .expect("zip entry");
+                zip.write_all(bytes.as_ref()).expect("zip write");
+            }
+            zip.finish().expect("zip finish");
+        }
+        let config = b"{}".to_vec();
+        let mut state = self.lock();
+        let mut descriptor = |media_type: &str, bytes: Vec<u8>| {
+            let digest = sha256_digest(&bytes);
+            let size = bytes.len();
+            state
+                .blobs
+                .insert((repository.to_owned(), digest.clone()), bytes);
+            serde_json::json!({ "mediaType": media_type, "digest": digest, "size": size })
+        };
+        let manifest = serde_json::json!({
+            "schemaVersion": 2,
+            "mediaType": MANIFEST_MEDIA_TYPE,
+            "config": descriptor(CUE_MODULE_ARTIFACT_TYPE, config),
+            "layers": [
+                descriptor(ZIP_MEDIA_TYPE, zip_bytes),
+                descriptor(CUE_MODULE_FILE_MEDIA_TYPE, module_file),
+            ],
+        })
+        .to_string()
+        .into_bytes();
+        let digest = sha256_digest(&manifest);
+        state
+            .manifests
+            .insert((repository.to_owned(), digest), manifest.clone());
+        state
+            .manifests
+            .insert((repository.to_owned(), tag.to_owned()), manifest);
+    }
+
+    /// Request lines received so far, as `"<METHOD> <target>"`.
+    pub fn requests(&self) -> Vec<String> {
+        self.lock().requests.clone()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Drop for MockRegistry {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(self.addr);
+        if let Some(handle) = self.accept_thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn sha256_digest(bytes: &[u8]) -> String {
+    format!("sha256:{}", hex::encode(Sha256::digest(bytes)))
+}
+
+struct Response {
+    status: &'static str,
+    headers: Vec<(&'static str, String)>,
+    body: Vec<u8>,
+}
+
+impl Response {
+    fn new(status: &'static str, content_type: &str, body: Vec<u8>) -> Self {
+        Self {
+            status,
+            headers: vec![("Content-Type", content_type.to_owned())],
+            body,
+        }
+    }
+
+    fn not_found() -> Self {
+        Self::new(
+            "404 Not Found",
+            "application/json",
+            br#"{"errors":[{"code":"NOT_FOUND"}]}"#.to_vec(),
+        )
+    }
+}
+
+fn serve(stream: TcpStream, addr: SocketAddr, state: &Mutex<State>) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    stream.set_write_timeout(Some(IO_TIMEOUT))?;
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line)? == 0 {
+        return Ok(());
+    }
+    let mut parts = request_line.split_whitespace();
+    let (method, target) = (
+        parts.next().unwrap_or_default().to_owned(),
+        parts.next().unwrap_or_default().to_owned(),
+    );
+    let mut authorization = None;
+    let mut content_length = 0u64;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 || line == "\r\n" {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            let value = value.trim().to_owned();
+            match name.trim().to_ascii_lowercase().as_str() {
+                "authorization" => authorization = Some(value),
+                "content-length" => content_length = value.parse().unwrap_or(0),
+                _ => {}
+            }
+        }
+    }
+    // Request bodies are not used yet; drain (bounded) so the client sees a clean response.
+    std::io::copy(
+        &mut reader.by_ref().take(content_length.min(MAX_BODY_BYTES)),
+        &mut std::io::sink(),
+    )?;
+
+    let response = {
+        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.requests.push(format!("{method} {target}"));
+        route(&state, addr, &target, authorization.as_deref())
+    };
+    let mut stream = stream;
+    write!(
+        stream,
+        "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        response.status,
+        response.body.len()
+    )?;
+    for (name, value) in &response.headers {
+        write!(stream, "{name}: {value}\r\n")?;
+    }
+    stream.write_all(b"\r\n")?;
+    if method != "HEAD" {
+        stream.write_all(&response.body)?;
+    }
+    stream.flush()
+}
+
+/// An OCI Distribution v2 endpoint under `/v2/`, split into repository and reference.
+enum Endpoint<'a> {
+    Ping,
+    Manifest {
+        repository: &'a str,
+        reference: &'a str,
+    },
+    Blob {
+        repository: &'a str,
+        digest: &'a str,
+    },
+    Tags {
+        repository: &'a str,
+    },
+}
+
+impl<'a> Endpoint<'a> {
+    /// Parses the path after `/v2/`. References never contain `/`, so the endpoint kind is read
+    /// from the end; repository names may themselves contain `manifests` or `blobs` elements.
+    fn parse(rest: &'a str) -> Option<Self> {
+        if rest.is_empty() {
+            return Some(Self::Ping);
+        }
+        if let Some(repository) = rest.strip_suffix("/tags/list") {
+            return Some(Self::Tags { repository });
+        }
+        let (head, reference) = rest.rsplit_once('/')?;
+        if let Some(repository) = head.strip_suffix("/manifests") {
+            return Some(Self::Manifest {
+                repository,
+                reference,
+            });
+        }
+        let repository = head.strip_suffix("/blobs")?;
+        Some(Self::Blob {
+            repository,
+            digest: reference,
+        })
+    }
+
+    fn repository(&self) -> &'a str {
+        match self {
+            Self::Ping => "",
+            Self::Manifest { repository, .. }
+            | Self::Blob { repository, .. }
+            | Self::Tags { repository } => repository,
+        }
+    }
+}
+
+fn route(state: &State, addr: SocketAddr, target: &str, authorization: Option<&str>) -> Response {
+    let path = target.split_once('?').map_or(target, |(p, _)| p);
+    if path == "/token" {
+        let token = state.bearer_token.clone().unwrap_or_default();
+        let body = serde_json::json!({ "token": token, "expires_in": 300 });
+        return Response::new("200 OK", "application/json", body.to_string().into_bytes());
+    }
+    let Some(endpoint) = path.strip_prefix("/v2/").and_then(Endpoint::parse) else {
+        return Response::not_found();
+    };
+    if let Some(token) = &state.bearer_token
+        && authorization != Some(format!("Bearer {token}").as_str())
+    {
+        let mut response = Response::new("401 Unauthorized", "application/json", Vec::new());
+        response.headers.push((
+            "WWW-Authenticate",
+            format!(
+                "Bearer realm=\"http://{addr}/token\",service=\"mock\",scope=\"repository:{}:pull\"",
+                endpoint.repository()
+            ),
+        ));
+        return response;
+    }
+    match endpoint {
+        Endpoint::Ping => Response::new("200 OK", "application/json", b"{}".to_vec()),
+        Endpoint::Manifest {
+            repository,
+            reference,
+        } => match state
+            .manifests
+            .get(&(repository.to_owned(), reference.to_owned()))
+        {
+            Some(manifest) => {
+                let mut response = Response::new("200 OK", MANIFEST_MEDIA_TYPE, manifest.clone());
+                response
+                    .headers
+                    .push(("Docker-Content-Digest", sha256_digest(manifest)));
+                response
+            }
+            None => Response::not_found(),
+        },
+        Endpoint::Blob { repository, digest } => {
+            match state.blobs.get(&(repository.to_owned(), digest.to_owned())) {
+                Some(blob) => Response::new("200 OK", "application/octet-stream", blob.clone()),
+                None => Response::not_found(),
+            }
+        }
+        Endpoint::Tags { repository } => {
+            let mut tags: Vec<&str> = state
+                .manifests
+                .keys()
+                .filter(|(repo, reference)| repo == repository && !reference.starts_with("sha256:"))
+                .map(|(_, tag)| tag.as_str())
+                .collect();
+            if tags.is_empty() {
+                return Response::not_found();
+            }
+            tags.sort_unstable();
+            let body = serde_json::json!({ "name": repository, "tags": tags });
+            Response::new("200 OK", "application/json", body.to_string().into_bytes())
+        }
+    }
+}

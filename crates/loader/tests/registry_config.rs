@@ -1,0 +1,308 @@
+//! `CUE_REGISTRY` `inline:` / `file:` / simple configuration parity with Go `cue`
+//! (`cuelang.org/go/mod/modconfig`, `internal/mod/modresolve`).
+
+use rscue_loader::{CueRegistryConfig, RegistryLocation};
+
+fn loc(scheme: &'static str, host: &str, repository: &str, tag: &str) -> RegistryLocation {
+    RegistryLocation {
+        scheme,
+        host: host.to_owned(),
+        repository: repository.to_owned(),
+        tag: tag.to_owned(),
+    }
+}
+
+#[test]
+fn inline_config_routes_longest_module_prefix() {
+    let cfg = CueRegistryConfig::parse(
+        r#"inline:
+defaultRegistry: registry: "registry.somewhere"
+moduleRegistries: {
+	"example.com": registry: "r1.example/a/b+insecure"
+	"example.com/foo": registry: "r2.example/xxx"
+	"other.org": registry: "none"
+}"#,
+    )
+    .unwrap();
+
+    assert_eq!(
+        cfg.resolve("example.com/foo/bar", "v0.1.0"),
+        Some(loc(
+            "https",
+            "r2.example",
+            "xxx/example.com/foo/bar",
+            "v0.1.0"
+        ))
+    );
+    assert_eq!(
+        cfg.resolve("example.com/fooey", "v0.1.0"),
+        Some(loc("http", "r1.example", "a/b/example.com/fooey", "v0.1.0"))
+    );
+    assert_eq!(
+        cfg.resolve("github.com/x/y", "v1.2.3"),
+        Some(loc(
+            "https",
+            "registry.somewhere",
+            "github.com/x/y",
+            "v1.2.3"
+        ))
+    );
+    assert_eq!(cfg.resolve("other.org/z", "v0.0.1"), None);
+}
+
+const FOO_BAR_SHA256: &str = "dbf7edcf4f2656b247021ceb4752f7f960ef4853ca10167e4a42717f4c303348";
+
+#[test]
+fn inline_config_applies_path_encodings_and_tag_prefixes() {
+    let resolve = |registry: &str| {
+        CueRegistryConfig::parse(&format!("inline:{{\"defaultRegistry\": {{{registry}}}}}"))
+            .unwrap()
+            .resolve("example.com/foo/bar", "v0.2.0")
+            .unwrap()
+    };
+
+    assert_eq!(
+        resolve(r#""registry": "r.example/mods", "prefixForTags": "cue-""#),
+        loc(
+            "https",
+            "r.example",
+            "mods/example.com/foo/bar",
+            "cue-v0.2.0"
+        )
+    );
+    assert_eq!(
+        resolve(r#""registry": "r.example/mods", "pathEncoding": "hashAsRepo""#),
+        loc(
+            "https",
+            "r.example",
+            &format!("mods/{FOO_BAR_SHA256}"),
+            "v0.2.0"
+        )
+    );
+    assert_eq!(
+        resolve(
+            r#""registry": "r.example/all", "pathEncoding": "hashAsTag", "prefixForTags": "p_""#
+        ),
+        loc(
+            "https",
+            "r.example",
+            "all",
+            &format!("p_{FOO_BAR_SHA256}-v0.2.0")
+        )
+    );
+}
+
+#[test]
+fn strip_prefix_removes_matched_module_prefix() {
+    let cfg = CueRegistryConfig::parse(
+        r#"inline:moduleRegistries: "example.com/foo": {
+	registry: "localhost:5000/repo"
+	stripPrefix: true
+}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        cfg.resolve("example.com/foo/bar", "v1.0.0"),
+        Some(loc("http", "localhost:5000", "repo/bar", "v1.0.0"))
+    );
+}
+
+#[test]
+fn empty_version_resolves_to_shared_tag_prefix() {
+    let cfg = CueRegistryConfig::parse(
+        r#"inline:defaultRegistry: {registry: "r.example", pathEncoding: "hashAsTag", prefixForTags: "x-"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        cfg.resolve("example.com/foo/bar", "").unwrap().tag,
+        format!("x-{FOO_BAR_SHA256}-")
+    );
+}
+
+#[test]
+fn file_config_is_read_from_path() {
+    let dir = std::env::temp_dir().join(format!("rscue-regcfg-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("registry.cue");
+    std::fs::write(
+        &path,
+        "// registry routing\nmoduleRegistries: \"example.com\": registry: \"r1.example+insecure\"\n",
+    )
+    .unwrap();
+
+    let cfg = CueRegistryConfig::parse(&format!("file:{}", path.display())).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    assert_eq!(
+        cfg.resolve("example.com/x", "v0.1.0"),
+        Some(loc("http", "r1.example", "example.com/x", "v0.1.0"))
+    );
+    assert_eq!(
+        cfg.resolve("cue.dev/x", "v0.1.0"),
+        Some(loc("https", "registry.cue.works", "cue.dev/x", "v0.1.0"))
+    );
+}
+
+#[test]
+fn invalid_configurations_are_rejected_like_go_cue() {
+    let cases = [
+        ("inline:registiries: {}", "registiries: field not allowed"),
+        (
+            r#"inline:defaultRegistry: {registry: "foo.com", extra: 1}"#,
+            "field not allowed",
+        ),
+        (
+            r#"inline:defaultRegistry: {pathEncoding: "path"}"#,
+            "registry: field is required",
+        ),
+        (
+            r#"inline:defaultRegistry: registry: "badhost:""#,
+            "invalid host name",
+        ),
+        (
+            r#"inline:defaultRegistry: {registry: "ok.com/a", pathEncoding: "bogus"}"#,
+            "invalid pathEncoding",
+        ),
+        (
+            r#"inline:defaultRegistry: {registry: "ok.com", prefixForTags: "-bad"}"#,
+            "invalid tag prefix",
+        ),
+        (
+            r#"inline:defaultRegistry: {registry: "ok.com/a", pathEncoding: "hashAsTag", stripPrefix: true}"#,
+            "cannot strip prefix unless using path encoding",
+        ),
+        (
+            r#"inline:defaultRegistry: {registry: "ok.com", stripPrefix: true}"#,
+            "requires a non-empty repository",
+        ),
+        (
+            r#"inline:moduleRegistries: "a.com": registry: "ok.com+insecure"
+defaultRegistry: registry: "ok.com""#,
+            "specified both as secure and insecure",
+        ),
+        (
+            "file:/nonexistent/rscue/registry.cue",
+            "cannot read registry configuration",
+        ),
+        (
+            "a.com=r1.example,a.com=r2.example",
+            "duplicate module prefix",
+        ),
+        ("r1.example+bogus", "unknown suffix"),
+        (
+            r#"inline:defaultRegistry: {registry: "none", stripPrefix: true}"#,
+            "requires a non-empty repository",
+        ),
+        (
+            r#"inline:defaultRegistry: registry: "ok.com/A""#,
+            "invalid reference syntax",
+        ),
+        (
+            r#"inline:defaultRegistry: registry: "ok.com/foo:tag""#,
+            "cannot have an associated tag or digest",
+        ),
+        ("ok.com/a/", "invalid reference syntax"),
+        ("ok.com/a//b", "invalid reference syntax"),
+        ("example.com/=r.example", "invalid module path"),
+        ("Example.com=r.example", "invalid module path"),
+        ("example=r.example", "invalid module path"),
+        ("example.com/a_=r.example", "invalid module path"),
+        (" r.example", "invalid host name"),
+        ("   ", "invalid host name"),
+        ("a.com/", "invalid reference syntax"),
+        ("a.com/+insecure", "invalid reference syntax"),
+        ("none+insecure", "invalid host name"),
+        ("localhost", "invalid host name"),
+        ("localhost/repo", "invalid host name"),
+        ("myreg", "invalid host name"),
+        ("[::1]foo", "invalid host name"),
+        ("my_org.example/foo=r.example", "invalid module path"),
+        ("example.com/con=r.example", "invalid module path"),
+        ("con.com/foo=r.example", "invalid module path"),
+        ("example.com/lpt9.x=r.example", "invalid module path"),
+    ];
+    let too_long = format!("r.example/{}", "a".repeat(256));
+    let cases = cases
+        .into_iter()
+        .chain([(too_long.as_str(), "repository name too long")]);
+    for (spec, want) in cases {
+        let err = CueRegistryConfig::parse(spec).expect_err(spec).to_string();
+        assert!(err.contains(want), "{spec}: got {err:?}, want {want:?}");
+    }
+}
+
+#[test]
+fn accepts_empty_tag_prefix_and_oci_repository_separators() {
+    let cfg = CueRegistryConfig::parse(
+        r#"inline:defaultRegistry: {registry: "ok.com/a__b-c.d/e--f", prefixForTags: ""}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        cfg.resolve("example.com/x", "v0.1.0"),
+        Some(loc(
+            "https",
+            "ok.com",
+            "a__b-c.d/e--f/example.com/x",
+            "v0.1.0"
+        ))
+    );
+}
+
+#[test]
+fn simple_specs_match_go_host_and_prefix_forms() {
+    let resolve = |spec: &str, module: &str| {
+        CueRegistryConfig::parse(spec)
+            .unwrap()
+            .resolve(module, "v0.1.0")
+    };
+
+    assert_eq!(
+        resolve("simple:", "example.com/x"),
+        Some(loc(
+            "https",
+            "registry.cue.works",
+            "example.com/x",
+            "v0.1.0"
+        ))
+    );
+    assert_eq!(
+        resolve("simple:r.example", "example.com/x"),
+        Some(loc("https", "r.example", "example.com/x", "v0.1.0"))
+    );
+    assert_eq!(
+        resolve("myreg:5000", "example.com/x"),
+        Some(loc("https", "myreg:5000", "example.com/x", "v0.1.0"))
+    );
+    assert_eq!(
+        resolve("[::1]", "example.com/x"),
+        Some(loc("http", "[::1]", "example.com/x", "v0.1.0"))
+    );
+    assert_eq!(
+        resolve("[0:0:0:0:0:0:0:1]:5000", "example.com/x"),
+        Some(loc(
+            "http",
+            "[0:0:0:0:0:0:0:1]:5000",
+            "example.com/x",
+            "v0.1.0"
+        ))
+    );
+    assert_eq!(
+        resolve(
+            r#"inline:moduleRegistries: "example.com/x": {registry: "r.example/repo", stripPrefix: true}"#,
+            "example.com/x",
+        ),
+        Some(loc("https", "r.example", "repo", "v0.1.0"))
+    );
+}
+
+#[test]
+fn accepts_go_valid_edge_cases() {
+    let max_repo = format!("r.example/{}", "a".repeat(255));
+    for spec in [
+        max_repo.as_str(),
+        "example.com/com0=r.example",
+        "example.com/con1=r.example",
+    ] {
+        CueRegistryConfig::parse(spec).unwrap_or_else(|e| panic!("{spec}: {e}"));
+    }
+}
