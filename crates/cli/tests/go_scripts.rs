@@ -66,16 +66,6 @@ const KNOWN_GAPS: &[(&str, usize, &str)] = &[
         "eval prints single-field structs with braces, not Go's `x: self: ...`",
     ),
     (
-        "modtidy_with_build_attrs",
-        23,
-        "eval accepts an injected tag that no file uses; Go rejects it",
-    ),
-    (
-        "modtidy_with_build_attrs",
-        24,
-        "eval accepts an injected tag that no file uses; Go rejects it",
-    ),
-    (
         "modtidy_with_generated_code",
         11,
         "export orders an embedded package's fields after local fields",

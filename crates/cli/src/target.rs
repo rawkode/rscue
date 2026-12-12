@@ -925,6 +925,7 @@ fn run_eval_loaded(
 ) -> Result<EvalOutput, CliError> {
     match evaluator.eval_loaded_with_fs(loaded, source_map, VecDiagnosticSink::new(), fs, options) {
         Ok(out) => Ok(out),
+        Err(rscue_evaluator::EvalError::InvalidTag { reason, .. }) => Err(CliError::Plain(reason)),
         Err(err) => {
             let diag = err.to_diagnostic();
             ctx.emit_diagnostics(&[diag], &InMemorySourceMap::new())?;

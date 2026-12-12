@@ -4742,28 +4742,45 @@ fn expr_has_bottom_test(expr_id: HirExprId, hir: &HirArena) -> bool {
     }
 }
 
+pub(crate) struct TagSpec<'a> {
+    pub name: &'a str,
+    pub ty: &'a str,
+    short: &'a str,
+    var_name: Option<&'a str>,
+}
+
+impl<'a> TagSpec<'a> {
+    pub fn parse(body: &'a str) -> Option<Self> {
+        let mut parts = body.split(',').map(str::trim);
+        let name = parts.next().filter(|s| !s.is_empty())?;
+        let mut tag = Self { name, ty: "string", short: "", var_name: None };
+        for option in parts {
+            let Some((key, value)) = option.split_once('=') else { continue };
+            match key.trim() {
+                "type" => tag.ty = value.trim(),
+                "short" => tag.short = value.trim(),
+                "var" => tag.var_name = Some(value.trim()),
+                _ => {}
+            }
+        }
+        Some(tag)
+    }
+
+    pub fn shorts(&self) -> impl Iterator<Item = &'a str> {
+        self.short.split('|').map(str::trim).filter(|x| !x.is_empty())
+    }
+}
+
 pub(crate) fn resolve_tag_attr_value(
     body: &str,
     tags: &[TagBinding],
     inject_vars: bool,
     span: Span,
 ) -> Option<VertexValue> {
-    let mut parts = body.split(',').map(str::trim);
-    let tag_name = parts.next().filter(|s| !s.is_empty())?;
-    let mut ty = "string";
-    let mut shorts: Vec<&str> = Vec::new();
-    let mut var_name: Option<&str> = None;
-
-    for opt in parts {
-        if let Some(t) = opt.strip_prefix("type=") {
-            ty = t.trim();
-        } else if let Some(s) = opt.strip_prefix("short=") {
-            shorts.extend(s.split('|').map(str::trim).filter(|x| !x.is_empty()));
-        } else if let Some(v) = opt.strip_prefix("var=") {
-            var_name = Some(v.trim());
-        }
-    }
-
+    let spec = TagSpec::parse(body)?;
+    let tag_name = spec.name;
+    let ty = spec.ty;
+    let var_name = spec.var_name;
     let mut matched_raw: Option<String> = None;
     let mut is_bool_flag = false;
 
@@ -4773,14 +4790,10 @@ pub(crate) fn resolve_tag_attr_value(
                 matched_raw = Some(value.clone());
                 break;
             }
-            TagBinding::Flag { key } if key == tag_name => {
-                if ty == "bool" {
-                    is_bool_flag = true;
-                } else {
-                    matched_raw = Some(String::new());
-                }
+            TagBinding::Flag { key } if key == tag_name && ty == "bool" => {
+                is_bool_flag = true;
             }
-            TagBinding::Flag { key } if shorts.contains(&key.as_str()) => {
+            TagBinding::Flag { key } if spec.shorts().any(|s| s == key) => {
                 matched_raw = Some(key.clone());
             }
             _ => {}

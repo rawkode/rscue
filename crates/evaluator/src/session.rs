@@ -408,6 +408,8 @@ impl CueEvaluator {
             }
         }
 
+        tags::validate(&options.tags, loaded, &parsed_files_by_id)?;
+
         // Selectors are package-local hidden fields. Parse each selector once,
         // then lower it in the lexical scope of each requested package.
         let mut selectors = Vec::new();
@@ -782,6 +784,7 @@ impl CueEvaluator {
 }
 
 mod schema;
+mod tags;
 pub use schema::{CompiledSchema, SchemaSession};
 
 struct Program {

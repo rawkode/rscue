@@ -741,3 +741,31 @@ fn match_if_checks_only_the_selected_schema_without_adding_fields() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("matchIf"));
 }
+
+#[test]
+fn tags_are_checked_against_build_conditions_and_injection_sites() {
+    let dir = FixtureDir::new("tag-use");
+    dir.write("main.cue", "package app\nenv: string @tag(env,short=prod|dev)\nx: 1\n");
+    dir.write("excluded.cue", "@if(!disabled && other)\npackage app\nflag: true\n");
+    for flags in [
+        &["-t", "prod", "-t", "disabled"][..],
+        &["-t", "env=qa", "-t", "other", "-t", "disabled"],
+    ] {
+        let mut args = vec!["export", "-e", "x"];
+        args.extend_from_slice(flags);
+        let output = run_rscue(dir.path(), &args);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, b"1\n");
+    }
+    for (tag, error) in [
+        ("staging", "tag \"staging\" not used in any file\n"),
+        ("typo=value", "no tag for \"typo\"\n"),
+        ("prod=bad", "no tag for \"prod\"\n"),
+    ] {
+        for command in ["vet", "eval", "export"] {
+            let output = run_rscue(dir.path(), &[command, "-t", tag]);
+            assert_eq!(output.status.code(), Some(1));
+            assert_eq!(String::from_utf8_lossy(&output.stderr), error);
+        }
+    }
+}
