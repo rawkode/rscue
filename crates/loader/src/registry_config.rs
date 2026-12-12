@@ -31,6 +31,15 @@ pub struct RegistryLocation {
     pub tag: String,
 }
 
+/// A registry host a configuration routes to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegistryHost {
+    /// `host[:port]`.
+    pub name: String,
+    /// Reached over plain HTTP.
+    pub insecure: bool,
+}
+
 /// How a module path maps to a repository/tag within a registry (`pathEncoding`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum PathEncoding {
@@ -135,39 +144,55 @@ impl CueRegistryConfig {
     }
 
     fn parse_simple(spec: &str) -> Result<Self, LoaderError> {
-        let spec = if spec.is_empty() {
-            DEFAULT_CUE_REGISTRY
-        } else {
-            spec
+        Self::parse_simple_with_default(spec, Some(DEFAULT_CUE_REGISTRY))
+    }
+
+    /// Parses simple `CUE_REGISTRY` syntax (`[prefix=]registry,...`) with an optional catch-all
+    /// registry for modules no prefix matches, like Go's `modresolve.ParseCUERegistry`. Without
+    /// one, the spec must name its own catch-all (as `cue login <registry>` requires).
+    pub fn parse_simple_with_default(
+        spec: &str,
+        catch_all_default: Option<&str>,
+    ) -> Result<Self, LoaderError> {
+        let spec = match (spec, catch_all_default) {
+            ("", Some(default)) => default,
+            ("", None) => return Err(config_error("no catch-all registry or default")),
+            _ => spec,
         };
         let mut module_registries: Vec<(String, RegistryTarget)> = Vec::new();
         let mut default_registry = None;
         for part in spec.split(',') {
-            if part.is_empty() {
-                return Err(config_error(format!(
-                    "empty entry in CUE_REGISTRY '{spec}'"
-                )));
-            }
-            match part.split_once('=') {
-                Some((prefix, reg)) => {
-                    if prefix.is_empty() || reg.is_empty() {
-                        return Err(config_error(format!(
-                            "invalid prefix route '{part}' in CUE_REGISTRY"
-                        )));
-                    }
+            let (prefix, registry) = match part.split_once('=') {
+                None if part.is_empty() => return Err(config_error("empty registry part")),
+                None if default_registry.is_some() => {
+                    return Err(config_error("duplicate catch-all registry"));
+                }
+                None => (None, part),
+                Some(("", _)) => return Err(config_error("empty module prefix")),
+                Some((_, "")) => return Err(config_error("empty registry reference")),
+                Some((prefix, registry)) => {
                     check_module_prefix(prefix)?;
                     if module_registries.iter().any(|(p, _)| p == prefix) {
                         return Err(config_error(format!("duplicate module prefix {prefix:?}")));
                     }
-                    module_registries.push((prefix.to_owned(), parse_registry(reg)?));
+                    (Some(prefix), registry)
                 }
-                None if default_registry.is_some() => {
-                    return Err(config_error("duplicate catch-all registry in CUE_REGISTRY"));
-                }
-                None => default_registry = Some(parse_registry(part)?),
+            };
+            let target = parse_registry(registry)
+                .map_err(|e| prefixed(e, &format!("invalid registry {registry:?}")))?;
+            match prefix {
+                Some(prefix) => module_registries.push((prefix.to_owned(), target)),
+                None => default_registry = Some(target),
             }
         }
-        Self::build(module_registries, default_registry)
+        let default_registry = match (default_registry, catch_all_default) {
+            (Some(target), _) => target,
+            (None, Some(default)) => parse_registry(default).map_err(|e| {
+                prefixed(e, &format!("invalid catch-all registry {default:?}"))
+            })?,
+            (None, None) => return Err(config_error("no default catch-all registry provided")),
+        };
+        Self::build(module_registries, Some(default_registry))
     }
 
     fn build(
@@ -197,6 +222,21 @@ impl CueRegistryConfig {
             module_registries,
             default_registry,
         })
+    }
+
+    /// Every host modules can resolve to, sorted by name (Go `Resolver.AllHosts`).
+    pub fn hosts(&self) -> Vec<RegistryHost> {
+        let mut hosts: Vec<RegistryHost> = std::iter::once(&self.default_registry)
+            .chain(self.module_registries.iter().map(|(_, target)| target))
+            .filter(|target| !target.none)
+            .map(|target| RegistryHost {
+                name: target.host.clone(),
+                insecure: target.insecure,
+            })
+            .collect();
+        hosts.sort_by(|a, b| a.name.cmp(&b.name));
+        hosts.dedup_by(|a, b| a.name == b.name);
+        hosts
     }
 
     /// Resolves `(base_module, version)` to an OCI registry location, returning `None` if `none` matched.
@@ -327,16 +367,14 @@ fn parse_registry(raw: &str) -> Result<RegistryTarget, LoaderError> {
     let (host, repository) = addr.split_once('/').unwrap_or((addr, ""));
     if !is_valid_host(host) {
         return Err(config_error(format!(
-            "invalid host name {host:?} in registry {raw:?}"
+            "invalid host name {host:?} in registry"
         )));
     }
     if repository.contains([':', '@']) {
         return Err(config_error("cannot have an associated tag or digest"));
     }
     if repository.len() > MAX_REPOSITORY_LEN {
-        return Err(config_error(format!(
-            "invalid registry {raw:?}: repository name too long"
-        )));
+        return Err(config_error("repository name too long"));
     }
     if addr.contains('/') && !is_valid_repository(repository) {
         return Err(config_error(format!("invalid reference syntax ({addr:?})")));
@@ -347,7 +385,7 @@ fn parse_registry(raw: &str) -> Result<RegistryTarget, LoaderError> {
         None => is_default_insecure_host(host),
         Some(other) => {
             return Err(config_error(format!(
-                "unknown suffix ({other:?}), need +insecure, +secure or no suffix"
+                "unknown suffix ({other:?}), need +insecure, +secure or no suffix)"
             )));
         }
     };
