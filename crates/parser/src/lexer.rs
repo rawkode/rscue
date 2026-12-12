@@ -516,21 +516,18 @@ impl<'src> CueLexer<'src> {
         diags: &mut D,
     ) -> Token<'src> {
         let mut kind = TokenKind::Int;
-        let mut saw_dot = false;
-        let mut saw_frac_digits = false;
 
         if self.pos < self.bytes.len() && self.bytes[self.pos] == b'.' {
             if self.pos + 1 < self.bytes.len() && self.bytes[self.pos + 1] == b'.' {
                 // Part of `..` / `...` (e.g. `1...`).
                 return self.emit_token(TokenKind::Int, start, self.pos, TokenFlags::NONE);
             }
-            saw_dot = true;
             kind = TokenKind::Float;
             self.pos += 1;
-            saw_frac_digits = self.scan_mantissa(10, diags);
+            self.scan_mantissa(10, diags);
         }
 
-        if (!saw_dot || saw_frac_digits) && self.try_scan_si_multiplier() {
+        if self.try_scan_si_multiplier() {
             return self.emit_token(TokenKind::Int, start, self.pos, TokenFlags::NONE);
         }
 

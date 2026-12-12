@@ -52,6 +52,7 @@ clap = { version = "4", features = ["derive"] }
 rayon = "1"
 thiserror = "2"
 bytes = "1"
+similar = "2.7"
 tiny_http = "0.12"
 ctrlc = { version = "3", features = ["termination"] }
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }

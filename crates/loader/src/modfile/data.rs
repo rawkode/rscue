@@ -15,7 +15,7 @@ use smallvec::SmallVec;
 use super::{ModValue, literal};
 use super::tidy::value_for_diagnostic;
 use crate::error::LoaderError;
-use crate::module::{go_is_print, go_quote};
+use crate::syntax::{describe, line_column};
 
 pub(super) fn validate(
     path: &Path,
@@ -42,39 +42,7 @@ pub(super) fn validate(
         .iter()
         .find(|d| d.severity == Severity::Error)
     {
-        let mut offset = diag.span.start as usize;
-        let message = if let Some((expectation, found)) = diag.message.split_once(", found '<")
-            && let Some((token, _)) = found.split_once(">'")
-        {
-            let token = match token {
-                "ident" => "IDENT",
-                "int" => "INT",
-                "float" => "FLOAT",
-                "eof" => "EOF",
-                "string" | "bytes" => "STRING",
-                other => other,
-            };
-            if token == "EOF" {
-                offset = source.len();
-            }
-            let literal = &source[diag.span.start as usize..diag.span.end as usize];
-            let suffix = if literal.is_empty() {
-                String::new()
-            } else {
-                format!(" {literal}")
-            };
-            format!("{expectation}, found '{token}'{suffix}")
-        } else if diag.message.starts_with("illegal character '")
-            && let Some(ch) = source[offset..].chars().next()
-        {
-            let mut message = format!("illegal character U+{:04X}", u32::from(ch));
-            if go_is_print(ch) {
-                let _ = write!(message, " {}", go_quote(&ch.to_string(), '\''));
-            }
-            message
-        } else {
-            diag.message.clone()
-        };
+        let (offset, message) = describe(source,diag);
         return Err(LoaderError::PlainDiagnostic(syntax_error(
             path, source, offset, &message,
         )));
@@ -609,23 +577,6 @@ fn push_field(path: &mut String, label: &str) {
 pub(super) fn location(path: &Path, source: &str, offset: usize) -> String {
     let (line, column) = line_column(source, offset);
     format!("{}:{line}:{column}", path.display())
-}
-
-fn line_column(source: &str, offset: usize) -> (usize, usize) {
-    let end = if offset == source.len() && source.ends_with('\n') {
-        source.len() - 1
-    } else {
-        offset.min(source.len())
-    };
-    let before = &source.as_bytes()[..end];
-    let line = before.iter().filter(|&&byte| byte == b'\n').count() + 1;
-    let column = offset
-        - before
-            .iter()
-            .rposition(|&byte| byte == b'\n')
-            .map_or(0, |pos| pos + 1)
-        + 1;
-    (line, column)
 }
 
 fn syntax_error(path: &Path, source: &str, offset: usize, message: &str) -> String {

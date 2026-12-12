@@ -56,6 +56,8 @@ pub struct Cli {
 /// Supported CLI subcommands.
 #[derive(Clone, Debug, Subcommand, PartialEq, Eq)]
 pub enum Command {
+    /// Rewrite CUE source in standard format.
+    Fmt(FmtArgs),
     /// Evaluate, validate, and print a CUE configuration.
     Eval(EvalArgs),
     /// Evaluate a configuration and export concrete data (JSON by default).
@@ -68,6 +70,28 @@ pub enum Command {
     Login(LoginArgs),
     /// Module maintenance.
     Mod(ModArgs),
+}
+
+/// Arguments for `rscue fmt`.
+#[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
+pub struct FmtArgs {
+    /// Report files that would change and exit unsuccessfully.
+    #[arg(long)]
+    pub check: bool,
+    /// Display unified diffs without rewriting files.
+    #[arg(short = 'd', long)]
+    pub diff: bool,
+    /// Recursively format file paths instead of package patterns.
+    #[arg(long)]
+    pub files: bool,
+    /// Fallback language version for files outside modules.
+    #[arg(long)]
+    pub language_version: Option<String>,
+    /// Simplify output.
+    #[arg(short = 's', long)]
+    pub simplify: bool,
+    /// File paths or package patterns. Use - for stdin.
+    pub inputs: Vec<String>,
 }
 
 /// Arguments for `rscue mod`.

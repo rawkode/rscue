@@ -841,7 +841,7 @@ fn error_recovery_and_invalid_syntax_diagnostics() {
         "a: “curly”\n",
         "__reserved: 1\n",
         // Invalid imports & package
-        "package _\n",
+        "package #invalid\n",
         "import \"\\(dyn)\"\n",
         "import \"invalid path with spaces\"\n",
         // Invalid labels & syntax
@@ -995,4 +995,12 @@ fn complete_file_followed_by_unmatched_closing_brace_expects_eof() {
     };
     assert_eq!(diagnostic.message, "expected 'EOF', found '}'");
     assert_eq!(diagnostic.span.start, 5);
+}
+
+#[test]
+fn explicit_anonymous_package_is_valid() {
+    let mut diagnostics = VecDiagnosticSink::new();
+    let (file, arena) = parse_file(FileId::new(0), "package _\nx: 1\n", &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{:?}",diagnostics.diagnostics());
+    assert_eq!(arena.str(file.package.unwrap().name.name), "_");
 }

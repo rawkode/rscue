@@ -24,6 +24,7 @@ rscue-export.workspace = true
 rscue-loader = { workspace = true, features = ["memory-registry"] }
 rscue-parser.workspace = true
 tempfile.workspace = true
+similar.workspace = true
 rscue-stdlib.workspace = true
 thiserror.workspace = true
 tiny_http.workspace = true

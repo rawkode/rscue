@@ -32,6 +32,7 @@ mod replacement;
 mod scan_cursor;
 pub mod scanner;
 pub mod semver;
+pub mod syntax;
 #[cfg(feature = "test-support")]
 pub mod testing;
 pub mod vcs;

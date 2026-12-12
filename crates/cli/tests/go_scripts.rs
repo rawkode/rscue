@@ -91,16 +91,34 @@ const KNOWN_GAPS: &[(&str, usize, &str)] = &[
     ("registry_publish_with_git", 85, EVAL_EMBEDDED_FIELDS),
     ("registry_simple", 2, EVAL_FIELD_ALIGNMENT),
     ("registry_simple", 7, "the trim command is unavailable"),
-    ("registry_simple", 9, "the fmt command is unavailable"),
 ];
 
 #[test]
 fn go_mod_scripts() {
+    run_scripts(|name| !name.starts_with("fmt") && !is_rewrite(name));
+}
+
+fn is_rewrite(name: &str) -> bool {
+    name.starts_with("modrename") || name.starts_with("modupgrade") || name.starts_with("fix")
+}
+
+#[test]
+fn go_rewrite_scripts() {
+    run_scripts(is_rewrite);
+}
+
+#[test]
+fn go_format_scripts() {
+    run_scripts(|name| name.starts_with("fmt"));
+}
+
+fn run_scripts(include: impl Fn(&str) -> bool) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/go_scripts");
     let mut scripts: Vec<PathBuf> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "txtar"))
+        .filter(|path| include(&path.file_stem().unwrap().to_string_lossy()))
         .collect();
     scripts.sort();
     assert!(
@@ -142,6 +160,12 @@ fn parse_txtar(text: &str) -> (String, Vec<(String, String)>) {
             (None, None) => script.push_str(line),
         }
     }
+    // Go txtar supplies a final newline for the last non-empty file.
+    if let Some((_, data)) = files.last_mut()
+        && !data.is_empty() && !data.ends_with('\n')
+    {
+        data.push('\n');
+    }
     (script, files)
 }
 
@@ -174,7 +198,7 @@ impl Script {
             }
             // These standalone smoke checks cover commands outside the module CLI scope.
             if name == "registry_nocache"
-                && let Some(command @ ("fmt" | "def")) = line.strip_prefix("exec cue ")
+                && let Some(command @ "def") = line.strip_prefix("exec cue ")
                     .and_then(|args| args.split_whitespace().next())
                 && rscue_cli::args::Cli::command().find_subcommand(command).is_none()
             {

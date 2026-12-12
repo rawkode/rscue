@@ -39,22 +39,16 @@ impl Source {
             .iter()
             .find(|d| d.severity == Severity::Error)
         {
-            let (line, col) = line_col(&text, error.span.start as usize);
+            let (offset, message) = rscue_loader::syntax::describe(&text, error);
+            let (line, col) = rscue_loader::syntax::line_column(&text, offset);
             return Err(plain(format!(
                 "{}:{line}:{col}: {}",
                 self.path.display(),
-                error.message
+                message
             )));
         }
         Ok(ast)
     }
-}
-
-pub(super) fn line_col(text: &str, offset: usize) -> (usize, usize) {
-    let prefix = &text.as_bytes()[..offset.min(text.len())];
-    let line = 1 + prefix.iter().filter(|&&b| b == b'\n').count();
-    let column = 1 + prefix.iter().rev().take_while(|&&b| b != b'\n').count();
-    (line, column)
 }
 
 /// Apply non-overlapping AST edits in one pass, preserving comments and untouched literals.
@@ -94,7 +88,14 @@ impl Changes {
         for (source, next) in self.0 {
             let path = &source.path;
             let metadata = fs::symlink_metadata(path).map_err(|e| path_error("stat", path, e))?;
-            if !metadata.is_file() || metadata.permissions().readonly() {
+            if metadata.permissions().readonly() {
+                return Err(path_error(
+                    "open",
+                    path,
+                    std::io::ErrorKind::PermissionDenied.into(),
+                ));
+            }
+            if !metadata.is_file() {
                 return Err(plain(format!(
                     "cannot replace {}: not a writable regular file",
                     path.display()
@@ -156,4 +157,118 @@ pub(super) fn module_files(root: &Path) -> Result<Vec<PathBuf>, CliError> {
     }
     files.sort();
     Ok(files)
+}
+
+/// Resolve local files, package directories and recursive package patterns. No package
+/// evaluation or network access is necessary to edit files with unresolved imports.
+pub(super) fn targets(
+    cwd: &Path,
+    inputs: &[String],
+    files: bool,
+) -> Result<Vec<PathBuf>, CliError> {
+    use rscue_core::rawarg;
+    use rscue_loader::clean_path;
+    let mut paths = vec![];
+    let mut cue = false;
+    let mut inputs = inputs.iter().map(String::as_str).peekable();
+    let default = inputs.peek().is_none().then_some(".");
+    for input in default.into_iter().chain(inputs) {
+        if input == "-" {
+            paths.push(PathBuf::from("-"));
+            continue;
+        }
+        if input == "cue:" {
+            cue = true;
+            continue;
+        }
+        if files && input.contains("...") {
+            return Err(plain("cannot use \"...\" in --files mode"));
+        }
+        let pattern = input == "..." || input.ends_with("/...");
+        let base = input.strip_suffix("...").unwrap_or(input);
+        let path = clean_path(&cwd.join(rawarg::path(base)));
+        if path.is_dir() {
+            walk_dir(&path, files || pattern, files, &mut paths)?;
+        } else {
+            let ext = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
+            if !cue && ext != "cue" {
+                if !files && matches!(ext, "json" | "jsonl" | "yaml" | "yml" | "toml" | "txt") {
+                    continue;
+                }
+                if !ext.is_empty() {
+                    return Err(plain(format!("unknown file extension .{ext}: {input}")));
+                }
+                if !files {
+                    return Err(plain(format!("cannot find package {input:?}")));
+                }
+            }
+            paths.push(path);
+        }
+    }
+    if !files {
+        paths.sort_by(|a, b| {
+            a.components()
+                .count()
+                .cmp(&b.components().count())
+                .then_with(|| a.cmp(b))
+        });
+    }
+    let mut seen = std::collections::HashSet::new();
+    paths.retain(|p| seen.insert(p.clone()));
+    Ok(paths)
+}
+
+fn walk_dir(
+    dir: &Path,
+    recurse: bool,
+    files: bool,
+    paths: &mut Vec<PathBuf>,
+) -> Result<(), CliError> {
+    let mut entries = fs::read_dir(dir)
+        .and_then(|r| r.collect::<Result<Vec<_>, _>>())
+        .map_err(|e| path_error("read", dir, e))?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let kind = entry
+            .file_type()
+            .map_err(|e| path_error("stat", &path, e))?;
+        let name = entry.file_name();
+        let hidden = matches!(name.as_encoded_bytes().first(), Some(b'.' | b'_'));
+        if kind.is_dir()
+            && recurse
+            && !hidden
+            && name != "cue.mod"
+            && (files || !path.join("cue.mod").exists())
+        {
+            walk_dir(&path, true, files, paths)?;
+        } else if kind.is_file()
+            && (files || !hidden)
+            && path.extension().is_some_and(|ext| ext == "cue")
+        {
+            paths.push(path);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn input(path: &Path) -> Result<Source, CliError> {
+    use std::io::Read;
+    if path == Path::new("-") {
+        let mut bytes = vec![];
+        std::io::stdin().read_to_end(&mut bytes)?;
+        Ok(Source {
+            path: path.to_owned(),
+            bytes,
+        })
+    } else {
+        Source::read(path)
+    }
+}
+
+pub(super) fn display_path<'a>(path: &'a Path, cwd: &Path) -> std::borrow::Cow<'a, str> {
+    rscue_core::rawarg::decode(path.strip_prefix(cwd).unwrap_or(path).as_os_str())
 }

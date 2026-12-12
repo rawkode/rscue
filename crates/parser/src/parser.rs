@@ -445,7 +445,7 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
         let pkg_tok = self.bump(); // `package`
         let ident = self.parse_ident();
         let name_str = self.arena.str(ident.name);
-        if name_str == "_" || name_str.starts_with('#') || name_str.starts_with("_#") {
+        if name_str.starts_with('#') || name_str.starts_with("_#") {
             self.error(ident.span, format!("invalid package name {name_str}"));
         }
         let span = pkg_tok.span.merge(ident.span);

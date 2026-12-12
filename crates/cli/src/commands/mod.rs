@@ -1,5 +1,6 @@
 //! Subcommand modules and cold-boundary [`CliCommand`] dispatch.
 
+pub mod fmt;
 pub mod eval;
 pub mod export;
 pub mod login;
@@ -20,6 +21,7 @@ mod rewrite;
 pub mod version;
 pub mod vet;
 
+pub use fmt::FmtCommand;
 pub use eval::EvalCommand;
 pub use export::ExportCommand;
 pub use login::LoginCommand;
@@ -43,6 +45,7 @@ use crate::traits::CliCommand;
 pub fn build_command(cli: Cli) -> Box<dyn CliCommand> {
     let all_errors = cli.all_errors;
     match cli.command {
+        Command::Fmt(args) => Box::new(FmtCommand(args)),
         Command::Eval(args) => Box::new(EvalCommand::new(args, all_errors)),
         Command::Export(args) => Box::new(ExportCommand::new(args, all_errors)),
         Command::Vet(args) => Box::new(VetCommand::new(args, all_errors)),
