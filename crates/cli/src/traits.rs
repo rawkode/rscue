@@ -70,6 +70,7 @@ pub trait DiagnosticRenderer: Send + Sync {
 
 /// Shared execution environment provided to every [`CliCommand`].
 pub struct CliContext<'a> {
+    pub(crate) process_exit: bool,
     pub work_dir: PathBuf,
     pub stdout: &'a mut dyn OutputSink,
     pub stderr: &'a mut dyn OutputSink,
@@ -85,6 +86,7 @@ impl<'a> CliContext<'a> {
         diag_renderer: &'a dyn DiagnosticRenderer,
     ) -> Self {
         Self {
+            process_exit: false,
             work_dir,
             stdout,
             stderr,

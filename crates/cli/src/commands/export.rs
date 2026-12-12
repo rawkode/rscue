@@ -43,7 +43,7 @@ impl CliCommand for ExportCommand {
             all_definitions: false,
             expression: None,
             package_name: self.args.package.clone(),
-            skip_teardown: true,
+            skip_teardown: ctx.process_exit,
             export_data_only: matches!(
                 format,
                 ExportFormat::Json | ExportFormat::Yaml | ExportFormat::Text
@@ -88,8 +88,9 @@ impl CliCommand for ExportCommand {
             self.all_errors,
             self.args.outfile.as_deref(),
         );
-        // The process exits right after export; skip recursively dropping the value DAG.
-        std::mem::forget(batch);
+        if ctx.process_exit {
+            std::mem::forget(batch);
+        }
         rendered?;
         Ok(0)
     }

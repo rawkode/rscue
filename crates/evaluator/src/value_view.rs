@@ -838,11 +838,15 @@ impl ValueView for EvalValueView<'_> {
 #[derive(Clone, Debug)]
 pub struct EvaluatedValue {
     root: Arc<EvalNode>,
-    diagnostics: Vec<Diagnostic>,
+    diagnostics: Arc<[Diagnostic]>,
 }
 
 impl EvaluatedValue {
     pub fn new(root: Arc<EvalNode>, diagnostics: Vec<Diagnostic>) -> Self {
+        Self::with_diagnostics(root, diagnostics.into())
+    }
+
+    pub(crate) fn with_diagnostics(root: Arc<EvalNode>, diagnostics: Arc<[Diagnostic]>) -> Self {
         Self { root, diagnostics }
     }
 
@@ -866,56 +870,48 @@ impl EvaluatedValue {
         self.diagnostics
             .iter()
             .any(|d| d.severity == rscue_core::Severity::Error)
-            || self.is_bottom()
+            || self.has_value_errors()
     }
 
-    /// Recursively collects all hard bottom errors reachable in non-optional exported/hidden fields.
+    pub(crate) fn has_value_errors(&self) -> bool {
+        self.visit_errors(|_| true)
+    }
+
+    /// Collect hard bottoms from non-optional fields, elements and selected defaults.
     pub fn collect_errors(&self) -> Vec<BottomInfo<'_>> {
-        let mut out = Vec::new();
-        let mut visited = FxHashSet::default();
-        collect_node_errors(&self.root, &mut visited, &mut out);
-        out
+        let mut errors = Vec::new();
+        self.visit_errors(|error| {
+            errors.push(error);
+            false
+        });
+        errors
     }
-}
 
-fn collect_node_errors<'a>(
-    node: &'a EvalNode,
-    visited: &mut FxHashSet<usize>,
-    out: &mut Vec<BottomInfo<'a>>,
-) {
-    match node {
-        EvalNode::Bottom(b) if !b.kind.is_incomplete() => {
-            out.push(b.as_info());
-        }
-        EvalNode::Struct { fields, .. } => {
-            if !visited.insert((node as *const EvalNode) as usize) {
-                return;
-            }
-            for (info, child) in fields {
-                if info.is_optional {
-                    continue;
+    // Keep traversal iterative for deep DAGs and stop at the first match for predicates.
+    fn visit_errors<'a>(&'a self, mut stop: impl FnMut(BottomInfo<'a>) -> bool) -> bool {
+        let mut stack = vec![self.root.as_ref()];
+        let mut visited = FxHashSet::default();
+        while let Some(node) = stack.pop() {
+            match node {
+                EvalNode::Bottom(b) if !b.kind.is_incomplete() => {
+                    if stop(b.as_info()) {
+                        return true;
+                    }
                 }
-                collect_node_errors(child, visited, out);
+                EvalNode::Struct { fields, .. } if visited.insert(std::ptr::from_ref(node)) => {
+                    stack.extend(fields.iter().rev()
+                        .filter(|(info, _)| !info.is_optional)
+                        .map(|(_, child)| child.as_ref()));
+                }
+                EvalNode::List { elems, .. } if visited.insert(std::ptr::from_ref(node)) => {
+                    stack.extend(elems.iter().rev().map(AsRef::as_ref));
+                }
+                EvalNode::Disjunction { default_node: Some(def), .. }
+                    if visited.insert(std::ptr::from_ref(node)) => stack.push(def.as_ref()),
+                _ => {}
             }
         }
-        EvalNode::List { elems, .. } => {
-            if !visited.insert((node as *const EvalNode) as usize) {
-                return;
-            }
-            for elem in elems {
-                collect_node_errors(elem, visited, out);
-            }
-        }
-        EvalNode::Disjunction {
-            default_node: Some(def),
-            ..
-        } => {
-            if !visited.insert((node as *const EvalNode) as usize) {
-                return;
-            }
-            collect_node_errors(def, visited, out);
-        }
-        _ => {}
+        false
     }
 }
 

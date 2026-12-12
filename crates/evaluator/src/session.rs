@@ -132,7 +132,7 @@ impl EvalOptions {
         self
     }
 
-    fn effective_load_options(&self) -> LoadOptions {
+    pub fn effective_load_options(&self) -> LoadOptions {
         let mut opts = self.load_options.clone();
         opts.build.include_tests |= self.include_tests;
         opts.build.include_tools |= self.include_tools;
@@ -166,7 +166,7 @@ pub struct EvalOutput {
 impl EvalOutput {
     #[inline]
     pub fn has_errors(&self) -> bool {
-        self.value.has_errors()
+        self.roots.iter().any(|(_, root)| root.has_value_errors())
             || self
                 .diagnostics
                 .iter()
@@ -315,7 +315,7 @@ impl CueEvaluator {
         )
     }
 
-    fn eval_loaded_with_fs<F: FileSystem>(
+    pub fn eval_loaded_with_fs<F: FileSystem>(
         &self,
         loaded: &LoadResult,
         mut source_map: InMemorySourceMap,
@@ -498,7 +498,8 @@ impl CueEvaluator {
             engine.state.sources = Some(&source_map);
             register_packages(&mut engine, self.stdlib, loaded, &compiled_pkgs);
 
-            let all_diags: Vec<Diagnostic> = diags.into_diagnostics();
+            let all_diags = diags.into_diagnostics();
+            let shared: Arc<[Diagnostic]> = all_diags.clone().into();
 
             if expr_file_id.is_some() {
                 let root_vid = engine.state.packages[primary_root_idx].root_vertex;
@@ -525,7 +526,7 @@ impl CueEvaluator {
                         engine.state.hir.interner(),
                         &mut memo,
                     );
-                    EvaluatedValue::new(node, all_diags.clone())
+                    EvaluatedValue::with_diagnostics(node, Arc::clone(&shared))
                 } else {
                     let mut memo: FxHashMap<_, Arc<EvalNode>> = FxHashMap::default();
                     let node = freeze_vertex(
@@ -534,7 +535,7 @@ impl CueEvaluator {
                         engine.state.hir.interner(),
                         &mut memo,
                     );
-                    EvaluatedValue::new(node, all_diags.clone())
+                    EvaluatedValue::with_diagnostics(node, Arc::clone(&shared))
                 };
                 let key = loaded.packages[primary_root_idx].import_path.clone();
                 return Ok(EvalOutput {
@@ -560,7 +561,7 @@ impl CueEvaluator {
                     engine.state.hir.interner(),
                     &mut memo,
                 );
-                let eval_val = EvaluatedValue::new(node, all_diags.clone());
+                let eval_val = EvaluatedValue::with_diagnostics(node, Arc::clone(&shared));
                 let key = loaded.packages[ridx].import_path.clone();
                 roots_out.push((key, eval_val));
             }
@@ -635,6 +636,7 @@ impl CueEvaluator {
             options,
         )?;
         let shared_hir: &HirArena = &*hir;
+        let shared: Arc<[Diagnostic]> = all_diags.into();
         let worker = || {
             let mut local_hir = shared_hir.clone();
             let mut engine = match base_snapshot {
@@ -680,7 +682,7 @@ impl CueEvaluator {
                 );
                 let item = (
                     loaded.packages[ridx].import_path.clone(),
-                    EvaluatedValue::new(node, all_diags.to_vec()),
+                    EvaluatedValue::with_diagnostics(node, Arc::clone(&shared)),
                 );
                 results.lock().unwrap_or_else(PoisonError::into_inner)[i] = Some(item);
             }

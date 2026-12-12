@@ -39,7 +39,8 @@ pub fn run() -> i32 {
         }
     };
 
-    run_with_args(
+    dispatch(
+        true,
         std::env::args_os(),
         cwd,
         true,
@@ -51,6 +52,22 @@ pub fn run() -> i32 {
 
 /// Runs the `rscue` CLI with explicit arguments, working directory, sinks, and diagnostic renderer.
 pub fn run_with_args<I, T>(
+    args: I,
+    work_dir: PathBuf,
+    allow_set_cwd: bool,
+    stdout: &mut dyn OutputSink,
+    stderr: &mut dyn OutputSink,
+    renderer: &dyn traits::DiagnosticRenderer,
+) -> i32
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    dispatch(false, args, work_dir, allow_set_cwd, stdout, stderr, renderer)
+}
+
+fn dispatch<I, T>(
+    process_exit: bool,
     args: I,
     work_dir: PathBuf,
     allow_set_cwd: bool,
@@ -147,6 +164,7 @@ where
     let cmd = build_command(cli);
     let mut ctx = CliContext::new(effective_dir, stdout, stderr, renderer);
 
+    ctx.process_exit = process_exit;
     match cmd.execute(&mut ctx) {
         Ok(code) => code,
         Err(CliError::Reported { .. }) => 1,

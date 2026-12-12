@@ -435,17 +435,17 @@ pub fn execute_eval_request(
     req: &EvalRequest<'_>,
 ) -> Result<EvalBatch, CliError> {
     let evaluator = CueEvaluator::new();
-    execute_eval_request_with_fs(ctx, &OsFileSystem, &evaluator, req)
+    evaluate_inputs(ctx, &OsFileSystem, DefaultCueLoader::default(), &evaluator, req, None)
 }
 
 /// Evaluates CLI inputs over an arbitrary [`FileSystem`] (useful for `MemoryFileSystem` unit tests).
-pub fn execute_eval_request_with_fs<F: FileSystem + 'static>(
+pub fn execute_eval_request_with_fs<F: FileSystem>(
     ctx: &mut CliContext<'_>,
     fs: &F,
     evaluator: &CueEvaluator,
     req: &EvalRequest<'_>,
 ) -> Result<EvalBatch, CliError> {
-    evaluate_inputs(ctx, fs, evaluator, req, None)
+    evaluate_inputs(ctx, fs, CuePackageLoader::with_offline_fs(fs), evaluator, req, None)
 }
 
 /// Consume independent document values immediately. CUE-only roots stay in the batch.
@@ -454,12 +454,13 @@ pub(crate) fn evaluate_for_vet(
     req: &EvalRequest<'_>,
     visit: &mut dyn FnMut(&EvaluatedValue),
 ) -> Result<EvalBatch, CliError> {
-    evaluate_inputs(ctx, &OsFileSystem, &CueEvaluator::new(), req, Some(visit))
+    evaluate_inputs(ctx, &OsFileSystem, DefaultCueLoader::default(), &CueEvaluator::new(), req, Some(visit))
 }
 
-fn evaluate_inputs<F: FileSystem + 'static>(
+fn evaluate_inputs<F: FileSystem>(
     ctx: &mut CliContext<'_>,
     fs: &F,
+    mut loader: impl PackageLoader,
     evaluator: &CueEvaluator,
     req: &EvalRequest<'_>,
     mut visit: Option<&mut dyn FnMut(&EvaluatedValue)>,
@@ -503,26 +504,34 @@ fn evaluate_inputs<F: FileSystem + 'static>(
 
     let mut source_map = InMemorySourceMap::new();
     let mut loader_diags = VecDiagnosticSink::new();
-    let base_loaded = load_cue_targets_with_fs(
-        fs,
-        &ctx.work_dir,
-        &classified.cue_targets,
-        req.eval_options,
-        &mut source_map,
-        &mut loader_diags,
-    )
-    .map_err(|err| {
-        if err.is_plain() {
-            return CliError::Plain(err.to_string());
-        }
-        let mut diags = loader_diags.take();
-        if diags.is_empty() {
-            diags.push(err.to_diagnostic());
-        }
-        let count = diags.len();
-        let _ = ctx.emit_diagnostics(&diags, &source_map);
-        CliError::Reported { count }
-    })?;
+    let base_loaded = if classified.cue_targets.is_empty() {
+        loader.validate_working_module(&ctx.work_dir)
+            .map_err(|err| CliError::Plain(err.to_string()))?;
+        let package = req.eval_options.package_name.as_ref()
+            .filter(|name| !rawarg::has_escaped_bytes(name)).cloned();
+        make_empty_loaded_result(package)
+    } else {
+        let refs: Vec<_> = classified.cue_targets.iter().map(String::as_str).collect();
+        loader.load_args(
+            &ctx.work_dir,
+            &refs,
+            &req.eval_options.effective_load_options(),
+            &mut source_map,
+            &mut loader_diags,
+        )
+        .map_err(|err| {
+            if err.is_plain() {
+                return CliError::Plain(err.to_string());
+            }
+            let mut diags = loader_diags.take();
+            if diags.is_empty() {
+                diags.push(err.to_diagnostic());
+            }
+            let count = diags.len().max(1);
+            let _ = ctx.emit_diagnostics(&diags, &source_map);
+            CliError::Reported { count }
+        })?
+    };
 
     // Skipping drops is only safe for a single evaluation at process exit.
     let mut options = req.eval_options.clone();
@@ -535,6 +544,7 @@ fn evaluate_inputs<F: FileSystem + 'static>(
 
     if data_docs.is_empty() {
         return eval_loaded_cue_only(
+            fs,
             ctx,
             evaluator,
             &base_loaded,
@@ -554,6 +564,7 @@ fn evaluate_inputs<F: FileSystem + 'static>(
 
     if !req.schemas.is_empty() {
         return eval_data_against_schemas(
+            fs,
             ctx,
             evaluator,
             &base_loaded,
@@ -594,7 +605,7 @@ fn evaluate_inputs<F: FileSystem + 'static>(
                 pkg_name.as_deref(),
             );
 
-            let out = run_eval_loaded(ctx, evaluator, &doc_loaded, batch_map, &options)?;
+            let out = run_eval_loaded(fs, ctx, evaluator, &doc_loaded, batch_map, &options)?;
             merge_diags(&mut all_diags, out.diagnostics);
             batch_map = out.source_map;
             // Only the injected file changes between independent evaluations.
@@ -626,6 +637,7 @@ fn evaluate_inputs<F: FileSystem + 'static>(
     }
 
     eval_loaded_cue_only(
+        fs,
         ctx,
         evaluator,
         &merged_loaded,
@@ -634,55 +646,6 @@ fn evaluate_inputs<F: FileSystem + 'static>(
         &options,
         req.expressions,
     )
-}
-
-fn load_cue_targets_with_fs<F: FileSystem + 'static>(
-    fs: &F,
-    work_dir: &Path,
-    targets: &[String],
-    eval_options: &EvalOptions,
-    source_map: &mut InMemorySourceMap,
-    diags: &mut VecDiagnosticSink,
-) -> Result<LoadResult, rscue_loader::LoaderError> {
-    let os_fs = std::any::TypeId::of::<F>() == std::any::TypeId::of::<OsFileSystem>();
-    if targets.is_empty() {
-        if os_fs {
-            DefaultCueLoader::default().validate_working_module(work_dir)?;
-        } else {
-            CuePackageLoader::with_offline_fs(fs).validate_working_module(work_dir)?;
-        }
-        let package = eval_options
-            .package_name
-            .as_ref()
-            .filter(|name| !rawarg::has_escaped_bytes(name))
-            .cloned();
-        return Ok(make_empty_loaded_result(package));
-    }
-
-    let mut load_opts = eval_options.load_options.clone();
-    load_opts.build.include_tests |= eval_options.include_tests;
-    load_opts.build.include_tools |= eval_options.include_tools;
-    for t in &eval_options.tags {
-        match t {
-            rscue_evaluator::TagBinding::KeyValue { key, value } => {
-                load_opts.build.tags.push(format!("{key}={value}"));
-            }
-            rscue_evaluator::TagBinding::Flag { key } => {
-                load_opts.build.tags.push(key.clone());
-            }
-        }
-    }
-
-    let refs: Vec<&str> = targets.iter().map(String::as_str).collect();
-    // Use `DefaultCueLoader` (with OCI registry support) when `OsFileSystem` is used,
-    // or offline VFS loader when testing against `MemoryFileSystem`.
-    if os_fs {
-        let mut loader = DefaultCueLoader::default();
-        loader.load_args(work_dir, &refs, &load_opts, source_map, diags)
-    } else {
-        let mut loader = CuePackageLoader::with_offline_fs(fs);
-        loader.load_args(work_dir, &refs, &load_opts, source_map, diags)
-    }
 }
 
 fn make_empty_loaded_result(package_name: Option<String>) -> LoadResult {
@@ -734,7 +697,9 @@ fn merge_diags(dst: &mut Vec<Diagnostic>, src: Vec<Diagnostic>) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn eval_loaded_cue_only(
+    fs: &impl FileSystem,
     ctx: &mut CliContext<'_>,
     evaluator: &CueEvaluator,
     loaded: &LoadResult,
@@ -744,7 +709,7 @@ fn eval_loaded_cue_only(
     expressions: &[String],
 ) -> Result<EvalBatch, CliError> {
     if expressions.is_empty() {
-        let out = run_eval_loaded(ctx, evaluator, loaded, source_map, eval_options)?;
+        let out = run_eval_loaded(fs, ctx, evaluator, loaded, source_map, eval_options)?;
         merge_diags(&mut base_diags, out.diagnostics);
         return Ok(EvalBatch {
             items: out.roots,
@@ -762,7 +727,7 @@ fn eval_loaded_cue_only(
         single_loaded.roots = vec![ridx];
         for expr in expressions {
             let opts = eval_options.clone().with_expr(expr.clone());
-            let out = run_eval_loaded(ctx, evaluator, &single_loaded, batch_map, &opts)?;
+            let out = run_eval_loaded(fs, ctx, evaluator, &single_loaded, batch_map, &opts)?;
             merge_diags(&mut all_diags, out.diagnostics);
             batch_map = out.source_map;
             items.push((expr.clone(), out.value));
@@ -778,6 +743,7 @@ fn eval_loaded_cue_only(
 
 #[allow(clippy::too_many_arguments)]
 fn eval_data_against_schemas(
+    fs: &impl FileSystem,
     ctx: &mut CliContext<'_>,
     evaluator: &CueEvaluator,
     base_loaded: &LoadResult,
@@ -806,7 +772,7 @@ fn eval_data_against_schemas(
         let doc_expr = materialized_to_cue_expr(&doc.value);
         let combined = format!("({schema_expr}) & ({doc_expr})");
         let doc_opts = eval_options.clone().with_expr(combined);
-        let doc_out = run_eval_loaded(ctx, evaluator, base_loaded, batch_map, &doc_opts)?;
+        let doc_out = run_eval_loaded(fs, ctx, evaluator, base_loaded, batch_map, &doc_opts)?;
         merge_diags(&mut all_diags, doc_out.diagnostics);
         batch_map = doc_out.source_map;
 
@@ -882,13 +848,14 @@ fn evaluated_value_to_cue_top_level(val: &EvaluatedValue) -> Result<String, CliE
 }
 
 fn run_eval_loaded(
+    fs: &impl FileSystem,
     ctx: &mut CliContext<'_>,
     evaluator: &CueEvaluator,
     loaded: &LoadResult,
     source_map: InMemorySourceMap,
     options: &EvalOptions,
 ) -> Result<EvalOutput, CliError> {
-    match evaluator.eval_loaded(loaded, source_map, options) {
+    match evaluator.eval_loaded_with_fs(loaded, source_map, VecDiagnosticSink::new(), fs, options) {
         Ok(out) => Ok(out),
         Err(err) => {
             let diag = err.to_diagnostic();

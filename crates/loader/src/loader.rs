@@ -223,6 +223,11 @@ impl LoadResult {
 ///
 /// Each failed load emits one diagnostic and returns its error to the caller.
 pub trait PackageLoader {
+    /// Validate the module even for data-only requests without a CUE target.
+    fn validate_working_module(&self, _working_dir: &Path) -> Result<(), LoaderError> {
+        Ok(())
+    }
+
     /// Loads CLI-style arguments (`["."]`, `["./projects/rawkode.academy"]`, `[".:cuenv"]`, `["env.cue"]`, `["./..."]`).
     fn load_args<SM: SourceMap, D: DiagnosticSink>(
         &mut self,
@@ -2145,6 +2150,10 @@ where
     B: BuildFilter,
     R: OciRegistryClient,
 {
+    fn validate_working_module(&self, working_dir: &Path) -> Result<(), LoaderError> {
+        CuePackageLoader::validate_working_module(self, working_dir)
+    }
+
     fn load_args<SM: SourceMap, D: DiagnosticSink>(
         &mut self,
         working_dir: &Path,
