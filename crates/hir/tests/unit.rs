@@ -551,9 +551,13 @@ valAlias: foo: V={ a: V.b, b: 1 }
         panic!("expected struct");
     };
     let foo_f = find_field(&hir, *va_st, "foo", LabelKind::Regular);
+    let HirExpr::Struct { struct_id, .. } = hir.expr(hir.field_conjunct(foo_f.conjuncts.start).value)
+    else { panic!("expected a struct with a self binding"); };
+    let lets = hir.let_list(hir.hir_struct(*struct_id).lets);
+    assert_eq!(lets.len(), 1);
     assert!(matches!(
-        hir.expr(hir.field_conjunct(foo_f.conjuncts.start).value),
-        HirExpr::ValueAlias { .. }
+        hir.expr(hir.hir_let(lets[0]).value),
+        HirExpr::Ref { reference: rscue_hir::ResolvedRef::SelfValue { depth: 0 }, .. }
     ));
 }
 

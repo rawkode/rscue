@@ -15,7 +15,7 @@ use rscue_loader::{
     PackageLoader,
 };
 use rscue_stdlib::{DefaultStdlibRegistry, StdlibRegistry};
-use rscue_parser::parse_file;
+use rscue_parser::{ParserConfig, parse_file, parse_file_with_config};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::engine::{CueEvalEngine, EngineSnapshot, TagBinding};
@@ -368,10 +368,23 @@ impl CueEvaluator {
         // Parse every unique FileId once (in parallel for large multi-package loads).
         let mut unique_file_ids = Vec::new();
         let mut seen_file_ids: FxHashSet<FileId> = FxHashSet::default();
+        // v0.18 stabilized aliasv2 and explicitopen at the same time.
+        // Determine the dialect once per module before parallel parsing.
+        let mut version_cache = FxHashMap::default();
+        let mut legacy = Vec::with_capacity(loaded.packages.len());
         for pkg in &loaded.packages {
+            let allow_legacy = determine_allow_embedding_siblings(
+                pkg.module_root.as_deref(),
+                options.language_version_override.as_deref(),
+                fs,
+                &CueModFileParser,
+                &mut version_cache,
+            );
+            legacy.push(allow_legacy);
+            let config = ParserConfig { allow_prefix_alias: allow_legacy, ..ParserConfig::default() };
             for lf in &pkg.files {
                 if seen_file_ids.insert(lf.file_id) {
-                    unique_file_ids.push(lf.file_id);
+                    unique_file_ids.push((lf.file_id, config));
                 }
             }
         }
@@ -382,13 +395,13 @@ impl CueEvaluator {
         {
             let parsed_batch: Vec<_> = unique_file_ids
                 .par_iter()
-                .map(|&fid| {
+                .map(|&(fid, config)| {
                     let src = source_map
                         .get_file(fid)
                         .map(|sf| sf.source())
                         .unwrap_or("");
                     let mut local_diags = VecDiagnosticSink::new();
-                    let parsed = parse_file(fid, src, &mut local_diags);
+                    let parsed = parse_file_with_config(fid, src, config, &mut local_diags);
                     (fid, parsed, local_diags.into_diagnostics())
                 })
                 .collect();
@@ -399,12 +412,12 @@ impl CueEvaluator {
                 }
             }
         } else {
-            for fid in unique_file_ids {
+            for (fid, config) in unique_file_ids {
                 let src = source_map
                     .get_file(fid)
                     .map(|sf| sf.source())
                     .unwrap_or("");
-                parsed_files_by_id.insert(fid, parse_file(fid, src, diags));
+                parsed_files_by_id.insert(fid, parse_file_with_config(fid, src, config, diags));
             }
         }
 
@@ -455,11 +468,7 @@ impl CueEvaluator {
         let mut compiler = CueCompiler::new();
         let mut compiled_pkgs = Vec::with_capacity(loaded.packages.len());
 
-        // Cache module language version checks by module root
-        let mut mod_allow_siblings_cache: FxHashMap<PathBuf, bool> = FxHashMap::default();
-        let mod_parser = CueModFileParser;
-
-        for (idx, lpkg) in loaded.packages.iter().enumerate() {
+        for (idx, (lpkg, allow_siblings)) in loaded.packages.iter().zip(legacy).enumerate() {
             let pkg_id = PkgId::new(idx as u32);
             let mut pfs: Vec<ParsedFile<'_>> = Vec::with_capacity(lpkg.files.len() + 1);
             for lf in &lpkg.files {
@@ -484,13 +493,6 @@ impl CueEvaluator {
                 hir_pkg,
             )?;
 
-            let allow_siblings = determine_allow_embedding_siblings(
-                lpkg.module_root.as_deref(),
-                options.language_version_override.as_deref(),
-                fs,
-                &mod_parser,
-                &mut mod_allow_siblings_cache,
-            );
             compiled_pkgs.push((idx, pkg_id, hir_pkg, allow_siblings));
         }
         if options.skip_teardown {

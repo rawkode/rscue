@@ -4390,6 +4390,15 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                             },
                             state.arena.env(emb.env).closed_group.or(Some(emb.env)),
                         ),
+                        // Before explicitopen, a definition embedded into a closed
+                        // literal contributed fields to that literal's closed set.
+                        // Its own set must not exclude fields introduced by another
+                        // embedding or by a comprehension in the same literal.
+                        (_, CloseMode::RecursiveClosed { .. } | CloseMode::InheritedClosed { .. })
+                            if allow_sib && emb.owner_cs.is_some() && !emb_is_and => (
+                            CloseMode::InheritedChildren { allow_embedding_siblings: true },
+                            state.arena.env(emb.env).closed_group.or(Some(emb.env)),
+                        ),
                         _ => (s_cm, None),
                     };
                     let st_span = state.hir.hir_struct(sid).span;
@@ -4448,6 +4457,27 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                             cur_ocs = cs_parent.get(ocs).copied().flatten();
                         }
                         if allow_sib {
+                            // In an open enclosing literal the first closed embedding
+                            // supplies the shared boundary. Later contributions from
+                            // this literal are admitted, but external conjuncts are not.
+                            if emb.owner_cs.is_none() && s.closed_sets.len() > prev_cs_len && !emb_is_and {
+                                let shared = Some(prev_cs_len);
+                                for pending in &mut pending_embs[emb_idx..] {
+                                    if pending.env == emb.env && pending.owner_cs.is_none() {
+                                        pending.owner_cs = shared;
+                                    }
+                                }
+                                for pending in &mut pending_comps {
+                                    if pending.env == emb.env && pending.owner_cs.is_none() {
+                                        pending.owner_cs = shared;
+                                    }
+                                }
+                                for field in &mut s.dynamic_fields {
+                                    if field.env == emb.env && field.owner_cs.is_none() {
+                                        field.owner_cs = shared;
+                                    }
+                                }
+                            }
                             for cs in s.closed_sets.iter_mut().skip(prev_cs_len) {
                                 for &lbl in &emb.sibling_fields {
                                     if !cs.allowed_fields.contains(&lbl) {

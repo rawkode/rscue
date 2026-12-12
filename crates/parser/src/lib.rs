@@ -37,8 +37,19 @@ pub fn parse_file<D: rscue_core::DiagnosticSink>(
     source: &str,
     diags: &mut D,
 ) -> (File, AstArena) {
+    parse_file_with_config(file_id, source, ParserConfig::default(), diags)
+}
+
+/// Parse one file with an explicit language configuration. Individual files
+/// may opt in to additional preview features through preamble attributes.
+pub fn parse_file_with_config<D: rscue_core::DiagnosticSink>(
+    file_id: rscue_core::FileId,
+    source: &str,
+    config: ParserConfig,
+    diags: &mut D,
+) -> (File, AstArena) {
     let mut arena = AstArena::with_source_hint(source.len());
-    let mut parser = CueParser::new();
+    let mut parser = CueParser::with_config(config);
     let file = parser.parse_file(file_id, source, &mut arena, diags);
     (file, arena)
 }

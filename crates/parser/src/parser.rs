@@ -389,10 +389,14 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
         while self.cur().kind == TokenKind::Attr {
             let attr_id = self.parse_attribute();
             let attr = self.arena.attr(attr_id);
-            if self.arena.str(attr.name) == "experiment"
-                && self.arena.str(attr.body).split(',').any(|s| s.trim() == "openlists")
-            {
-                self.open_lists = true;
+            if self.arena.str(attr.name) == "experiment" {
+                for exp in self.arena.str(attr.body).split(',').map(str::trim) {
+                    match exp {
+                        "openlists" => self.open_lists = true,
+                        "aliasv2" => self.config.allow_prefix_alias = false,
+                        _ => {}
+                    }
+                }
             }
             file_attrs.push(attr_id);
             self.consume_decl_comma(TokenKind::Eof, "file preamble");
@@ -1171,7 +1175,7 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
             if !self.config.allow_prefix_alias {
                 self.error(
                     eq.span,
-                    "old-style prefix alias (=) is disabled; use postfix syntax (~X)",
+                    "old-style alias syntax (=) is not allowed as of language version v0.18.0; use postfix syntax (~X or ~(K,V))",
                 );
             }
             let val = self.parse_rhs();

@@ -848,6 +848,7 @@ impl<R: ScopeResolver> CueCompiler<R> {
     fn lower_struct<D: DiagnosticSink>(
         &mut self,
         st: &ast::StructLit,
+        value_alias: Option<ast::Ident>,
         ctx: &LowerCtx<'_>,
         hir: &mut HirArena,
         diags: &mut D,
@@ -901,6 +902,29 @@ impl<R: ScopeResolver> CueCompiler<R> {
                         | ast::FieldLabelKind::Pattern(_) => {}
                     }
                 }
+            }
+        }
+
+        // A struct value alias is the legacy spelling of `let X = self`.
+        // Keep that reference bound to the eventual unified struct, including
+        // fields supplied by a caller after instantiating a definition.
+        if let Some(alias) = value_alias {
+            let name = ctx.ast.str(alias.name);
+            let name_id = hir.intern_str(name);
+            if let Some(slot) = self.resolver.declare_let(name_id, alias.span, hir.interner(), diags) {
+                let label = hir.interner_mut().intern_label(name, LabelKind::Let, None);
+                let value = hir.alloc_expr(HirExpr::Ref {
+                    reference: ResolvedRef::SelfValue { depth: 0 },
+                    span: alias.span,
+                });
+                let id = hir.alloc_let(HirLet {
+                    binding: HirBinding { label, slot, span: alias.span },
+                    value,
+                    module: ctx.module_id,
+                    span: alias.span,
+                });
+                acc.lets.push(id);
+                acc.decls.push(PendingDecl::Let { id, module: ctx.module_id });
             }
         }
 
@@ -1455,6 +1479,10 @@ impl<R: ScopeResolver> CueCompiler<R> {
         diags: &mut D,
     ) -> HirExprId {
         if let ast::Expr::Alias { name, value, span, .. } = ctx.ast.expr(expr_id) {
+            if let ast::Expr::Struct(st) = ctx.ast.expr(*value) {
+                let struct_id = self.lower_struct(st, Some(*name), ctx, hir, diags);
+                return hir.alloc_expr(HirExpr::Struct { struct_id, span: *span });
+            }
             let name_str = ctx.ast.str(name.name);
             let name_hir = hir.intern_str(name_str);
             self.resolver.push_scope(ScopeKind::ValueAlias);
@@ -1780,7 +1808,7 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 })
             }
             ast::Expr::Struct(st) => {
-                let struct_id = self.lower_struct(st, ctx, hir, diags);
+                let struct_id = self.lower_struct(st, None, ctx, hir, diags);
                 hir.alloc_expr(HirExpr::Struct {
                     struct_id,
                     span: st.span,
