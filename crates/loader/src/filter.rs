@@ -147,7 +147,7 @@ impl BuildFilter for DefaultBuildFilter {
         let Some(name) = file_path.file_name().map(std::ffi::OsStr::as_encoded_bytes) else {
             return BuildDecision::Exclude(ExcludeReason::NotCueFile);
         };
-        if !name.ends_with(b".cue") {
+        if !name.ends_with(b".cue") && !(ctx.explicit_file_arg && name == b"-") {
             return BuildDecision::Exclude(ExcludeReason::NotCueFile);
         }
         if ctx.explicit_file_arg {

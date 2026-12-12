@@ -424,19 +424,12 @@ impl Script {
     fn exec(&mut self, program: &str, args: &[&str], negated: bool) -> Result<(), String> {
         let executable = if program == "cue" { env!("CARGO_BIN_EXE_rscue") } else { program };
         let mut child = Command::new(executable);
-        // rscue accepts JSON files. Keep the input outside the module under test so the
-        // script's pipe checks the publish output without affecting later Git status.
-        let stdin = self.stdin.take();
-        let input = self.root.path().join("stdin.json");
-        if let Some(data) = &stdin {
+        if let Some(data) = self.stdin.take() {
+            let input = self.root.path().join("stdin");
             std::fs::write(&input, data).map_err(|e| e.to_string())?;
-            child.stdin(std::fs::File::open(&input).map_err(|e| e.to_string())?);
+            child.stdin(std::fs::File::open(input).map_err(|e| e.to_string())?);
         }
-        if let ("cue", [args @ .., "json:", "-"], Some(_)) = (program, args, stdin) {
-            child.args(args).arg(input);
-        } else {
-            child.args(args);
-        }
+        child.args(args);
         let output = child
             .current_dir(&self.cwd)
             .env_clear()

@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 
 mod documents;
+mod stdin;
 use std::path::{Path, PathBuf};
 
 use rscue_core::{
@@ -105,14 +106,51 @@ pub fn classify_inputs<F: FileSystem>(
     }
 
     let mut out = ClassifiedInputs::default();
+    let mut format = None;
     for raw in inputs {
-        if let Some(spec) = detect_data_file(work_dir, raw, fs) {
-            out.data_files.push(spec);
-        } else {
-            out.cue_targets.push(raw.clone());
+        if let Some(prefix) = raw.strip_suffix(':')
+            && let Some(encoding) = input_encoding(prefix)
+        {
+            format = Some(encoding);
+            continue;
+        }
+        let (format, path) = raw.split_once(':')
+            .and_then(|(prefix, rest)| input_encoding(prefix).map(|f| (Some(f),rest)))
+            .unwrap_or((format,raw));
+        match format {
+            Some(InputEncoding::Data(format)) => out.data_files.push(DataFileSpec {
+                path: rawarg::path(path).into_owned(),
+                format,
+            }),
+            Some(InputEncoding::Cue) => out.cue_targets.push(path.to_owned()),
+            None => {
+                if let Some(spec) = detect_data_file(work_dir, path, fs) {
+                    out.data_files.push(spec);
+                } else {
+                    out.cue_targets.push(path.to_owned());
+                }
+            }
         }
     }
     out
+}
+
+/// A recognized qualifier is either explicit CUE or a data format. Separated
+/// qualifiers (`json: a b`) remain in effect until the next qualifier.
+#[derive(Clone, Copy)]
+enum InputEncoding {
+    Cue,
+    Data(DataFormat),
+}
+
+fn input_encoding(prefix: &str) -> Option<InputEncoding> {
+    Some(match prefix {
+        "cue" => InputEncoding::Cue,
+        "json" => InputEncoding::Data(DataFormat::Json),
+        "jsonl" | "ndjson" => InputEncoding::Data(DataFormat::JsonLines),
+        "yaml" | "yml" => InputEncoding::Data(DataFormat::Yaml),
+        _ => return None,
+    })
 }
 
 fn detect_data_file<F: FileSystem>(
@@ -120,31 +158,6 @@ fn detect_data_file<F: FileSystem>(
     raw: &str,
     fs: &F,
 ) -> Option<DataFileSpec> {
-    if let Some(rest) = raw.strip_prefix("json:") {
-        return Some(DataFileSpec {
-            path: rawarg::path(rest).into_owned(),
-            format: DataFormat::Json,
-        });
-    }
-    if let Some(rest) = raw
-        .strip_prefix("jsonl:")
-        .or_else(|| raw.strip_prefix("ndjson:"))
-    {
-        return Some(DataFileSpec {
-            path: rawarg::path(rest).into_owned(),
-            format: DataFormat::JsonLines,
-        });
-    }
-    if let Some(rest) = raw
-        .strip_prefix("yaml:")
-        .or_else(|| raw.strip_prefix("yml:"))
-    {
-        return Some(DataFileSpec {
-            path: rawarg::path(rest).into_owned(),
-            format: DataFormat::Yaml,
-        });
-    }
-
     if raw.contains("...") || raw.contains(':') || raw.ends_with('/') || raw.ends_with('\\') {
         return None;
     }
@@ -436,15 +449,7 @@ pub fn execute_eval_request(
     ctx: &mut CliContext<'_>,
     req: &EvalRequest<'_>,
 ) -> Result<EvalBatch, CliError> {
-    let evaluator = CueEvaluator::new();
-    evaluate_inputs(
-        ctx,
-        &OsFileSystem,
-        DefaultCueLoader::default(),
-        &evaluator,
-        req,
-        None,
-    )
+    evaluate_os(ctx, req, None)
 }
 
 /// Evaluates CLI inputs over an arbitrary [`FileSystem`] (useful for `MemoryFileSystem` unit tests).
@@ -473,14 +478,30 @@ pub(crate) fn evaluate_for_vet(
     req: &EvalRequest<'_>,
     visit: &mut ValidationVisitor<'_>,
 ) -> Result<EvalBatch, CliError> {
-    evaluate_inputs(
-        ctx,
-        &OsFileSystem,
-        DefaultCueLoader::default(),
-        &CueEvaluator::new(),
-        req,
-        Some(visit),
-    )
+    evaluate_os(ctx, req, Some(visit))
+}
+
+fn evaluate_os(
+    ctx: &mut CliContext<'_>,
+    req: &EvalRequest<'_>,
+    visit: Option<&mut ValidationVisitor<'_>>,
+) -> Result<EvalBatch, CliError> {
+    let evaluator = CueEvaluator::new();
+    let uses_stdin = req.inputs.iter().any(|raw| raw == "-"
+        || raw.strip_suffix(":-").and_then(input_encoding).is_some());
+    if !uses_stdin {
+        return evaluate_inputs(ctx, &OsFileSystem, DefaultCueLoader::default(), &evaluator, req, visit);
+    }
+    use rscue_loader::{
+        CueModFileParser, CueModuleRegistry, DefaultBuildFilter, FastHeaderScanner,
+        UreqOciRegistryClient,
+    };
+    let fs = stdin::WithStdin::new(&ctx.work_dir);
+    let loader = CuePackageLoader::new(
+        CueModuleRegistry::new(&fs, CueModFileParser, UreqOciRegistryClient::default(), true),
+        FastHeaderScanner, CueModFileParser, DefaultBuildFilter,
+    );
+    evaluate_inputs(ctx, &fs, loader, &evaluator, req, visit)
 }
 
 fn evaluate_inputs<F: FileSystem>(
