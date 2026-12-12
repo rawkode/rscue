@@ -66,3 +66,77 @@ fn embedded_files_use_the_supplied_file_system() {
         Some("hello embed")
     );
 }
+
+#[test]
+fn schema_sessions_isolate_documents_and_keep_frozen_results_alive() {
+    use rscue_core::{InMemorySourceMap, Span, VecDiagnosticSink};
+    use rscue_loader::{CuePackageLoader, LoadOptions, PackageLoader};
+    use rscue_stdlib::json_fmt::unmarshal_json;
+
+    let fs = MemoryFileSystem::new().with_file(
+        "/proj/schema.cue",
+        "package demo\n#Row: {name: string, values: [...int], ...}\n",
+    );
+    let mut map = InMemorySourceMap::new();
+    let mut loader = CuePackageLoader::with_offline_fs(&fs);
+    let loaded = loader
+        .load_args(
+            Path::new("/proj"),
+            &["."],
+            &LoadOptions::default(),
+            &mut map,
+            &mut VecDiagnosticSink::new(),
+        )
+        .unwrap();
+    let schema = CueEvaluator::new()
+        .compile_schema(
+            &loaded,
+            &mut map,
+            &fs,
+            &EvalOptions::default().with_expr("#Row"),
+        )
+        .unwrap();
+    assert!(schema.diagnostics().is_empty());
+    for _ in 0..2 {
+        let first = schema
+            .with_session(|session| {
+                let first = session.validate(
+                    &unmarshal_json(br#"{"name":"alpha","values":[1,2],"extra":{"nested":1}}"#)
+                        .unwrap(),
+                    Span::dummy(),
+                );
+                assert!(!first.has_errors());
+                let invalid = session.validate(
+                    &unmarshal_json(br#"{"name":7,"values":[]}"#).unwrap(),
+                    Span::dummy(),
+                );
+                assert!(invalid.has_errors());
+                let last = session.validate(
+                    &unmarshal_json(br#"{"name":"beta","values":[3]}"#).unwrap(),
+                    Span::dummy(),
+                );
+                assert!(!last.has_errors());
+                assert_eq!(last.lookup_field("name").unwrap().as_str(), Some("beta"));
+                assert!(last.lookup_field("extra").is_none());
+                first
+            })
+            .unwrap();
+        assert_eq!(first.lookup_field("name").unwrap().as_str(), Some("alpha"));
+        assert_eq!(first.lookup_field("values").unwrap().list_len(), 2);
+        assert!(matches!(
+            first.struct_field_ref(0),
+            Some((std::borrow::Cow::Borrowed(_), _))
+        ));
+    }
+}
+
+#[test]
+fn selectors_do_not_shadow_user_fields() {
+    let out = CueEvaluator::new()
+        .eval_source(
+            "_rscue_eval_expr_0: 42\nx: 7\n",
+            &EvalOptions::default().with_expr("x + _rscue_eval_expr_0"),
+        )
+        .unwrap();
+    assert_eq!(out.value.as_int().unwrap().to_string(), "49");
+}

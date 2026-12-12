@@ -7,7 +7,7 @@ use super::render::{BatchRenderPlan, render_batch};
 use crate::args::EvalArgs;
 use crate::error::CliError;
 use crate::target::{EvalRequest, execute_eval_request};
-use crate::traits::{CliCommand, CliContext};
+use crate::traits::{CliCommand, CliContext, ExecutionMode};
 
 /// Executes `rscue eval`.
 #[derive(Clone, Debug)]
@@ -28,6 +28,14 @@ impl CliCommand for EvalCommand {
     }
 
     fn execute(&self, ctx: &mut CliContext<'_>) -> Result<i32, CliError> {
+        self.execute_with_mode(ctx, ExecutionMode::Embedded)
+    }
+
+    fn execute_with_mode(
+        &self,
+        ctx: &mut CliContext<'_>,
+        mode: ExecutionMode,
+    ) -> Result<i32, CliError> {
         let format = self.args.output_format();
         let require_concrete = self.args.is_concrete() || format.requires_concrete();
 
@@ -45,7 +53,7 @@ impl CliCommand for EvalCommand {
             all_definitions: self.args.all || self.args.show_hidden,
             expression: None,
             package_name: self.args.package.clone(),
-            skip_teardown: ctx.process_exit,
+            skip_teardown: mode == ExecutionMode::OneShot,
             ..EvalOptions::default()
         };
 

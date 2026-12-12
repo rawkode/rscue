@@ -1074,6 +1074,24 @@ impl HirArena {
         }
     }
 
+    /// Reset a private clone of `base` after appending a materialized data literal.
+    /// Only the literal arenas may have grown. Do not retain document IDs across
+    /// calls or use this for arbitrary compiler changes to existing nodes.
+    pub fn reset_document(&mut self, base: &Self) {
+        let data = Arc::make_mut(&mut self.data);
+        let original = &base.data;
+        data.exprs.truncate(original.exprs.len());
+        data.structs.truncate(original.structs.len());
+        data.fields.truncate(original.fields.len());
+        data.field_conjuncts.truncate(original.field_conjuncts.len());
+        data.decls.truncate(original.decls.len());
+        data.expr_items.truncate(original.expr_items.len());
+        data.decl_items.truncate(original.decl_items.len());
+        data.field_items.truncate(original.field_items.len());
+        data.bytes_slab.truncate(original.bytes_slab.len());
+        self.interner.clone_from(&base.interner);
+    }
+
     // String, label & byte slab helpers
 
     #[inline]

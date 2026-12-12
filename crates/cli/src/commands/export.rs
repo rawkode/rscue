@@ -7,7 +7,7 @@ use super::render::{BatchRenderPlan, render_batch};
 use crate::args::ExportArgs;
 use crate::error::CliError;
 use crate::target::{EvalRequest, execute_eval_request};
-use crate::traits::{CliCommand, CliContext};
+use crate::traits::{CliCommand, CliContext, ExecutionMode};
 
 /// Executes `rscue export`.
 #[derive(Clone, Debug)]
@@ -28,6 +28,14 @@ impl CliCommand for ExportCommand {
     }
 
     fn execute(&self, ctx: &mut CliContext<'_>) -> Result<i32, CliError> {
+        self.execute_with_mode(ctx, ExecutionMode::Embedded)
+    }
+
+    fn execute_with_mode(
+        &self,
+        ctx: &mut CliContext<'_>,
+        mode: ExecutionMode,
+    ) -> Result<i32, CliError> {
         let format = self.args.output_format();
         let eval_options = EvalOptions {
             tags: self
@@ -43,7 +51,7 @@ impl CliCommand for ExportCommand {
             all_definitions: false,
             expression: None,
             package_name: self.args.package.clone(),
-            skip_teardown: ctx.process_exit,
+            skip_teardown: mode == ExecutionMode::OneShot,
             export_data_only: matches!(
                 format,
                 ExportFormat::Json | ExportFormat::Yaml | ExportFormat::Text
@@ -88,7 +96,7 @@ impl CliCommand for ExportCommand {
             self.all_errors,
             self.args.outfile.as_deref(),
         );
-        if ctx.process_exit {
+        if mode == ExecutionMode::OneShot {
             std::mem::forget(batch);
         }
         rendered?;

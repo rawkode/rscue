@@ -21,10 +21,19 @@ use crate::commands::build_command;
 use crate::diag::RichDiagnosticRenderer;
 use crate::error::CliError;
 use crate::output::{StderrSink, StdoutSink};
-use crate::traits::{CliContext, OutputSink};
+use crate::traits::{CliContext, ExecutionMode, OutputSink};
 
 /// Runs the `rscue` CLI using process arguments, stdout, stderr, and working directory.
 pub fn run() -> i32 {
+    run_process(ExecutionMode::Embedded)
+}
+
+/// Binary-only entry point. Process-exit cleanup is safe because this never returns.
+pub fn run_and_exit() -> ! {
+    std::process::exit(run_process(ExecutionMode::OneShot))
+}
+
+fn run_process(mode: ExecutionMode) -> i32 {
     let use_color =
         std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let renderer = RichDiagnosticRenderer::new().with_color(use_color);
@@ -40,7 +49,7 @@ pub fn run() -> i32 {
     };
 
     dispatch(
-        true,
+        mode,
         std::env::args_os(),
         cwd,
         true,
@@ -63,11 +72,11 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    dispatch(false, args, work_dir, allow_set_cwd, stdout, stderr, renderer)
+    dispatch(ExecutionMode::Embedded, args, work_dir, allow_set_cwd, stdout, stderr, renderer)
 }
 
 fn dispatch<I, T>(
-    process_exit: bool,
+    mode: ExecutionMode,
     args: I,
     work_dir: PathBuf,
     allow_set_cwd: bool,
@@ -164,8 +173,7 @@ where
     let cmd = build_command(cli);
     let mut ctx = CliContext::new(effective_dir, stdout, stderr, renderer);
 
-    ctx.process_exit = process_exit;
-    match cmd.execute(&mut ctx) {
+    match cmd.execute_with_mode(&mut ctx, mode) {
         Ok(code) => code,
         Err(CliError::Reported { .. }) => 1,
         Err(CliError::Plain(message)) => {

@@ -70,7 +70,6 @@ pub trait DiagnosticRenderer: Send + Sync {
 
 /// Shared execution environment provided to every [`CliCommand`].
 pub struct CliContext<'a> {
-    pub(crate) process_exit: bool,
     pub work_dir: PathBuf,
     pub stdout: &'a mut dyn OutputSink,
     pub stderr: &'a mut dyn OutputSink,
@@ -86,7 +85,6 @@ impl<'a> CliContext<'a> {
         diag_renderer: &'a dyn DiagnosticRenderer,
     ) -> Self {
         Self {
-            process_exit: false,
             work_dir,
             stdout,
             stderr,
@@ -138,6 +136,15 @@ impl<'a> CliContext<'a> {
     }
 }
 
+/// A returning caller needs all resources released. The binary can leave
+/// large evaluation graphs to the OS when it immediately exits.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ExecutionMode {
+    #[default]
+    Embedded,
+    OneShot,
+}
+
 /// Cold-boundary dispatch trait implemented by each `rscue` CLI subcommand.
 pub trait CliCommand: Send + Sync {
     /// Canonical subcommand name (`"eval"`, `"export"`, `"vet"`, `"version"`).
@@ -145,4 +152,9 @@ pub trait CliCommand: Send + Sync {
 
     /// Executes the subcommand and returns the process exit code (`0` on success).
     fn execute(&self, ctx: &mut CliContext<'_>) -> Result<i32, CliError>;
+
+    /// Commands without process-specific optimizations use normal cleanup.
+    fn execute_with_mode(&self, ctx: &mut CliContext<'_>, _mode: ExecutionMode) -> Result<i32, CliError> {
+        self.execute(ctx)
+    }
 }

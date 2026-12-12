@@ -487,13 +487,11 @@ fn evaluate_inputs<F: FileSystem>(
     let classified = classify_inputs(&ctx.work_dir, req.inputs, fs);
 
     let work_dir = ctx.work_dir.clone();
-    let mut documents = classified.data_files.iter()
-        .flat_map(|spec| documents::read(&work_dir, spec, fs))
-        .peekable();
-    if matches!(documents.peek(), Some(Err(_))) {
-        return Err(documents.next().unwrap().unwrap_err());
-    }
-    let has_data = documents.peek().is_some();
+    let mut input = classified.data_files.iter()
+        .flat_map(|spec| documents::read(&work_dir, spec, fs));
+    let first = input.next().transpose()?;
+    let has_data = first.is_some();
+    let documents = first.into_iter().map(Ok).chain(input);
 
     if !req.schemas.is_empty() && !has_data {
         return Err(CliError::Usage(
@@ -572,12 +570,12 @@ fn evaluate_inputs<F: FileSystem>(
         }
         let schema = evaluator.compile_schema(&base_loaded, &mut source_map, fs, &schema_options)?;
         if !has_diagnostic_errors(schema.diagnostics()) {
-            let mut diagnostics = loader_diags.into_diagnostics();
-            merge_diags(&mut diagnostics, schema.diagnostics().to_vec());
+            let mut diagnostics = Diagnostics::new(loader_diags.into_diagnostics());
+            diagnostics.extend(schema.diagnostics().to_vec());
             schema.with_session(|session| -> Result<(), CliError> {
                 for entry in documents {
                     let doc = entry?;
-                    let id = rscue_core::FileId::new(source_map.files().len().try_into().expect("source map full"));
+                    let id = source_map.next_file_id();
                     let value = session.validate(&doc.value, rscue_core::Span::new(id, 0, 0));
                     if consume(&value) {
                         let actual = source_map.add_file(doc.display_name(), materialized_to_cue_expr(&doc.value));
@@ -586,7 +584,7 @@ fn evaluate_inputs<F: FileSystem>(
                 }
                 Ok(())
             })??;
-            return Ok(EvalBatch { items: Vec::new(), diagnostics, source_map });
+            return Ok(EvalBatch { items: Vec::new(), diagnostics: diagnostics.items, source_map });
         }
     }
 
@@ -621,7 +619,7 @@ fn evaluate_inputs<F: FileSystem>(
 
     if req.independent_data_docs {
         let mut all_items = Vec::new();
-        let mut all_diags = loader_diags.into_diagnostics();
+        let mut all_diags = Diagnostics::new(loader_diags.into_diagnostics());
         let mut batch_map = source_map;
 
         let mut doc_loaded = base_loaded;
@@ -635,7 +633,7 @@ fn evaluate_inputs<F: FileSystem>(
             );
 
             let out = run_eval_loaded(fs, ctx, evaluator, &doc_loaded, batch_map, &options)?;
-            merge_diags(&mut all_diags, out.diagnostics);
+            all_diags.extend(out.diagnostics);
             batch_map = out.source_map;
             // Only the injected file changes between independent evaluations.
             doc_loaded.packages[primary_idx].files.pop();
@@ -648,7 +646,7 @@ fn evaluate_inputs<F: FileSystem>(
 
         return Ok(EvalBatch {
             items: all_items,
-            diagnostics: all_diags,
+            diagnostics: all_diags.items,
             source_map: batch_map,
         });
     }
@@ -718,10 +716,23 @@ fn inject_data_doc(
     });
 }
 
-fn merge_diags(dst: &mut Vec<Diagnostic>, src: Vec<Diagnostic>) {
-    for d in src {
-        if !dst.iter().any(|x| x.message == d.message && x.span == d.span) {
-            dst.push(d);
+/// Preserve emission order while suppressing repeated package diagnostics.
+struct Diagnostics {
+    items: Vec<Diagnostic>,
+    seen: std::collections::HashSet<(rscue_core::Span, Severity, String)>,
+}
+
+impl Diagnostics {
+    fn new(items: Vec<Diagnostic>) -> Self {
+        let seen = items.iter().map(|d| (d.span, d.severity, d.message.clone())).collect();
+        Self { items, seen }
+    }
+
+    fn extend(&mut self, src: Vec<Diagnostic>) {
+        for d in src {
+            if self.seen.insert((d.span, d.severity, d.message.clone())) {
+                self.items.push(d);
+            }
         }
     }
 }
@@ -733,28 +744,29 @@ fn eval_loaded_cue_only(
     evaluator: &CueEvaluator,
     loaded: &LoadResult,
     source_map: InMemorySourceMap,
-    mut base_diags: Vec<Diagnostic>,
+    base_diags: Vec<Diagnostic>,
     eval_options: &EvalOptions,
     expressions: &[String],
 ) -> Result<EvalBatch, CliError> {
+    let mut base_diags = Diagnostics::new(base_diags);
     if expressions.is_empty() {
         let out = run_eval_loaded(fs, ctx, evaluator, loaded, source_map, eval_options)?;
-        merge_diags(&mut base_diags, out.diagnostics);
+        base_diags.extend(out.diagnostics);
         return Ok(EvalBatch {
             items: out.roots,
-            diagnostics: base_diags,
+            diagnostics: base_diags.items,
             source_map: out.source_map,
         });
     }
 
     let out = evaluator.eval_expressions(loaded, source_map, fs, eval_options, expressions)?;
-    merge_diags(&mut base_diags, out.diagnostics);
+    base_diags.extend(out.diagnostics);
     let items = out.roots.into_iter().zip(expressions.iter().cycle())
         .map(|((_, value), label)| (label.clone(), value))
         .collect();
     Ok(EvalBatch {
         items,
-        diagnostics: base_diags,
+        diagnostics: base_diags.items,
         source_map: out.source_map,
     })
 }
@@ -770,13 +782,14 @@ fn eval_data_against_schemas(
     evaluator: &CueEvaluator,
     base_loaded: &LoadResult,
     source_map: InMemorySourceMap,
-    mut all_diags: Vec<Diagnostic>,
+    all_diags: Vec<Diagnostic>,
     eval_options: &EvalOptions,
     schemas: &[String],
     expressions: &[String],
     data_docs: Vec<DataDocument>,
     mut visit: Option<&mut ValidationVisitor<'_>>,
 ) -> Result<EvalBatch, CliError> {
+    let mut all_diags = Diagnostics::new(all_diags);
     let schema_expr = schema_expression(schemas);
 
     let mut items = Vec::new();
@@ -787,7 +800,7 @@ fn eval_data_against_schemas(
         let combined = format!("({schema_expr}) & ({doc_expr})");
         let doc_opts = eval_options.clone().with_expr(combined);
         let doc_out = run_eval_loaded(fs, ctx, evaluator, base_loaded, batch_map, &doc_opts)?;
-        merge_diags(&mut all_diags, doc_out.diagnostics);
+        all_diags.extend(doc_out.diagnostics);
         batch_map = doc_out.source_map;
 
         if expressions.is_empty() {
@@ -817,7 +830,7 @@ fn eval_data_against_schemas(
                     }
                 };
                 batch_map = expr_out.source_map;
-                merge_diags(&mut all_diags, expr_out.diagnostics);
+                all_diags.extend(expr_out.diagnostics);
                 items.push((expr.clone(), expr_out.value));
             }
         }
@@ -825,7 +838,7 @@ fn eval_data_against_schemas(
 
     Ok(EvalBatch {
         items,
-        diagnostics: all_diags,
+        diagnostics: all_diags.items,
         source_map: batch_map,
     })
 }

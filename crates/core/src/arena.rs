@@ -247,6 +247,12 @@ impl<I: Idx, T> VecArena<I, T> {
         }
     }
 
+    /// Remove nodes allocated after a saved length while retaining capacity.
+    /// Previously issued indices in the discarded suffix become invalid.
+    pub fn truncate(&mut self, len: usize) {
+        self.items.truncate(len);
+    }
+
     /// Returns the underlying slice of allocated elements.
     #[inline]
     pub fn as_slice(&self) -> &[T] {

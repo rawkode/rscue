@@ -366,6 +366,17 @@ impl InMemorySourceMap {
         Self::default()
     }
 
+    /// ID the next call to `add_file` will assign. Useful for deferring source
+    /// formatting until a diagnostic actually needs a snippet.
+    pub fn next_file_id(&self) -> FileId {
+        let idx = self.files.len();
+        assert!(
+            idx < u32::MAX as usize,
+            "too many source files in InMemorySourceMap"
+        );
+        FileId::new(idx as u32)
+    }
+
     /// Iterates over all registered source files in [`FileId`] order.
     pub fn files(&self) -> &[InMemorySourceFile] {
         &self.files
@@ -376,12 +387,7 @@ impl SourceMap for InMemorySourceMap {
     type File = InMemorySourceFile;
 
     fn add_file(&mut self, path: impl Into<String>, source: impl Into<String>) -> FileId {
-        let idx = self.files.len();
-        assert!(
-            idx < u32::MAX as usize,
-            "too many source files in InMemorySourceMap"
-        );
-        let id = FileId::new(idx as u32);
+        let id = self.next_file_id();
         let path_str = path.into();
         self.path_index.insert(path_str.clone(), id);
         self.files

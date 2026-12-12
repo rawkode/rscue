@@ -403,6 +403,18 @@ impl CueEvaluator {
         // Selectors are package-local hidden fields. Parse each selector once,
         // then lower it in the lexical scope of each requested package.
         let mut selectors = Vec::new();
+        // Keep synthetic bindings out of the user's namespace, even when a
+        // selector references a name that is missing from the package.
+        let mut prefix = EXPR_SYNTHETIC_FIELD.to_owned();
+        if !expressions.is_empty() {
+            while loaded.packages.iter().flat_map(|pkg| &pkg.files)
+                .filter_map(|file| source_map.get_file(file.file_id))
+                .any(|file| file.source().contains(&prefix))
+                || expressions.iter().any(|expr| expr.contains(&prefix))
+            {
+                prefix.push('_');
+            }
+        }
         for (index, expression) in expressions.iter().enumerate() {
             let check = source_map.add_file("<expr-check>", expression.clone());
             let mut errors = VecDiagnosticSink::new();
@@ -415,7 +427,7 @@ impl CueEvaluator {
                     message: error.message.clone(),
                 });
             }
-            let label = format!("{EXPR_SYNTHETIC_FIELD}{index}");
+            let label = format!("{prefix}{index}");
             let src = format!("{label}: ({expression})\n");
             let id = source_map.add_file("<eval-expr>", src.clone());
             parsed_files_by_id.insert(id, parse_file(id, &src, diags));

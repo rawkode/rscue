@@ -56,6 +56,7 @@ impl CueEvaluator {
 /// One validation batch on a scoped, large-stack worker.
 pub struct SchemaSession<'s, 'a> {
     schema: &'s CompiledSchema<'a>,
+    hir: HirArena,
 }
 
 impl<'a> CompiledSchema<'a> {
@@ -73,7 +74,12 @@ impl<'a> CompiledSchema<'a> {
             let handle = std::thread::Builder::new()
                 .name("rscue-validation".into())
                 .stack_size(EVAL_STACK_SIZE)
-                .spawn_scoped(scope, || run(&mut SchemaSession { schema: self }))
+                .spawn_scoped(scope, || {
+                    run(&mut SchemaSession {
+                        schema: self,
+                        hir: self.program.hir.clone(),
+                    })
+                })
                 .map_err(|err| EvalError::Eval(format!("cannot start validation worker: {err}")))?;
             Ok(handle
                 .join()
@@ -87,10 +93,12 @@ impl SchemaSession<'_, '_> {
     /// memoized unifications from previous documents enter the new engine.
     pub fn validate(&mut self, data: &MaterializedValue, span: Span) -> EvaluatedValue {
         let schema = self.schema;
-        let mut hir = schema.program.hir.clone();
-        let expr = crate::embed::materialized_to_hir_expr(data, span, &mut hir);
+        // Keep the compiled prefix and allocation capacity, but discard all
+        // previous document literals, including dynamically interned labels.
+        self.hir.reset_document(&schema.program.hir);
+        let expr = crate::embed::materialized_to_hir_expr(data, span, &mut self.hir);
         let mut engine = CueEvalEngine::new(
-            &mut hir,
+            &mut self.hir,
             schema.stdlib,
             schema.options.tags.clone(),
             schema.options.inject_vars,

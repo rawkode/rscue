@@ -7,7 +7,7 @@ use crate::args::VetArgs;
 use crate::diag::collect_value_diagnostics;
 use crate::error::CliError;
 use crate::target::{EvalRequest, evaluate_for_vet};
-use crate::traits::{CliCommand, CliContext};
+use crate::traits::{CliCommand, CliContext, ExecutionMode};
 
 /// Executes `rscue vet`.
 #[derive(Clone, Debug)]
@@ -28,6 +28,14 @@ impl CliCommand for VetCommand {
     }
 
     fn execute(&self, ctx: &mut CliContext<'_>) -> Result<i32, CliError> {
+        self.execute_with_mode(ctx, ExecutionMode::Embedded)
+    }
+
+    fn execute_with_mode(
+        &self,
+        ctx: &mut CliContext<'_>,
+        mode: ExecutionMode,
+    ) -> Result<i32, CliError> {
         let check_concrete = self.args.concrete != Some(false);
         let eval_options = EvalOptions {
             tags: self
@@ -43,7 +51,7 @@ impl CliCommand for VetCommand {
             all_definitions: false,
             expression: None,
             package_name: self.args.package.clone(),
-            skip_teardown: ctx.process_exit,
+            skip_teardown: mode == ExecutionMode::OneShot,
             ..EvalOptions::default()
         };
 
