@@ -8,7 +8,8 @@ use rscue_export::{AnyExporter, ExportError, ExportFormat};
 
 use crate::diag::{CollectedValidation, collect_value_diagnostics, export_error_to_diagnostic};
 use crate::error::CliError;
-use crate::output::write_to_outfile;
+use crate::output::FileSink;
+use crate::traits::OutputSink;
 use crate::target::EvalBatch;
 use crate::traits::CliContext;
 
@@ -84,35 +85,42 @@ pub(super) fn render_batch(
         });
     }
 
-    let total: usize = rendered
-        .iter()
-        .map(|item| item.exported.as_ref().map_or(0, Vec::len))
-        .sum();
-    let mut output = Vec::with_capacity(total + 1024);
-    if let Some(package) = plan.package_header {
-        output.extend_from_slice(b"package ");
-        output.extend_from_slice(&rawarg::to_bytes(package));
-        output.extend_from_slice(b"\n\n");
-    }
-    for (index, ((label, _), item)) in batch.items.iter().zip(&rendered).enumerate() {
-        if plan.expression_headers {
-            output.extend_from_slice(b"// ");
-            output.extend_from_slice(label.as_bytes());
-            output.push(b'\n');
-        } else if index > 0 {
-            output.extend_from_slice(plan.separator);
-        }
-        match &item.exported {
-            Ok(bytes) => output.extend_from_slice(bytes),
+    // Complete fallible rendering before touching stdout or truncating an output file.
+    let mut buffers = Vec::with_capacity(rendered.len());
+    for item in rendered {
+        match item.exported {
+            Ok(bytes) => buffers.push(bytes),
             Err(err) => {
-                let diag = export_error_to_diagnostic(err);
+                let diag = export_error_to_diagnostic(&err);
                 ctx.emit_diagnostics(&[diag], &batch.source_map)?;
                 return Err(CliError::Reported { count: 1 });
             }
         }
     }
-
-    write_to_outfile(&ctx.work_dir, outfile, ctx.stdout, &output)
+    let mut file;
+    let sink: &mut dyn OutputSink = match outfile {
+        Some(path) if path != Path::new("-") => {
+            file = FileSink::create(ctx.work_dir.join(path))?;
+            &mut file
+        }
+        _ => ctx.stdout,
+    };
+    if let Some(package) = plan.package_header {
+        sink.write_str("package ")?;
+        sink.write_bytes(&rawarg::to_bytes(package))?;
+        sink.write_str("\n\n")?;
+    }
+    for (index, ((label, _), bytes)) in batch.items.iter().zip(buffers).enumerate() {
+        if plan.expression_headers {
+            sink.write_str("// ")?;
+            sink.write_str(label)?;
+            sink.write_str("\n")?;
+        } else if index > 0 {
+            sink.write_bytes(plan.separator)?;
+        }
+        sink.write_bytes(&bytes)?;
+    }
+    sink.flush()
 }
 
 fn render_item(

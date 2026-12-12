@@ -213,7 +213,7 @@ impl CueExporter {
 
         let mut visible_fields = 0usize;
         for i in 0..value.struct_len() {
-            let Some((info, child)) = value.struct_field(i) else {
+            let Some((info, child)) = value.struct_field_ref(i) else {
                 continue;
             };
             let field_path = PathNode::field(path, &info.label);
@@ -291,7 +291,7 @@ impl CueExporter {
 
         // 3. Regular / definition / hidden / optional fields
         for i in 0..value.struct_len() {
-            let Some((info, child)) = value.struct_field(i) else {
+            let Some((info, child)) = value.struct_field_ref(i) else {
                 continue;
             };
             if !self.should_include_field(&info) {

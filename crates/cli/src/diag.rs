@@ -309,7 +309,7 @@ fn collect_rec(
                 return;
             }
             for i in 0..val.struct_len() {
-                let Some((info, child)) = val.struct_field(i) else {
+                let Some((info, child)) = val.struct_field_ref(i) else {
                     continue;
                 };
                 if info.is_optional {

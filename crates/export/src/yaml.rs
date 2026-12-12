@@ -146,7 +146,7 @@ impl YamlExporter {
         let mut first = true;
         let len = value.struct_len();
         for i in 0..len {
-            let Some((info, child)) = value.struct_field(i) else {
+            let Some((info, child)) = value.struct_field_ref(i) else {
                 continue;
             };
             if !info.is_exported_data() {
@@ -329,7 +329,7 @@ fn analyze_struct_fields<V: ValueView + ?Sized>(
 ) -> Result<usize, ExportError> {
     let mut exported = 0usize;
     for i in 0..value.struct_len() {
-        let Some((info, child)) = value.struct_field(i) else {
+        let Some((info, child)) = value.struct_field_ref(i) else {
             continue;
         };
         let field_path = PathNode::field(path, &info.label);

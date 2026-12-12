@@ -414,11 +414,16 @@ pub trait ValueView {
         None
     }
 
+    /// Borrow metadata when available. Existing implementations can synthesize owned fields.
+    fn struct_field_ref(&self, index: usize) -> Option<(Cow<'_, FieldInfo>, &dyn ValueView)> {
+        self.struct_field(index).map(|(info, value)| (Cow::Owned(info), value))
+    }
+
     /// Looks up a regular struct field by label name.
     #[inline]
     fn lookup_field(&self, name: &str) -> Option<&dyn ValueView> {
         for i in 0..self.struct_len() {
-            if let Some((info, val)) = self.struct_field(i)
+            if let Some((info, val)) = self.struct_field_ref(i)
                 && info.label == name
             {
                 return Some(val);
@@ -846,11 +851,16 @@ impl ValueView for MaterializedValue {
 
     #[inline]
     fn struct_field(&self, index: usize) -> Option<(FieldInfo, &dyn ValueView)> {
+        self.struct_field_ref(index).map(|(info, value)| (info.into_owned(), value))
+    }
+
+    #[inline]
+    fn struct_field_ref(&self, index: usize) -> Option<(std::borrow::Cow<'_, FieldInfo>, &dyn ValueView)> {
         match self {
             Self::Struct(s) => s
                 .fields
                 .get_index(index)
-                .map(|(_, (info, val))| (info.clone(), val as &dyn ValueView)),
+                .map(|(_, (info, val))| (std::borrow::Cow::Borrowed(info), val as &dyn ValueView)),
             _ => None,
         }
     }

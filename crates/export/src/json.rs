@@ -139,7 +139,7 @@ impl JsonExporter {
         let len = value.struct_len();
 
         for i in 0..len {
-            let Some((info, child)) = value.struct_field(i) else {
+            let Some((info, child)) = value.struct_field_ref(i) else {
                 continue;
             };
             let field_path = PathNode::field(path, &info.label);

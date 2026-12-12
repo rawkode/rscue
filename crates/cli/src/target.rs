@@ -832,7 +832,7 @@ fn evaluated_value_to_cue_top_level(val: &EvaluatedValue) -> Result<String, CliE
 
     let mut out = String::new();
     for i in 0..val.struct_len() {
-        let Some((info, child)) = val.struct_field(i) else {
+        let Some((info, child)) = val.struct_field_ref(i) else {
             continue;
         };
         if info.label_kind != rscue_core::LabelKind::Regular || info.is_optional {

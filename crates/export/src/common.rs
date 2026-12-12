@@ -256,7 +256,7 @@ pub(crate) fn check_non_optional_bottoms<V: ValueView + ?Sized>(
         }
         ValueKind::Struct => {
             for i in 0..value.struct_len() {
-                if let Some((info, child)) = value.struct_field(i) {
+                if let Some((info, child)) = value.struct_field_ref(i) {
                     if info.is_optional {
                         continue;
                     }
