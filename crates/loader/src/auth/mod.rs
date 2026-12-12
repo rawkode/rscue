@@ -112,6 +112,11 @@ impl Environment {
 /// The HTTP client registry and token requests share.
 pub(crate) fn http_agent() -> ureq::Agent {
     let config = ureq::Agent::config_builder()
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        )
         .http_status_as_error(false)
         .timeout_global(Some(std::time::Duration::from_secs(30)))
         .user_agent("rscue-loader/0.1")
