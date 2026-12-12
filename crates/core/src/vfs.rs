@@ -1,7 +1,7 @@
 //! Virtual filesystem abstraction supporting both OS and thread-safe in-memory backends.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
+use std::io::{BufRead, BufReader, Cursor, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
@@ -95,6 +95,10 @@ pub enum FileMetadata {
 pub trait FileSystem: Send + Sync {
     fn read_to_string(&self, path: &Path) -> Result<String, VfsError>;
     fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, VfsError>;
+    /// Open a buffered stream. Virtual filesystems may use the in-memory fallback.
+    fn open_reader(&self, path: &Path) -> Result<Box<dyn BufRead + Send>, VfsError> {
+        Ok(Box::new(Cursor::new(self.read_bytes(path)?)))
+    }
     fn exists(&self, path: &Path) -> bool;
     fn is_dir(&self, path: &Path) -> bool;
     fn read_dir(&self, path: &Path) -> Result<Vec<DirEntry>, VfsError>;
@@ -218,6 +222,10 @@ impl<F: FileSystem + ?Sized> FileSystem for &F {
         (**self).read_bytes(path)
     }
 
+    fn open_reader(&self, path: &Path) -> Result<Box<dyn BufRead + Send>, VfsError> {
+        (**self).open_reader(path)
+    }
+
     #[inline]
     fn read_source(&self, path: &Path) -> Result<String, VfsError> {
         (**self).read_source(path)
@@ -292,6 +300,10 @@ impl<F: FileSystem + ?Sized> FileSystem for Arc<F> {
         (**self).read_bytes(path)
     }
 
+    fn open_reader(&self, path: &Path) -> Result<Box<dyn BufRead + Send>, VfsError> {
+        (**self).open_reader(path)
+    }
+
     #[inline]
     fn read_source(&self, path: &Path) -> Result<String, VfsError> {
         (**self).read_source(path)
@@ -360,6 +372,11 @@ impl<F: FileSystem + ?Sized> FileSystem for Arc<F> {
 pub struct OsFileSystem;
 
 impl FileSystem for OsFileSystem {
+    fn open_reader(&self, path: &Path) -> Result<Box<dyn BufRead + Send>, VfsError> {
+        let file = std::fs::File::open(path).map_err(|e| VfsError::from_io(path, e))?;
+        Ok(Box::new(BufReader::new(file)))
+    }
+
     fn read_to_string(&self, path: &Path) -> Result<String, VfsError> {
         std::fs::read_to_string(path).map_err(|e| VfsError::from_io(path, e))
     }

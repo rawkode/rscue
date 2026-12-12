@@ -318,11 +318,39 @@ impl CueEvaluator {
     pub fn eval_loaded_with_fs<F: FileSystem>(
         &self,
         loaded: &LoadResult,
-        mut source_map: InMemorySourceMap,
-        mut diags: VecDiagnosticSink,
+        source_map: InMemorySourceMap,
+        diags: VecDiagnosticSink,
         fs: &F,
         options: &EvalOptions,
     ) -> Result<EvalOutput, EvalError> {
+        let expressions = options.expression.as_slice();
+        let roots = &loaded.roots[..loaded.roots.len().min(1)];
+        self.evaluate(loaded, source_map, diags, fs, options, expressions, roots)
+    }
+
+    /// Evaluate selectors for all roots in root-major, selector-minor order.
+    pub fn eval_expressions(
+        &self,
+        loaded: &LoadResult,
+        source_map: InMemorySourceMap,
+        fs: &impl FileSystem,
+        options: &EvalOptions,
+        expressions: &[String],
+    ) -> Result<EvalOutput, EvalError> {
+        self.evaluate(loaded, source_map, VecDiagnosticSink::new(), fs, options, expressions, &loaded.roots)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare(
+        &self,
+        loaded: &LoadResult,
+        source_map: &mut InMemorySourceMap,
+        diags: &mut VecDiagnosticSink,
+        fs: &impl FileSystem,
+        options: &EvalOptions,
+        expressions: &[String],
+        expression_roots: &[usize],
+    ) -> Result<Program, EvalError> {
         if loaded.packages.is_empty() || loaded.roots.is_empty() {
             return Err(EvalError::MissingPackage(
                 "no CUE packages loaded".to_string(),
@@ -368,40 +396,32 @@ impl CueEvaluator {
                     .get_file(fid)
                     .map(|sf| sf.source())
                     .unwrap_or("");
-                parsed_files_by_id.insert(fid, parse_file(fid, src, &mut diags));
+                parsed_files_by_id.insert(fid, parse_file(fid, src, diags));
             }
         }
 
-        // If `-e` expression is provided, validate & parse synthetic field snippet for primary root.
-        let primary_root_idx = loaded.roots[0];
-        let expr_file_id = if let Some(ref expr_str) = options.expression {
-            // Quick parse check for syntax errors in `-e`
-            let check_fid = source_map.add_file("<expr-check>", expr_str.clone());
-            let mut expr_diags = VecDiagnosticSink::new();
-            let _ = rscue_parser::parse_expr(check_fid, expr_str, &mut expr_diags);
-            if let Some(first_err) = expr_diags
-                .diagnostics()
-                .iter()
+        // Selectors are package-local hidden fields. Parse each selector once,
+        // then lower it in the lexical scope of each requested package.
+        let mut selectors = Vec::new();
+        for (index, expression) in expressions.iter().enumerate() {
+            let check = source_map.add_file("<expr-check>", expression.clone());
+            let mut errors = VecDiagnosticSink::new();
+            let _ = rscue_parser::parse_expr(check, expression, &mut errors);
+            if let Some(error) = errors.diagnostics().iter()
                 .find(|d| d.severity == rscue_core::Severity::Error)
             {
                 return Err(EvalError::ExprPath {
-                    path: expr_str.clone(),
-                    message: first_err.message.clone(),
+                    path: expression.clone(),
+                    message: error.message.clone(),
                 });
             }
-
-            let pkg_header = match &loaded.packages[primary_root_idx].package_name {
-                Some(name) => format!("package {name}\n"),
-                None => String::new(),
-            };
-            let synth_src = format!("{pkg_header}{EXPR_SYNTHETIC_FIELD}: ({expr_str})\n");
-            let synth_fid = source_map.add_file("<eval-expr>", synth_src.clone());
-            let pf = parse_file(synth_fid, &synth_src, &mut diags);
-            parsed_files_by_id.insert(synth_fid, pf);
-            Some(synth_fid)
-        } else {
-            None
-        };
+            let label = format!("{EXPR_SYNTHETIC_FIELD}{index}");
+            let src = format!("{label}: ({expression})\n");
+            let id = source_map.add_file("<eval-expr>", src.clone());
+            parsed_files_by_id.insert(id, parse_file(id, &src, diags));
+            selectors.push((label, id));
+        }
+        let roots: FxHashSet<_> = expression_roots.iter().copied().collect();
 
         // Compile all loaded packages into one shared HirArena with distinct PkgIds
         let mut hir = HirArena::new();
@@ -420,19 +440,19 @@ impl CueEvaluator {
                     pfs.push(ParsedFile::new(ast_file, ast_arena));
                 }
             }
-            if idx == primary_root_idx
-                && let Some(efid) = expr_file_id
-                && let Some((ast_file, ast_arena)) = parsed_files_by_id.get(&efid)
-            {
-                pfs.push(ParsedFile::new(ast_file, ast_arena));
+            if roots.contains(&idx) {
+                for (_, id) in &selectors {
+                    let (file, arena) = &parsed_files_by_id[id];
+                    pfs.push(ParsedFile::new(file, arena));
+                }
             }
-            let hir_pkg = compiler.compile_package(&pfs, pkg_id, &mut hir, &mut diags);
+            let hir_pkg = compiler.compile_package(&pfs, pkg_id, &mut hir, diags);
 
             let pkg_module_root = lpkg.module_root.as_deref().unwrap_or(lpkg.dir.as_path());
             crate::embed::inject_embeds_in_package(
                 fs,
                 pkg_module_root,
-                &source_map,
+                source_map,
                 &mut hir,
                 hir_pkg,
             )?;
@@ -450,6 +470,26 @@ impl CueEvaluator {
             std::mem::forget(parsed_files_by_id);
         }
 
+        Ok(Program {
+            hir,
+            packages: compiled_pkgs,
+            selectors: selectors.into_iter().map(|(label, _)| label).collect(),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn evaluate(
+        &self,
+        loaded: &LoadResult,
+        mut source_map: InMemorySourceMap,
+        mut diags: VecDiagnosticSink,
+        fs: &impl FileSystem,
+        options: &EvalOptions,
+        expressions: &[String],
+        expression_roots: &[usize],
+    ) -> Result<EvalOutput, EvalError> {
+        let Program { mut hir, packages: compiled_pkgs, selectors } =
+            self.prepare(loaded, &mut source_map, &mut diags, fs, options, expressions, expression_roots)?;
         let total_source_bytes: usize = loaded
             .packages
             .iter()
@@ -463,7 +503,7 @@ impl CueEvaluator {
             .unwrap_or(1)
             .min(loaded.roots.len())
             .min(PARALLEL_EVAL_MAX_WORKERS);
-        if expr_file_id.is_none() && workers > 1 && loaded.roots.len() >= PARALLEL_ROOTS_MIN {
+        if expressions.is_empty() && workers > 1 && loaded.roots.len() >= PARALLEL_ROOTS_MIN {
             let all_diags = diags.into_diagnostics();
             let roots = self.eval_roots_parallel(
                 loaded,
@@ -501,46 +541,26 @@ impl CueEvaluator {
             let all_diags = diags.into_diagnostics();
             let shared: Arc<[Diagnostic]> = all_diags.clone().into();
 
-            if expr_file_id.is_some() {
-                let root_vid = engine.state.packages[primary_root_idx].root_vertex;
-                engine.eval_vertex_inner(root_vid);
-                let pkg_id = engine.state.packages[primary_root_idx].pkg_id;
-                let expr_lbl = engine.state.hir.interner_mut().intern_label(
-                    EXPR_SYNTHETIC_FIELD,
-                    LabelKind::Hidden,
-                    Some(pkg_id),
-                );
-                let target_vid = match &engine.state.arena.vertex(root_vid).value {
-                    crate::graph::VertexValue::Struct(st) => {
-                        st.get_field(expr_lbl).map(|s| s.value)
+            if !selectors.is_empty() {
+                let mut roots = Vec::with_capacity(expression_roots.len() * selectors.len());
+                let mut memo = FxHashMap::default();
+                for &idx in expression_roots {
+                    for label in &selectors {
+                        let (vertex, found) = selector_vertex(&mut engine, idx, label);
+                        if found {
+                            engine.eval_vertex(vertex);
+                            engine.materialize_recursive(vertex);
+                        }
+                        let node = freeze_vertex(vertex, &engine.state.arena, engine.state.hir.interner(), &mut memo);
+                        roots.push((
+                            loaded.packages[idx].import_path.clone(),
+                            EvaluatedValue::with_diagnostics(node, Arc::clone(&shared)),
+                        ));
                     }
-                    _ => None,
-                };
-                let val = if let Some(tv) = target_vid {
-                    engine.eval_vertex(tv);
-                    engine.materialize_recursive(tv);
-                    let mut memo: FxHashMap<_, Arc<EvalNode>> = FxHashMap::default();
-                    let node = freeze_vertex(
-                        tv,
-                        &engine.state.arena,
-                        engine.state.hir.interner(),
-                        &mut memo,
-                    );
-                    EvaluatedValue::with_diagnostics(node, Arc::clone(&shared))
-                } else {
-                    let mut memo: FxHashMap<_, Arc<EvalNode>> = FxHashMap::default();
-                    let node = freeze_vertex(
-                        root_vid,
-                        &engine.state.arena,
-                        engine.state.hir.interner(),
-                        &mut memo,
-                    );
-                    EvaluatedValue::with_diagnostics(node, Arc::clone(&shared))
-                };
-                let key = loaded.packages[primary_root_idx].import_path.clone();
+                }
                 return Ok(EvalOutput {
-                    value: val.clone(),
-                    roots: vec![(key, val)],
+                    value: roots[0].1.clone(),
+                    roots,
                     diagnostics: all_diags,
                     source_map,
                 });
@@ -718,6 +738,32 @@ impl CueEvaluator {
             .map(|item| item.expect("every root evaluated by a worker"))
             .collect())
     }
+}
+
+mod schema;
+pub use schema::{CompiledSchema, SchemaSession};
+
+struct Program {
+    hir: HirArena,
+    packages: Vec<CompiledPkg>,
+    selectors: Vec<String>,
+}
+
+fn selector_vertex(
+    engine: &mut CueEvalEngine<'_, DefaultStdlibRegistry>,
+    idx: usize,
+    label: &str,
+) -> (crate::VertexId, bool) {
+    let root = engine.state.packages[idx].root_vertex;
+    engine.eval_vertex_inner(root);
+    let pkg_id = engine.state.packages[idx].pkg_id;
+    let label = engine.state.hir.interner_mut().intern_label(label, LabelKind::Hidden, Some(pkg_id));
+    if let VertexValue::Struct(st) = &engine.state.arena.vertex(root).value
+        && let Some(slot) = st.get_field(label)
+    {
+        return (slot.value, true);
+    }
+    (root, false)
 }
 
 /// Pre-computes resolved package/stdlib import targets once per compiled package.

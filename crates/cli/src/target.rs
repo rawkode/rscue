@@ -1,6 +1,8 @@
 //! Input target resolution, JSON/YAML data ingestion, schema evaluation, and multi-root batching.
 
 use std::fmt::Write as _;
+
+mod documents;
 use std::path::{Path, PathBuf};
 
 use rscue_core::{
@@ -448,11 +450,14 @@ pub fn execute_eval_request_with_fs<F: FileSystem>(
     evaluate_inputs(ctx, fs, CuePackageLoader::with_offline_fs(fs), evaluator, req, None)
 }
 
+// The visitor returns true when diagnostics need to retain this document's source.
+type ValidationVisitor<'a> = dyn FnMut(&EvaluatedValue) -> bool + Send + 'a;
+
 /// Consume independent document values immediately. CUE-only roots stay in the batch.
 pub(crate) fn evaluate_for_vet(
     ctx: &mut CliContext<'_>,
     req: &EvalRequest<'_>,
-    visit: &mut dyn FnMut(&EvaluatedValue),
+    visit: &mut ValidationVisitor<'_>,
 ) -> Result<EvalBatch, CliError> {
     evaluate_inputs(ctx, &OsFileSystem, DefaultCueLoader::default(), &CueEvaluator::new(), req, Some(visit))
 }
@@ -463,7 +468,7 @@ fn evaluate_inputs<F: FileSystem>(
     mut loader: impl PackageLoader,
     evaluator: &CueEvaluator,
     req: &EvalRequest<'_>,
-    mut visit: Option<&mut dyn FnMut(&EvaluatedValue)>,
+    mut visit: Option<&mut ValidationVisitor<'_>>,
 ) -> Result<EvalBatch, CliError> {
     // The CUE lexer takes UTF-8. Report the first invalid byte before passing
     // flags to it, even if that byte is inside a string literal or comment.
@@ -481,19 +486,22 @@ fn evaluate_inputs<F: FileSystem>(
     }
     let classified = classify_inputs(&ctx.work_dir, req.inputs, fs);
 
-    let mut data_docs = Vec::new();
-    for spec in &classified.data_files {
-        let docs = parse_data_file(&ctx.work_dir, spec, fs)?;
-        data_docs.extend(docs);
+    let work_dir = ctx.work_dir.clone();
+    let mut documents = classified.data_files.iter()
+        .flat_map(|spec| documents::read(&work_dir, spec, fs))
+        .peekable();
+    if matches!(documents.peek(), Some(Err(_))) {
+        return Err(documents.next().unwrap().unwrap_err());
     }
+    let has_data = documents.peek().is_some();
 
-    if !req.schemas.is_empty() && data_docs.is_empty() {
+    if !req.schemas.is_empty() && !has_data {
         return Err(CliError::Usage(
             "-d/--schema flag requires non-CUE input files".to_string(),
         ));
     }
     if req.require_schema_for_data
-        && !data_docs.is_empty()
+        && has_data
         && classified.cue_targets.is_empty()
         && req.schemas.is_empty()
     {
@@ -533,16 +541,8 @@ fn evaluate_inputs<F: FileSystem>(
         })?
     };
 
-    // Skipping drops is only safe for a single evaluation at process exit.
     let mut options = req.eval_options.clone();
-    if req.expressions.len() * base_loaded.roots.len() > 1
-        || (data_docs.len() > 1 && (req.independent_data_docs || !req.schemas.is_empty()))
-        || (!req.schemas.is_empty() && !req.expressions.is_empty())
-    {
-        options.skip_teardown = false;
-    }
-
-    if data_docs.is_empty() {
+    if !has_data {
         return eval_loaded_cue_only(
             fs,
             ctx,
@@ -562,6 +562,35 @@ fn evaluate_inputs<F: FileSystem>(
         ));
     }
 
+    // A schema referring to a field introduced by the data may require joint
+    // lowering. Keep the source-based path for those unresolved references.
+    options.skip_teardown = false;
+    if let Some(consume) = visit.as_deref_mut() {
+        let mut schema_options = options.clone();
+        if !req.schemas.is_empty() {
+            schema_options.expression = Some(schema_expression(req.schemas));
+        }
+        let schema = evaluator.compile_schema(&base_loaded, &mut source_map, fs, &schema_options)?;
+        if !has_diagnostic_errors(schema.diagnostics()) {
+            let mut diagnostics = loader_diags.into_diagnostics();
+            merge_diags(&mut diagnostics, schema.diagnostics().to_vec());
+            schema.with_session(|session| -> Result<(), CliError> {
+                for entry in documents {
+                    let doc = entry?;
+                    let id = rscue_core::FileId::new(source_map.files().len().try_into().expect("source map full"));
+                    let value = session.validate(&doc.value, rscue_core::Span::new(id, 0, 0));
+                    if consume(&value) {
+                        let actual = source_map.add_file(doc.display_name(), materialized_to_cue_expr(&doc.value));
+                        debug_assert_eq!(id, actual);
+                    }
+                }
+                Ok(())
+            })??;
+            return Ok(EvalBatch { items: Vec::new(), diagnostics, source_map });
+        }
+    }
+
+    let data_docs: Vec<_> = documents.collect::<Result<_, _>>()?;
     if !req.schemas.is_empty() {
         return eval_data_against_schemas(
             fs,
@@ -718,27 +747,20 @@ fn eval_loaded_cue_only(
         });
     }
 
-    let mut items = Vec::with_capacity(loaded.roots.len() * expressions.len());
-    let mut all_diags = base_diags;
-    let mut batch_map = source_map;
-
-    for &ridx in &loaded.roots {
-        let mut single_loaded = loaded.clone();
-        single_loaded.roots = vec![ridx];
-        for expr in expressions {
-            let opts = eval_options.clone().with_expr(expr.clone());
-            let out = run_eval_loaded(fs, ctx, evaluator, &single_loaded, batch_map, &opts)?;
-            merge_diags(&mut all_diags, out.diagnostics);
-            batch_map = out.source_map;
-            items.push((expr.clone(), out.value));
-        }
-    }
-
+    let out = evaluator.eval_expressions(loaded, source_map, fs, eval_options, expressions)?;
+    merge_diags(&mut base_diags, out.diagnostics);
+    let items = out.roots.into_iter().zip(expressions.iter().cycle())
+        .map(|((_, value), label)| (label.clone(), value))
+        .collect();
     Ok(EvalBatch {
         items,
-        diagnostics: all_diags,
-        source_map: batch_map,
+        diagnostics: base_diags,
+        source_map: out.source_map,
     })
+}
+
+fn schema_expression(schemas: &[String]) -> String {
+    schemas.iter().map(|s| format!("({s})")).collect::<Vec<_>>().join(" & ")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -753,17 +775,9 @@ fn eval_data_against_schemas(
     schemas: &[String],
     expressions: &[String],
     data_docs: Vec<DataDocument>,
-    mut visit: Option<&mut dyn FnMut(&EvaluatedValue)>,
+    mut visit: Option<&mut ValidationVisitor<'_>>,
 ) -> Result<EvalBatch, CliError> {
-    let schema_expr = if schemas.len() == 1 {
-        format!("({})", schemas[0])
-    } else {
-        schemas
-            .iter()
-            .map(|s| format!("({s})"))
-            .collect::<Vec<_>>()
-            .join(" & ")
-    };
+    let schema_expr = schema_expression(schemas);
 
     let mut items = Vec::new();
     let mut batch_map = source_map;

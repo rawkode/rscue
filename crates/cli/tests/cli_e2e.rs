@@ -632,3 +632,55 @@ fn recursive_match_n_checks_each_subject_once() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("2 matched"));
 }
+
+#[test]
+fn selection_preserves_root_and_expression_order() {
+    let dir = FixtureDir::new("selected-roots");
+    for i in 1..=5 {
+        dir.write(&format!("tree/p{i}/a.cue"), &format!("package p{i}\nx: {i}\n"));
+    }
+    let result = run_rscue(dir.path(), &["export", "-e", "x", "-e", "x + 10", "./tree/..."]);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert_eq!(result.stdout, b"1\n11\n2\n12\n3\n13\n4\n14\n5\n15\n");
+}
+
+#[test]
+fn stream_multiple_values_and_reject_late_parse_errors() {
+    let dir = FixtureDir::new("stream");
+    dir.write("schema.cue", "#Row: {x: string}\n");
+    let args = ["vet", "-d", "#Row", "schema.cue", "rows.jsonl"];
+    dir.write("rows.jsonl", "\n{\n\"x\": \"}\\\"{\"\n} {\"x\":\"two\"}\n\n{\"x\":\"three\"}");
+    let output = run_rscue(dir.path(), &args);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    dir.write("rows.jsonl", "{\"x\":\"first\"}\n{\"x\":");
+    let output = run_rscue(dir.path(), &args);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("rows.jsonl"));
+}
+
+#[test]
+fn validation_preserves_struct_constraints_and_data_bindings() {
+    let dir = FixtureDir::new("schema");
+    for (schema, data, valid) in [
+        ("close({x: int})", r#"{"x":1,"extra":2}"#, false),
+        ("{[string]: int}", "1", false),
+        ("x: y", r#"{"y":3}"#, true),
+        ("x: int\ny: int & >x", r#"{"x":3,"y":2}"#, false),
+        ("x: int\ny: int & >x", r#"{"x":3,"y":4}"#, true),
+    ] {
+        dir.write("s.cue", schema);
+        dir.write("d.json", data);
+        let output = run_rscue(dir.path(), &["vet", "s.cue", "d.json"]);
+        assert_eq!(output.status.success(), valid, "{schema} {data} {:?}",output.stderr);
+    }
+}
+
+#[test]
+fn failed_late_export_leaves_destination_untouched() {
+    let dir = FixtureDir::new("partial");
+    dir.write("s.cue", "x: 1\ny: string\n");
+    dir.write("out.json", "original");
+    let result = run_rscue(dir.path(), &["export", "-e", "x", "-e", "y", "-o", "out.json", "s.cue"]);
+    assert!(!result.status.success());
+    assert_eq!(std::fs::read(dir.path().join("out.json")).unwrap(), b"original");
+}

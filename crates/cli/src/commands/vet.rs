@@ -52,8 +52,12 @@ impl CliCommand for VetCommand {
         let mut validate = |val: &rscue_evaluator::EvaluatedValue| {
             if self.all_errors || value_errors.is_empty() {
                 let collected = collect_value_diagnostics(val, self.all_errors);
+                let retain_source = !collected.is_clean();
                 value_errors.extend(collected.hard_errors);
                 incomplete_errors.extend(collected.incomplete_errors);
+                retain_source
+            } else {
+                false
             }
         };
         let batch = evaluate_for_vet(

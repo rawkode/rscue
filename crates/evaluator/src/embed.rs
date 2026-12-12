@@ -668,7 +668,7 @@ fn decode_embed_bytes(
     }
 }
 
-fn materialized_to_hir_expr(
+pub(crate) fn materialized_to_hir_expr(
     value: &MaterializedValue,
     span: Span,
     hir: &mut HirArena,
