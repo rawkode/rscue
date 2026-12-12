@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use flate2::{Compression, write::GzEncoder};
 use sha2::{Digest, Sha256};
 
 use crate::registry::{
@@ -33,19 +34,48 @@ struct State {
     tag_pages: HashMap<String, (Vec<String>, Option<String>)>,
     bearer_token: Option<String>,
     issued_token: Option<String>,
-    basic_auth: Option<String>,
+    direct_auth: Option<DirectAuth>,
     token_credential: Option<TokenCredential>,
     repository_access: Option<RepositoryAccess>,
     oauth_refresh: Option<OAuthRefresh>,
     device_login: Option<DeviceLogin>,
     device_polls: usize,
     response_delay: Duration,
+    oci_error: Option<Response>,
+    compress_responses: bool,
     requests: Vec<RecordedRequest>,
 }
 
 struct RepositoryAccess {
     allowed: Box<dyn Fn(&str) -> bool + Send + Sync>,
     deny_with_unauthorized: bool,
+}
+
+enum DirectAuth {
+    Basic(String),
+    Bearer(String),
+}
+
+impl DirectAuth {
+    fn expected(&self) -> &str {
+        match self {
+            Self::Basic(header) | Self::Bearer(header) => header,
+        }
+    }
+
+    fn challenge(&self) -> &'static str {
+        match self {
+            Self::Basic(_) => "Basic service=registry",
+            Self::Bearer(_) => "Bearer service=registry",
+        }
+    }
+
+    fn invalid(&self) -> &'static str {
+        match self {
+            Self::Basic(_) => "invalid user-password credentials",
+            Self::Bearer(_) => "invalid bearer credentials",
+        }
+    }
 }
 
 /// A request the mock received.
@@ -140,6 +170,32 @@ impl MockRegistry {
         self.addr.to_string()
     }
 
+    /// Returns a fixed OCI error from registry operations after direct authentication.
+    pub fn fail_oci_requests(&self, code: &str, message: &str) {
+        let status = match code {
+            "BLOB_UNKNOWN" | "BLOB_UPLOAD_UNKNOWN" | "MANIFEST_BLOB_UNKNOWN" | "MANIFEST_UNKNOWN"
+            | "NAME_UNKNOWN" => "404 Not Found",
+            "DIGEST_INVALID" | "MANIFEST_INVALID" | "NAME_INVALID" | "SIZE_INVALID"
+            | "UNSUPPORTED" => "400 Bad Request",
+            "BLOB_UPLOAD_INVALID" | "RANGE_INVALID" => "416 Requested Range Not Satisfiable",
+            "UNAUTHORIZED" => "401 Unauthorized",
+            "DENIED" => "403 Forbidden",
+            "TOOMANYREQUESTS" => "429 Too Many Requests",
+            _ => "500 Internal Server Error",
+        };
+        let mut error = serde_json::json!({ "code": code });
+        if !message.is_empty() {
+            error["message"] = serde_json::json!(message);
+        }
+        let response = json_response(status, serde_json::json!({ "errors": [error] }));
+        self.lock().oci_error = Some(response);
+    }
+
+    /// Sends gzip responses without Content-Length when the client accepts gzip.
+    pub fn compress_responses(&self) {
+        self.lock().compress_responses = true;
+    }
+
     /// Requires `Authorization: Bearer <token>`, issued by the `/token` realm (anonymously unless
     /// [`Self::require_token_credentials`] says otherwise).
     pub fn require_bearer_token(&self, token: &str) {
@@ -157,9 +213,15 @@ impl MockRegistry {
         self.lock().token_credential = Some(credential);
     }
 
-    /// Requires `Authorization: Basic` with these credentials, challenging with `Basic realm`.
+    /// Requires `Authorization: Basic` with these credentials, challenging missing credentials.
     pub fn require_basic_auth(&self, username: &str, password: &str) {
-        self.lock().basic_auth = Some(crate::auth::basic_auth(username, password));
+        let header = crate::auth::basic_auth(username, password);
+        self.lock().direct_auth = Some(DirectAuth::Basic(header));
+    }
+
+    /// Requires a preconfigured Bearer token, with no token server in the challenge.
+    pub fn require_static_bearer_token(&self, token: &str) {
+        self.lock().direct_auth = Some(DirectAuth::Bearer(format!("Bearer {token}")));
     }
 
     /// Denies authenticated requests to repositories rejected by `allowed`, using
@@ -208,6 +270,17 @@ impl MockRegistry {
         tag: &str,
         files: &[(K, V)],
     ) {
+        self.push_module_with_config_media_type(repository, tag, files, CUE_MODULE_ARTIFACT_TYPE);
+    }
+
+    /// Stores a module artifact with a custom manifest config media type.
+    pub fn push_module_with_config_media_type<K: AsRef<str>, V: AsRef<[u8]>>(
+        &self,
+        repository: &str,
+        tag: &str,
+        files: &[(K, V)],
+        media_type: &str,
+    ) {
         let DownloadedModuleArchive {
             module_file_bytes: module_file,
             zip_bytes,
@@ -225,7 +298,7 @@ impl MockRegistry {
         let manifest = serde_json::json!({
             "schemaVersion": 2,
             "mediaType": MANIFEST_MEDIA_TYPE,
-            "config": descriptor(CUE_MODULE_ARTIFACT_TYPE, config),
+            "config": descriptor(media_type, config),
             "layers": [
                 descriptor(ZIP_MEDIA_TYPE, zip_bytes),
                 descriptor(CUE_MODULE_FILE_MEDIA_TYPE, module_file),
@@ -337,6 +410,7 @@ fn sha256_digest(bytes: &[u8]) -> String {
     format!("sha256:{}", hex::encode(Sha256::digest(bytes)))
 }
 
+#[derive(Clone)]
 struct Response {
     status: &'static str,
     headers: Vec<(&'static str, String)>,
@@ -376,6 +450,7 @@ fn serve(stream: TcpStream, addr: SocketAddr, state: &Mutex<State>) -> std::io::
     );
     let mut authorization = None;
     let mut content_length = 0u64;
+    let mut accepts_gzip = false;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 || line == "\r\n" {
@@ -386,6 +461,7 @@ fn serve(stream: TcpStream, addr: SocketAddr, state: &Mutex<State>) -> std::io::
             match name.trim().to_ascii_lowercase().as_str() {
                 "authorization" => authorization = Some(value),
                 "content-length" => content_length = value.parse().unwrap_or(0),
+                "accept-encoding" => accepts_gzip |= value.contains("gzip"),
                 _ => {}
             }
         }
@@ -402,20 +478,23 @@ fn serve(stream: TcpStream, addr: SocketAddr, state: &Mutex<State>) -> std::io::
         body: String::from_utf8_lossy(&body).into_owned(),
     };
 
-    let (response, delay) = {
+    let (mut response, delay, compress) = {
         let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
         let response = route(&mut state, addr, &request);
         state.requests.push(request);
-        (response, state.response_delay)
+        (response, state.response_delay, state.compress_responses)
     };
     std::thread::sleep(delay);
     let mut stream = stream;
-    write!(
-        stream,
-        "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n",
-        response.status,
-        response.body.len()
-    )?;
+    write!(stream, "HTTP/1.1 {}\r\nConnection: close\r\n", response.status)?;
+    if compress && accepts_gzip && method != "HEAD" {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&response.body)?;
+        response.body = encoder.finish()?;
+        write!(stream, "Content-Encoding: gzip\r\n")?;
+    } else {
+        write!(stream, "Content-Length: {}\r\n", response.body.len())?;
+    }
     for (name, value) in &response.headers {
         write!(stream, "{name}: {value}\r\n")?;
     }
@@ -486,18 +565,20 @@ fn route(state: &mut State, addr: SocketAddr, request: &RecordedRequest) -> Resp
         ("POST", "/login/device/code") => return device_code_endpoint(state, addr),
         _ => {}
     }
-    let Some(endpoint) = path.strip_prefix("/v2/").and_then(Endpoint::parse) else {
+    if let Some(auth) = &state.direct_auth
+        && authorization != Some(auth.expected())
+    {
+        return direct_auth_error(authorization, auth.challenge(), auth.invalid());
+    }
+    let Some(resource) = path.strip_prefix("/v2/") else {
         return Response::not_found();
     };
-    if let Some(expected) = &state.basic_auth
-        && authorization != Some(expected.as_str())
-    {
-        let mut response = Response::new("401 Unauthorized", "application/json", Vec::new());
-        response
-            .headers
-            .push(("WWW-Authenticate", "Basic realm=\"mock\"".to_owned()));
-        return response;
+    if !resource.is_empty() && let Some(error) = &state.oci_error {
+        return error.clone();
     }
+    let Some(endpoint) = Endpoint::parse(resource) else {
+        return Response::not_found();
+    };
     if let Some(token) = &state.bearer_token
         && authorization != Some(format!("Bearer {token}").as_str())
     {
@@ -565,6 +646,22 @@ fn route(state: &mut State, addr: SocketAddr, request: &RecordedRequest) -> Resp
             Response::new("200 OK", "application/json", body.to_string().into_bytes())
         }
     }
+}
+
+fn direct_auth_error(authorization: Option<&str>, challenge: &str, invalid: &str) -> Response {
+    let missing = authorization.is_none_or(str::is_empty);
+    let detail = if missing { "no credentials" } else { invalid };
+    let mut response = json_response(
+        "401 Unauthorized",
+        serde_json::json!({ "errors": [{
+            "code": "UNAUTHORIZED",
+            "message": format!("authentication required: {detail}"),
+        }] }),
+    );
+    if missing {
+        response.headers.push(("WWW-Authenticate", challenge.to_owned()));
+    }
+    response
 }
 
 fn bearer_challenge(addr: SocketAddr, repository: &str) -> Response {

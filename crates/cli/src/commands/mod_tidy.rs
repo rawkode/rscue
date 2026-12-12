@@ -1,18 +1,19 @@
 //! `rscue mod tidy`: resolves and writes the published and local module files.
 
 use std::cell::OnceCell;
-use std::fs::{self, File};
-use std::io::{ErrorKind, Write};
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use rscue_core::{FileSystem, OsFileSystem, VfsErrorKind};
 use rscue_loader::modload::{self, CacheRegistry, Registry, TidyError, TidyOptions};
 use rscue_loader::module::{Version, go_quote};
 use rscue_loader::{
-    CueCacheLayout, CueModFileParser, CueRegistryConfig, LOCAL_MODULE_FILE, MODULE_FILE,
+    CueModFileParser, LOCAL_MODULE_FILE, MODULE_FILE,
     ModFileError, ModFileParser, ModuleFile, UreqOciRegistryClient,
 };
 
+use super::mod_common::{new_registry, suggest_mod_command, write_file_if_changed};
 use super::module_root::find_module_root;
 use crate::args::{ModTidyArgs, pflag_bool};
 use crate::error::{CliError, path_error, read_path_error};
@@ -110,18 +111,6 @@ fn parse_bool_flag(flag: &str, value: Option<&str>) -> Result<bool, CliError> {
     })
 }
 
-/// Go `suggestModCommand`.
-fn suggest_mod_command(error: TidyError) -> CliError {
-    CliError::Plain(match error {
-        TidyError::NotTidy(reason) if reason.is_empty() => {
-            "module is not tidy, use 'cue mod tidy'".into()
-        }
-        TidyError::NotTidy(reason) => format!("module is not tidy, use 'cue mod tidy': {reason}"),
-        error if error.is_no_language_version() => format!("{error}; run 'cue mod fix'"),
-        error => error.to_string(),
-    })
-}
-
 fn invalid_generated_file(path: &Path, error: ModFileError) -> CliError {
     CliError::Plain(format!(
         "internal error: invalid module file generated for {}: {error}",
@@ -129,18 +118,16 @@ fn invalid_generated_file(path: &Path, error: ModFileError) -> CliError {
     ))
 }
 
-/// Go `writeModuleFile` and `writeFileIfChanged`, preserving mtime on a no-op.
+/// Go `writeModuleFile`, including creation of a new local file.
 fn write_module_file(fs: &OsFileSystem, path: &Path, data: &str) -> Result<(), CliError> {
-    match fs.read_bytes(path) {
-        Ok(old) if old == data.as_bytes() => return Ok(()),
+    let old = match fs.read_bytes(path) {
+        Ok(old) => Some(old),
         Err(error) if error.kind != VfsErrorKind::NotFound => {
             return Err(read_path_error(path, error));
         }
-        _ => {}
-    }
-    let mut file = File::create(path).map_err(|error| path_error("open", path, error))?;
-    file.write_all(data.as_bytes())
-        .map_err(|error| path_error("write", path, error))
+        Err(_) => None,
+    };
+    write_file_if_changed(path, old.as_deref(), data)
 }
 
 /// Go `os.Remove` removes a file or empty directory.
@@ -166,24 +153,7 @@ struct LazyRegistry<'a, P> {
 impl<P: ModFileParser> LazyRegistry<'_, P> {
     fn registry(&self) -> Result<&CacheRegistry<UreqOciRegistryClient, &P>, TidyError> {
         self.inner
-            .get_or_init(|| {
-                let config = CueRegistryConfig::from_env().map_err(TidyError::RegistryConfig)?;
-                let cache = CueCacheLayout::discover_from_env().ok_or_else(|| {
-                    let reason = if cfg!(any(target_os = "macos", target_os = "ios")) {
-                        "$HOME is not defined"
-                    } else {
-                        "neither $XDG_CACHE_HOME nor $HOME are defined"
-                    };
-                    TidyError::Other(format!(
-                        "cannot determine system cache directory (consider setting $CUE_CACHE_DIR): {reason}"
-                    ))
-                })?;
-                Ok(CacheRegistry::new(
-                    UreqOciRegistryClient::new(config),
-                    cache,
-                    self.parser,
-                ))
-            })
+            .get_or_init(|| new_registry(self.parser))
             .as_ref()
             .map_err(Clone::clone)
     }

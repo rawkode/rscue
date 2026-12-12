@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -12,7 +13,7 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use serde::Deserialize;
 use ureq::Agent;
-use ureq::http::Response;
+use ureq::http::{Response, Uri};
 
 use super::challenge::{self, Challenge};
 use super::scope::Scope;
@@ -21,6 +22,7 @@ use super::{
     auth_error, basic_auth, logins_path, server_duration,
 };
 use crate::LoaderError;
+use crate::modload_error::registry_message;
 
 /// The OAuth client ID `ociauth` sends with refresh grants.
 const OCI_CLIENT_ID: &str = "cuelabs-ociauth";
@@ -85,6 +87,27 @@ fn registry_error(host: &str, status: Option<u16>, message: impl Into<String>) -
     }
 }
 
+pub(crate) fn transport_error(uri: &Uri, error: &ureq::Error) -> String {
+    if let Some(host) = uri.host() {
+        match error {
+            ureq::Error::Io(error) if error.kind() == ErrorKind::ConnectionRefused => {
+                let port = uri.port_u16().unwrap_or_else(|| {
+                    if uri.scheme_str() == Some("https") { 443 } else { 80 }
+                });
+                return format!("dial tcp {host}:{port}: connect: connection refused");
+            }
+            ureq::Error::HostNotFound => return format!("dial tcp: lookup {host}: no such host"),
+            // ToSocketAddrs wraps getaddrinfo's error without preserving its code.
+            ureq::Error::Io(error) if matches!(
+                error.to_string().strip_prefix("failed to lookup address information: "),
+                Some("nodename nor servname provided, or not known" | "Name or service not known")
+            ) => return format!("dial tcp: lookup {host}: no such host"),
+            _ => {}
+        }
+    }
+    error.to_string()
+}
+
 impl RegistryAuth {
     pub(crate) fn new(env: Environment, agent: Agent) -> Self {
         Self {
@@ -109,8 +132,9 @@ impl RegistryAuth {
                 // Without a config directory there are no logins, as in Go.
                 let logins_path = logins_path(&self.env).ok();
                 let logins = match &logins_path {
-                    Some(path) => CueLogins::read(path)
-                        .map_err(|e| format!("cannot load CUE registry logins: {e}"))?,
+                    Some(path) => CueLogins::read(path).map_err(|e| {
+                        format!("cannot load CUE registry logins: {}", registry_message(&e))
+                    })?,
                     None => None,
                 };
                 Ok(Sources {

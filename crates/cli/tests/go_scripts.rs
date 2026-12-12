@@ -1,4 +1,5 @@
-//! Runs Go `cue`'s own testscript files for `mod init`, `mod tidy` and `mod resolve`
+//! Runs Go `cue`'s own testscript files for `mod get`, `mod init`, `mod resolve`, `mod tidy`
+//! and registry auth
 //! (`tests/testdata/go_scripts`) against `rscue`.
 //!
 //! Supports the testscript commands used by the fixtures, including `cp`, `chmod`, and
@@ -14,6 +15,8 @@ use regex::Regex;
 use rscue_loader::testing::{MockRegistry, TokenCredential};
 
 const LANGUAGE_VERSION: &str = "v0.18.0";
+const EVAL_FIELD_ALIGNMENT: &str =
+    "eval uses one space after each colon, while Go aligns values across fields";
 
 /// Script steps that check loader and eval/export parity gaps or later mod commands.
 /// `(script, line, reason)`. Each must still fail, so a fixed gap is noticed and removed.
@@ -34,29 +37,19 @@ const KNOWN_GAPS: &[(&str, usize, &str)] = &[
         "loader: rejects explicitly named cue.mod/module.cue outside cue.mod",
     ),
     (
-        "inside_cuemod",
-        18,
-        "loader: permits loading a parent package from cue.mod",
-    ),
-    (
-        "inside_cuemod",
-        19,
-        "loader: permits loading a parent package from cue.mod",
-    ),
-    (
-        "inside_cuemod",
-        20,
-        "loader: permits loading a parent file from cue.mod",
-    ),
-    (
-        "inside_cuemod",
-        21,
-        "loader: permits loading a parent file from cue.mod",
-    ),
-    (
         "modload_unreadable_file",
         13,
         "loader: unreadable dependency errors lack import context",
+    ),
+    ("mod_absolute_package", 18, "cue cmd is not implemented"),
+    ("mod_absolute_package", 19, "cue cmd is not implemented"),
+    ("mod_absolute_package", 21, "cue cmd is not implemented"),
+    ("mod_absolute_package", 22, "cue cmd is not implemented"),
+    ("mod_absolute_package", 25, "cue cmd is not implemented"),
+    (
+        "mod_absolute_package",
+        29,
+        "vet -d renders conflicts against the synthetic eval expression instead of Go's source positions",
     ),
     (
         "modtidy_with_build_attrs",
@@ -84,17 +77,30 @@ const KNOWN_GAPS: &[(&str, usize, &str)] = &[
         "export orders an embedded package's fields after local fields",
     ),
     (
-        "registry_lazy_config",
-        15,
-        "loader: registry errors lack import context",
+        "pkg_resolution_multiple_packages_no_matching_path_element",
+        11,
+        "the relative directory's multiple-package diagnostic uses L006 and an absolute path",
     ),
     (
-        "registry_nocache",
-        41,
-        "loader: external dependency errors lack import and cache setup context",
+        "pkg_resolution_multiple_packages_no_matching_path_element",
+        14,
+        "the relative directory's multiple-package diagnostic uses L006 and an absolute path",
     ),
-    ("registry_nocache", 45, "mod get is a later slice"),
+    ("registry_mux", 4, EVAL_FIELD_ALIGNMENT),
+    ("registry_mux", 9, EVAL_FIELD_ALIGNMENT),
+    ("registry_mux", 15, EVAL_FIELD_ALIGNMENT),
+    ("registry_mux", 20, EVAL_FIELD_ALIGNMENT),
+    ("registry_mux_auth", 8, EVAL_FIELD_ALIGNMENT),
     ("registry_nocache", 53, "mod publish is a later slice"),
+    ("registry_ratelimit", 13, "mod publish is a later slice"),
+    ("registry_simple", 2, EVAL_FIELD_ALIGNMENT),
+    ("registry_simple", 7, "the trim command is unavailable"),
+    ("registry_simple", 9, "the fmt command is unavailable"),
+    (
+        "registry_unauthorized",
+        13,
+        "mod publish is unavailable, so stderr lacks the registry host and 401 from pushing the module",
+    ),
 ];
 
 #[test]
@@ -155,7 +161,7 @@ struct Script {
     env: BTreeMap<String, String>,
     stdout: String,
     stderr: String,
-    _registries: Vec<MockRegistry>,
+    registries: Vec<MockRegistry>,
 }
 
 impl Script {
@@ -243,6 +249,9 @@ impl Script {
             if auth_config.is_file() {
                 configure_auth(&registry, &auth_config);
             }
+            if work.join(format!("_registry{id}_gzip")).is_file() {
+                registry.compress_responses();
+            }
             let location = if prefix.is_empty() {
                 registry.host()
             } else {
@@ -259,7 +268,7 @@ impl Script {
             env,
             stdout: String::new(),
             stderr: String::new(),
-            _registries: registries,
+            registries,
         }
     }
 
@@ -290,13 +299,27 @@ impl Script {
                 }
                 Ok(())
             }
+            ("env-read", [key, path]) if !negated => {
+                let text = std::fs::read_to_string(self.path(path)).map_err(|e| e.to_string())?;
+                let value = text.strip_suffix('\n').unwrap_or(&text);
+                self.env.insert((*key).to_owned(), value.to_owned());
+                Ok(())
+            }
+            ("memregistry", [options @ .., key]) if !negated => self.memregistry(options, key),
             ("cd", [dir]) => {
                 self.cwd = self.path(dir);
                 Ok(())
             }
-            ("cp", [from, to]) => std::fs::copy(self.path(from), self.path(to))
-                .map(|_| ())
-                .map_err(|e| format!("cp {from} {to}: {e}")),
+            ("cp", [from, to]) => {
+                let source = self.path(from);
+                let mut destination = self.path(to);
+                if destination.is_dir() {
+                    destination.push(source.file_name().ok_or("cp expects a source file name")?);
+                }
+                std::fs::copy(source, destination)
+                    .map(|_| ())
+                    .map_err(|e| format!("cp {from} {to}: {e}"))
+            }
             #[cfg(unix)]
             ("chmod", [mode, path]) => {
                 use std::os::unix::fs::PermissionsExt;
@@ -319,18 +342,9 @@ impl Script {
             ("rm", paths) => {
                 for path in paths {
                     let path = self.path(path);
-                    // Like Go's os.RemoveAll, a missing path is not an error.
-                    let removed = if path.is_dir() {
-                        std::fs::remove_dir_all(&path)
-                    } else {
-                        std::fs::remove_file(&path)
-                    };
-                    match removed {
-                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                            return Err(format!("rm {}: {e}", path.display()));
-                        }
-                        _ => {}
-                    }
+                    // Go testscript makes read-only cache entries writable before removing them.
+                    rscue_loader::remove_cache_dir(&path)
+                        .map_err(|e| format!("rm {}: {e}", path.display()))?;
                 }
                 Ok(())
             }
@@ -392,6 +406,39 @@ impl Script {
                 self.stderr
             ));
         }
+        Ok(())
+    }
+
+    fn memregistry(&mut self, options: &[&str], key: &str) -> Result<(), String> {
+        const USAGE: &str =
+            "usage: memregistry [-auth=username:password] [-error=CODE[:message]] env-var";
+        if key.starts_with('-') {
+            return Err(USAGE.into());
+        }
+        let mut auth = None;
+        let mut failure = None;
+        for option in options {
+            if let Some(value) = option.strip_prefix("-auth=") {
+                auth = Some(value.split_once(':').ok_or(USAGE)?);
+            } else if let Some(value) = option.strip_prefix("-error=") {
+                let (code, message) = value.split_once(':').unwrap_or((value, ""));
+                if code.is_empty() {
+                    return Err(USAGE.into());
+                }
+                failure = Some((code, message));
+            } else {
+                return Err(USAGE.into());
+            }
+        }
+        let registry = MockRegistry::start();
+        if let Some((username, password)) = auth {
+            registry.require_basic_auth(username, password);
+        }
+        if let Some((code, message)) = failure {
+            registry.fail_oci_requests(code, message);
+        }
+        self.env.insert(key.to_owned(), registry.host());
+        self.registries.push(registry);
         Ok(())
     }
 
@@ -473,7 +520,7 @@ impl Script {
     }
 }
 
-/// Configures the Basic and token-server auth used by the ported Go fixtures.
+/// Configures auth as Go's modregistrytest does for the ported fixtures.
 fn configure_auth(registry: &MockRegistry, path: &Path) {
     let data = std::fs::read(path).unwrap();
     let config: serde_json::Value = serde_json::from_slice(&data).unwrap();
@@ -482,10 +529,12 @@ fn configure_auth(registry: &MockRegistry, path: &Path) {
         registry.require_token_credentials(TokenCredential::RefreshToken(
             "registrytest-refresh".to_owned(),
         ));
+    } else if let Some(token) = config["bearerToken"].as_str().filter(|token| !token.is_empty()) {
+        registry.require_static_bearer_token(token);
     } else {
         registry.require_basic_auth(
-            config["username"].as_str().unwrap(),
-            config["password"].as_str().unwrap(),
+            config["username"].as_str().unwrap_or_default(),
+            config["password"].as_str().unwrap_or_default(),
         );
     }
     if let Some(allow) = config["acl"]["allow"].as_array() {

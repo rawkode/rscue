@@ -12,8 +12,9 @@ use ureq::http::{HeaderMap, StatusCode, Uri};
 use crate::auth::Environment;
 use crate::auth::http_agent;
 use crate::auth::scope::Scope;
-use crate::auth::transport::RegistryAuth;
+use crate::auth::transport::{RegistryAuth, transport_error};
 use crate::error::LoaderError;
+use crate::modload_error::registry_message;
 use crate::module::go_quote;
 use crate::registry_config::is_valid_repository;
 use crate::semver;
@@ -117,6 +118,11 @@ pub struct DownloadedModuleArchive {
 
 /// Trait for fetching CUE modules from an OCI registry (or test mock).
 pub trait OciRegistryClient: Send + Sync {
+    /// Checks registry routing configuration before a module lookup, including cache hits.
+    fn check_config(&self) -> Result<(), LoaderError> {
+        Ok(())
+    }
+
     /// Fetches and parses the OCI manifest for `base_module@version`.
     fn fetch_module_manifest(
         &self,
@@ -157,6 +163,10 @@ pub trait OciRegistryClient: Send + Sync {
 }
 
 impl<R: OciRegistryClient + ?Sized> OciRegistryClient for &R {
+    fn check_config(&self) -> Result<(), LoaderError> {
+        (**self).check_config()
+    }
+
     fn fetch_module_manifest(
         &self,
         base_module: &str,
@@ -188,6 +198,10 @@ impl<R: OciRegistryClient + ?Sized> OciRegistryClient for &R {
 }
 
 impl<R: OciRegistryClient + ?Sized> OciRegistryClient for Arc<R> {
+    fn check_config(&self) -> Result<(), LoaderError> {
+        (**self).check_config()
+    }
+
     fn fetch_module_manifest(
         &self,
         base_module: &str,
@@ -260,6 +274,10 @@ struct TagsListResponse {
 }
 
 /// Native OCI Distribution v2 client backed by `ureq`.
+///
+/// The default client reads `CUE_REGISTRY` on first registry use so local loads
+/// can proceed even with a malformed setting. Clients constructed with an
+/// explicit configuration use that configuration immediately.
 #[derive(Debug)]
 pub struct UreqOciRegistryClient {
     config: OnceLock<Result<CueRegistryConfig, LoaderError>>,
@@ -295,14 +313,17 @@ impl UreqOciRegistryClient {
         }
     }
 
-    /// Creates an OCI client configured from `$CUE_REGISTRY`.
+    /// Reads and validates `CUE_REGISTRY` immediately, returning configuration errors to the caller.
     pub fn from_env() -> Result<Self, LoaderError> {
         Ok(Self::new(CueRegistryConfig::from_env()?))
     }
 
     fn config(&self) -> Result<&CueRegistryConfig, LoaderError> {
         self.config
-            .get_or_init(CueRegistryConfig::from_env)
+            .get_or_init(|| {
+                CueRegistryConfig::from_env()
+                    .map_err(|error| LoaderError::RegistryConfig(registry_message(&error)))
+            })
             .as_ref()
             .map_err(Clone::clone)
     }
@@ -342,7 +363,7 @@ impl UreqOciRegistryClient {
         // A pagination link can refer to a different host. Resolve credentials using
         // the request's own host, just as Go's OCI transport does.
         let host = authority.rsplit('@').next().unwrap_or(authority);
-        let mut resp = self.auth.send(scheme, host, required, |authorization| {
+        let response = self.auth.send(scheme, host, required, |authorization| {
             let mut req = self.agent.get(&uri);
             if let Some(acc) = accept {
                 req = req.header("Accept", acc);
@@ -353,8 +374,16 @@ impl UreqOciRegistryClient {
             req.call().map_err(|e| LoaderError::RegistryError {
                 host: loc.host.clone(),
                 status: None,
-                message: e.to_string(),
+                message: transport_error(&uri, &e),
             })
+        });
+        let mut resp = response.map_err(|error| match error {
+            LoaderError::RegistryError { host, status: None, message } => LoaderError::RegistryError {
+                host,
+                status: None,
+                message: format!("cannot do HTTP request: Get {}: {message}", go_quote(url, '"')),
+            },
+            _ => error,
         })?;
 
         let status = resp.status();
@@ -403,6 +432,10 @@ impl UreqOciRegistryClient {
 }
 
 impl OciRegistryClient for UreqOciRegistryClient {
+    fn check_config(&self) -> Result<(), LoaderError> {
+        self.config().map(|_| ())
+    }
+
     fn fetch_module_manifest(
         &self,
         base_module: &str,
