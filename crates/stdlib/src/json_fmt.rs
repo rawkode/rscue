@@ -108,6 +108,11 @@ pub fn unmarshal_json_stream(src: &[u8]) -> Result<MaterializedValue, ValidatorE
     let s = std::str::from_utf8(src).map_err(|_| {
         ValidatorError::new(BottomKind::EvalError, "json: invalid UTF-8 input")
     })?;
+    unmarshal_json_stream_str(s)
+}
+
+/// Parse a stream whose text encoding was already checked by the source reader.
+pub fn unmarshal_json_stream_str(s: &str) -> Result<MaterializedValue, ValidatorError> {
     let mut p = JsonParser::new(s);
     let mut items = Vec::new();
     loop {

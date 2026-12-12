@@ -203,3 +203,14 @@ fn utf16_and_invalid_utf8_data_files_are_decoded() {
         "conflicting values",
     );
 }
+
+#[test]
+fn jsonl_preserves_file_encoding_and_record_boundaries() {
+    let text = "{\n\"s\": \"Ċਊ😀\"\n}\n{\"s\":\"é\"}";
+    for lines in [utf16le(text), utf16be(text), format!("\u{feff}{text}").into_bytes()] {
+        let dir = workspace(&[("s.cue", b"s: string"), ("rows.jsonl", &lines)]);
+        assert_stdout(rscue(dir.path(), &["vet", "s.cue", "rows.jsonl"]), "");
+    }
+    let dir = workspace(&[("d.jsonl", b"{\"s\":\"a\xffb\"}\n")]);
+    assert_stdout(rscue(dir.path(), &["export", "d.jsonl"]), "{\n    \"s\": \"a�b\"\n}\n");
+}

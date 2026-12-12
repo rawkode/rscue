@@ -23,6 +23,7 @@ pub(super) fn read(dir: &Path, spec: &DataFileSpec, fs: &impl FileSystem) -> Doc
         }
     };
     let mut buffer = Vec::new();
+    let mut encoding = Encoding::Start;
     let mut values = Vec::new().into_iter();
     let mut doc_index = 0;
     Box::new(std::iter::from_fn(move || {
@@ -36,7 +37,7 @@ pub(super) fn read(dir: &Path, spec: &DataFileSpec, fs: &impl FileSystem) -> Doc
                 doc_index += 1;
                 return Some(Ok(doc));
             }
-            match read_group(&mut *reader, &mut buffer) {
+            match read_group(&mut *reader, &mut buffer, &mut encoding) {
                 Ok(None) => return None,
                 Ok(Some(rows)) => values = rows.into_iter(),
                 Err(message) => {
@@ -50,18 +51,70 @@ pub(super) fn read(dir: &Path, spec: &DataFileSpec, fs: &impl FileSystem) -> Doc
     }))
 }
 
+// Keep a file's encoding across records. Reading to an LF byte alone can
+// split a UTF-16 code unit (including non-newlines such as U+010A).
+enum Encoding {
+    Start,
+    Utf8,
+    Utf16 { raw: Vec<u8>, newline: [u8; 2] },
+}
+
+impl Encoding {
+    fn read_line(&mut self, reader: &mut dyn BufRead, out: &mut Vec<u8>) -> std::io::Result<usize> {
+        let start = out.len();
+        if matches!(self, Self::Start) {
+            let n = reader.read_until(b'\n', out)?;
+            let newline = match out.as_slice() {
+                [0xff, 0xfe, ..] => [10, 0],
+                [0xfe, 0xff, ..] => [0, 10],
+                _ => {
+                    *self = Self::Utf8;
+                    if out.starts_with(b"\xef\xbb\xbf") {
+                        out.drain(..3);
+                    }
+                    return Ok(n);
+                }
+            };
+            *self = Self::Utf16 {
+                raw: std::mem::take(out),
+                newline,
+            };
+        }
+        let Self::Utf16 { raw, newline } = self else {
+            return reader.read_until(b'\n', out);
+        };
+        // Retain the original BOM for decode_source on each line.
+        loop {
+            if raw.len() % 2 != 0 {
+                let mut byte = [0];
+                if reader.read(&mut byte)? == 0 {
+                    break;
+                }
+                raw.push(byte[0]);
+            }
+            if raw.ends_with(newline) || reader.read_until(b'\n', raw)? == 0 {
+                break;
+            }
+        }
+        out.extend_from_slice(rscue_core::decode_source(raw).as_bytes());
+        raw.truncate(2);
+        Ok(out.len() - start)
+    }
+}
+
 // Only find complete lines here. The existing parser validates all JSON syntax,
 // including string escapes and arbitrary-precision numbers.
 fn read_group(
     reader: &mut dyn BufRead,
     buffer: &mut Vec<u8>,
+    encoding: &mut Encoding,
 ) -> Result<Option<Vec<MaterializedValue>>, String> {
     buffer.clear();
     let mut depth = 0usize;
     loop {
         let start = buffer.len();
-        if reader
-            .read_until(b'\n', buffer)
+        if encoding
+            .read_line(reader, buffer)
             .map_err(|e| e.to_string())?
             == 0
         {
@@ -86,7 +139,8 @@ fn read_group(
             break;
         }
     }
-    match unmarshal_json_stream(buffer).map_err(|e| e.to_string())? {
+    let source = String::from_utf8_lossy(buffer);
+    match rscue_stdlib::json_fmt::unmarshal_json_stream_str(&source).map_err(|e| e.to_string())? {
         MaterializedValue::List(list) => Ok(Some(list.elements)),
         _ => unreachable!("JSON stream always returns a list"),
     }
