@@ -1775,6 +1775,7 @@ impl<R: ScopeResolver> CueCompiler<R> {
                     elems: elems_range,
                     ellipsis,
                     closed_hash: list.closed_hash,
+                    open_by_default: list.open_by_default,
                     span: list.span,
                 })
             }
@@ -1825,6 +1826,7 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 base,
                 low,
                 high,
+                open_by_default,
                 span,
             } => {
                 let lowered_base = self.lower_expr(*base, ctx, hir, diags);
@@ -1834,6 +1836,7 @@ impl<R: ScopeResolver> CueCompiler<R> {
                     base: lowered_base,
                     low: lowered_low,
                     high: lowered_high,
+                    open_by_default: *open_by_default,
                     span: *span,
                 })
             }

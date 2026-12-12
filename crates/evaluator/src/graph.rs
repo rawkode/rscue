@@ -921,6 +921,9 @@ pub const fn merge_field_constraint(a: FieldConstraint, b: FieldConstraint) -> F
 /// Evaluated list representation.
 #[derive(Clone, Debug, Default)]
 pub struct ListData {
+    /// A list with implicit length under @experiment(openlists) may be
+    /// reopened after crossing a definition boundary. A #[...] may not.
+    pub can_reopen: bool,
     pub elems: Vec<VertexId>,
     pub is_open: bool,
     pub open_elem: Option<VertexId>,

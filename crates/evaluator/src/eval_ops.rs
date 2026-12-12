@@ -179,11 +179,13 @@ where
         HirExpr::List {
             elems,
             ellipsis,
-            closed_hash: _,
+            open_by_default,
             span,
+            ..
         } => eval_list(
             elems,
             ellipsis,
+            open_by_default,
             env,
             close_mode,
             span,
@@ -291,6 +293,9 @@ where
                 cycle_detector,
                 default_resolver,
             );
+            if label.is_definition() && let Some(closed) = close_implicit_list(res, span, &mut state.arena) {
+                return closed;
+            }
             if label.is_definition() && matches!(state.arena.vertex(res).value, VertexValue::Struct(_))
             {
                 let is_pkg_base = matches!(
@@ -404,11 +409,13 @@ where
             base,
             low,
             high,
+            open_by_default,
             span,
         } => eval_slice(
             base,
             low,
             high,
+            open_by_default && !close_mode.is_closed(),
             env,
             span,
             state,
@@ -680,6 +687,9 @@ where
                 cycle_detector,
                 default_resolver,
             );
+            if label.is_definition() && let Some(closed) = close_implicit_list(res, span, &mut state.arena) {
+                return closed;
+            }
             let has_evaluating_field = match &state.arena.vertex(res).value {
                 VertexValue::Struct(st) => st.fields.iter().any(|f| {
                     state.arena.vertex(f.value).state == EvalState::Evaluating
@@ -1467,10 +1477,23 @@ fn format_cue_float_interp(f: &rscue_core::CueFloat) -> String {
     }
 }
 
+// A reference to #D closes its implicit list tail without changing the
+// original vertex. Explicit ellipses continue to admit typed elements.
+fn close_implicit_list(vid: VertexId, span: Span, arena: &mut crate::graph::EvalArena) -> Option<VertexId> {
+    let VertexValue::List(list) = &arena.vertex(vid).value else { return None };
+    if !list.is_open || list.open_elem.is_some() {
+        return None;
+    }
+    let mut closed = (**list).clone();
+    closed.is_open = false;
+    Some(arena.alloc_val(VertexValue::list_val(closed), span))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn eval_list<R, B, C, CD, DR>(
     elems: rscue_core::IdxRange<rscue_hir::HirExprItemId>,
     ellipsis: Option<rscue_hir::HirListEllipsis>,
+    open_by_default: bool,
     env: EnvId,
     close_mode: CloseMode,
     span: Span,
@@ -1531,12 +1554,15 @@ where
         };
         (true, Some(oe))
     } else {
-        (false, None)
+        // An implicit open tail admits additional elements during unification,
+        // while the fixed prefix is concrete for len, indexing, and export.
+        (open_by_default && !close_mode.is_closed(), None)
     };
 
     state.arena.alloc_val(
         VertexValue::list_val(ListData {
             elems: out_elems,
+            can_reopen: open_by_default,
             is_open,
             open_elem,
             validators: SmallVec::new(),
@@ -1715,7 +1741,7 @@ where
                 );
                 return elem;
             }
-            if list.is_open {
+            if list.is_open && list.open_elem.is_some() {
                 return state.arena.alloc_val(
                     VertexValue::bottom(
                         BottomKind::Incomplete,
@@ -1754,6 +1780,7 @@ fn eval_slice<R, B, C, CD, DR>(
     base: HirExprId,
     low: Option<HirExprId>,
     high: Option<HirExprId>,
+    open_by_default: bool,
     env: EnvId,
     span: Span,
     state: &mut EngineState<'_, R>,
@@ -1863,16 +1890,6 @@ where
             }
         }
         None => {
-            if list.is_open {
-                return state.arena.alloc_val(
-                    VertexValue::bottom(
-                        BottomKind::Incomplete,
-                        "cannot omit high bound on open list",
-                        span,
-                    ),
-                    span,
-                );
-            }
             list.elems.len() as i64
         }
     };
@@ -1892,7 +1909,8 @@ where
     state.arena.alloc_val(
         VertexValue::list_val(ListData {
             elems: sliced,
-            is_open: false,
+            is_open: open_by_default,
+            can_reopen: open_by_default,
             open_elem: None,
             validators: SmallVec::new(),
         }),
@@ -1934,11 +1952,16 @@ where
     let func_val = state.arena.vertex(func_vid).value.clone();
     let arg_exprs: SmallVec<[HirExprId; 4]> = state.hir.expr_list(args).iter().copied().collect();
     let mut arg_vids: SmallVec<[VertexId; 4]> = SmallVec::with_capacity(arg_exprs.len());
+    let arg_mode = if matches!(func_val, VertexValue::Builtin(BuiltinTarget::UniverseFn(UniverseSymbol::CloseAll))) {
+        CloseMode::RecursiveClosed { allow_embedding_siblings: false }
+    } else {
+        CloseMode::Open
+    };
     for ae in arg_exprs {
         let av = eval_expr_with_policies(
             ae,
             env,
-            CloseMode::Open,
+            arg_mode,
             state,
             unifier,
             bound_checker,
@@ -2193,7 +2216,7 @@ where
             let val = crate::schema_match::constraint(sym, arg_vids, &state.arena, span, source);
             state.arena.alloc_val(val, span)
         }
-        UniverseSymbol::Close => {
+        UniverseSymbol::Close | UniverseSymbol::CloseAll => {
             if arg_vids.len() != 1 {
                 return state.arena.alloc_val(
                     VertexValue::bottom(BottomKind::EvalError, "close expects 1 argument", span),
@@ -2245,7 +2268,7 @@ where
                     span,
                 );
             };
-            if list.is_open {
+            if list.is_open && list.open_elem.is_some() {
                 return state.arena.alloc_val(
                     VertexValue::bottom(BottomKind::Incomplete, "and requires a closed list", span),
                     span,
@@ -2311,7 +2334,7 @@ where
                     span,
                 );
             };
-            if list.is_open {
+            if list.is_open && list.open_elem.is_some() {
                 return state.arena.alloc_val(
                     VertexValue::bottom(BottomKind::Incomplete, "or requires a closed list", span),
                     span,
@@ -4617,6 +4640,7 @@ pub(crate) fn eval_universe(sym: UniverseSymbol) -> VertexValue {
         | UniverseSymbol::MatchN
         | UniverseSymbol::MatchIf
         | UniverseSymbol::Close
+        | UniverseSymbol::CloseAll
         | UniverseSymbol::And
         | UniverseSymbol::Or
         | UniverseSymbol::Div

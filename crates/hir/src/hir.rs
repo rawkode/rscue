@@ -221,6 +221,8 @@ pub enum UniverseSymbol {
     Len,
     /// `close` / `__close`
     Close,
+    /// Recursive closure emitted by the explicit-open migration.
+    CloseAll,
     /// `matchN` / `__matchN`
     MatchN,
     /// `matchIf` / `__matchIf`
@@ -274,6 +276,7 @@ impl UniverseSymbol {
             "matchIf" | "__matchIf" => Some(Self::MatchIf),
             "matchN" | "__matchN" => Some(Self::MatchN),
             "close" | "__close" => Some(Self::Close),
+            "__closeAll" => Some(Self::CloseAll),
             "and" | "__and" => Some(Self::And),
             "or" | "__or" => Some(Self::Or),
             "div" | "__div" => Some(Self::Div),
@@ -317,6 +320,7 @@ impl UniverseSymbol {
             Self::MatchIf => "matchIf",
             Self::MatchN => "matchN",
             Self::Close => "close",
+            Self::CloseAll => "__closeAll",
             Self::And => "and",
             Self::Or => "or",
             Self::Div => "div",
@@ -551,6 +555,7 @@ pub enum HirExpr {
         elems: IdxRange<HirExprItemId>,
         ellipsis: Option<HirListEllipsis>,
         closed_hash: bool,
+        open_by_default: bool,
         span: Span,
     },
     /// Struct literal or desugared shorthand nested struct.
@@ -580,6 +585,7 @@ pub enum HirExpr {
         base: HirExprId,
         low: Option<HirExprId>,
         high: Option<HirExprId>,
+        open_by_default: bool,
         span: Span,
     },
     /// Function/builtin call (`func(args...)`).

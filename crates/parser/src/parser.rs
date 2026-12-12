@@ -170,6 +170,7 @@ struct ParserState<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> {
     diags: &'a mut D,
     nest_depth: usize,
     error_count: usize,
+    open_lists: bool,
     last_sync_offset: u32,
     sync_same_count: u8,
     _marker: std::marker::PhantomData<&'src str>,
@@ -196,6 +197,7 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
             diags,
             nest_depth: 0,
             error_count: 0,
+            open_lists: false,
             last_sync_offset: u32::MAX,
             sync_same_count: 0,
             _marker: std::marker::PhantomData,
@@ -386,6 +388,12 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
         let mut file_attrs: SmallVec<[AttrId; 4]> = SmallVec::new();
         while self.cur().kind == TokenKind::Attr {
             let attr_id = self.parse_attribute();
+            let attr = self.arena.attr(attr_id);
+            if self.arena.str(attr.name) == "experiment"
+                && self.arena.str(attr.body).split(',').any(|s| s.trim() == "openlists")
+            {
+                self.open_lists = true;
+            }
             file_attrs.push(attr_id);
             self.consume_decl_comma(TokenKind::Eof, "file preamble");
         }
@@ -1274,6 +1282,7 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
             elems: elems_range,
             ellipsis,
             closed_hash,
+            open_by_default: self.open_lists && !closed_hash && ellipsis.is_none(),
             span: start_span.merge(rbrack.span),
         }))
     }
@@ -1551,6 +1560,7 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
                 base,
                 low: first,
                 high,
+                open_by_default: self.open_lists,
                 span: base_span.merge(rbrack.span),
             });
         }
@@ -1617,7 +1627,7 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
                     let hash_tok = self.bump();
                     return self.parse_struct(true, Some(hash_tok.span));
                 }
-                if adjacent && pk.kind == TokenKind::LBracket {
+                if adjacent && pk.kind == TokenKind::LBracket && self.open_lists {
                     let hash_tok = self.bump();
                     return self.parse_list(true, Some(hash_tok.span));
                 }

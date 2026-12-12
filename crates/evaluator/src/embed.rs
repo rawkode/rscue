@@ -708,6 +708,7 @@ pub(crate) fn materialized_to_hir_expr(
                 elems,
                 ellipsis: None,
                 closed_hash: false,
+                open_by_default: false,
                 span,
             })
         }

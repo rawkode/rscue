@@ -782,6 +782,7 @@ fn attach_parent_groups_inner<R: StdlibRegistry>(
             }
             let new_val = VertexValue::list_val(crate::graph::ListData {
                 elems: new_elems,
+                can_reopen: list_arc.can_reopen,
                 is_open: list_arc.is_open,
                 open_elem: new_open_elem,
                 validators: list_arc.validators.clone(),

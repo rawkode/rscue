@@ -352,13 +352,8 @@ fn collect_rec<'a>(
             if !visited.insert((ptr, in_exported_data)) {
                 return;
             }
-            if in_exported_data && val.list_is_open() {
-                let p = format_segments(path);
-                out.incomplete_errors.push(Diagnostic::error(
-                    Span::dummy(),
-                    format_path_message(&p, "incomplete value: open list"),
-                ));
-            }
+            // An ellipsis constrains future elements. Only the fixed prefix
+            // needs to be concrete for export and vet -c.
             for i in 0..val.list_len() {
                 if let Some(elem) = val.list_elem(i) {
                     path.push(PathSeg::Index(i));
@@ -606,8 +601,7 @@ mod tests {
         let collected = collect_value_diagnostics(&val, true);
         assert_eq!(collected.hard_errors.len(), 1);
         assert!(collected.hard_errors[0].message.contains("#Schema.bad: conflict"));
-        assert_eq!(collected.incomplete_errors.len(), 2);
-        assert!(collected.incomplete_errors.iter().any(|d| d.message.contains("inc: incomplete value string")));
-        assert!(collected.incomplete_errors.iter().any(|d| d.message.contains("items: incomplete value: open list")));
+        assert_eq!(collected.incomplete_errors.len(), 1);
+        assert!(collected.incomplete_errors[0].message.contains("inc: incomplete value string"));
     }
 }

@@ -806,3 +806,29 @@ fn compiled_validator_preserves_equality_bounds_across_documents() {
     assert!(!err.status.success(), "{err:?}");
     assert!(String::from_utf8_lossy(&err.stderr).contains("=="), "{err:?}");
 }
+
+#[test]
+fn list_experiment_respects_definition_boundaries_and_typed_tails() {
+    let dir = FixtureDir::new("open-lists");
+    for (source, ok) in [
+        ("a: [1] & [_, 2]", true),
+        ("a: #[1] & [_, 2]", false),
+        ("a: close([1]) & [_, 2]", false),
+        ("#D: [1]\na: #D & [_, 2]", false),
+        ("#D: [1]\na: #D... & [_, 2]", true),
+        ("#D: [...int]\na: #D & [1, 2]", true),
+        ("a: [...int] & [1] & [_, \"x\"]", false),
+        ("a: [1, ...int]\nx: a[:]", true),
+        ("a: [int, ...int]", false),
+        ("a: __closeAll({b: {c: 1}}) & {b: {d: 2}}", false),
+    ] {
+        dir.write("in.cue", &format!("@experiment(openlists)\n{source}\n"));
+        let out = run_rscue(dir.path(), &["export", "in.cue"]);
+        assert_eq!(out.status.success(), ok, "{source}: {out:?}");
+    }
+    dir.write("in.cue", "#: [1, 2]\nx: #[0]\ny: #[1:]\n");
+    let out = run_rscue(dir.path(), &["export", "in.cue"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
+        serde_json::json!({"x": 1, "y": [2]}));
+}

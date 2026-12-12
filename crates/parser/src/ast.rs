@@ -629,6 +629,8 @@ pub struct ListLit {
     pub elems: IdxRange<ExprItemId>,
     pub ellipsis: Option<ListEllipsis>,
     pub closed_hash: bool,
+    /// A data list is open by default under @experiment(openlists).
+    pub open_by_default: bool,
     pub span: Span,
 }
 
@@ -777,6 +779,7 @@ pub enum Expr {
         base: ExprId,
         low: Option<ExprId>,
         high: Option<ExprId>,
+        open_by_default: bool,
         span: Span,
     },
     Call {

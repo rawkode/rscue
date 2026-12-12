@@ -1097,6 +1097,11 @@ impl ClosednessPolicy for CueClosednessPolicy {
     }
 
     fn apply_close(&self, val: &mut VertexValue, _arena: &EvalArena, span: Span) {
+        if let VertexValue::List(list) = val {
+            let list = Arc::make_mut(list);
+            list.is_open = false;
+            list.open_elem = None;
+        }
         if let VertexValue::Struct(st_arc) = val {
             let st = Arc::make_mut(st_arc);
             st.is_closed = true;
@@ -1126,6 +1131,11 @@ impl ClosednessPolicy for CueClosednessPolicy {
     }
 
     fn apply_postfix_open(&self, val: &mut VertexValue, arena: &mut EvalArena) {
+        if let VertexValue::List(list) = val
+            && list.can_reopen
+        {
+            Arc::make_mut(list).is_open = true;
+        }
         fn open_inherited(st: &mut StructData, arena: &mut EvalArena, is_root: bool) {
             if is_root {
                 st.is_closed = false;
@@ -3124,6 +3134,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                     .collect();
                 VertexValue::list_val(ListData {
                     elems,
+                    can_reopen: la.can_reopen && lb.can_reopen,
                     is_open: false,
                     open_elem: None,
                     validators: SmallVec::new(),
@@ -3213,6 +3224,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                         if ctx.arena().vertex(ev).value.is_hard_bottom() {
                             return VertexValue::list_val(ListData {
                                 elems,
+                                can_reopen: false,
                                 is_open: false,
                                 open_elem: None,
                                 validators: SmallVec::new(),
@@ -3223,6 +3235,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                 if ctx.arena().vertex(combined_tail).value.is_hard_bottom() {
                     VertexValue::list_val(ListData {
                         elems,
+                        can_reopen: false,
                         is_open: false,
                         open_elem: None,
                         validators: SmallVec::new(),
@@ -3230,8 +3243,10 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                 } else {
                     VertexValue::list_val(ListData {
                         elems,
+                        can_reopen: la.can_reopen || lb.can_reopen,
                         is_open: true,
-                        open_elem: Some(combined_tail),
+                        open_elem: (la.open_elem.is_some() || lb.open_elem.is_some())
+                            .then_some(combined_tail),
                         validators: SmallVec::new(),
                     })
                 }
@@ -3273,6 +3288,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         }
         VertexValue::list_val(ListData {
             elems,
+            can_reopen: closed.can_reopen,
             is_open: false,
             open_elem: None,
             validators: SmallVec::new(),

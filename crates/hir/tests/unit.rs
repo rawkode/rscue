@@ -729,6 +729,7 @@ fn alias_and_let_collisions_keep_scope_specific_diagnostics() {
 #[test]
 fn eager_literals_interpolations_numbers_postfix_and_disjunctions() {
     let src = r###"
+@experiment(openlists)
 package literals
 
 iDec: 42

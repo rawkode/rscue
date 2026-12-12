@@ -1358,7 +1358,7 @@ fn freeze_value_impl(
                 .map(|oe| freeze_vertex_impl(oe, arena, interner, memo, export_only));
             EvalNode::List {
                 elems,
-                is_open: list.is_open,
+                is_open: list.is_open && list.open_elem.is_some(),
                 open_elem,
             }
         }
@@ -1628,7 +1628,7 @@ impl<'a> ArenaView<'a> {
                     .map(|oe| Box::new(Self::from_vertex(oe, arena, interner)));
                 Self::List {
                     elems,
-                    is_open: list.is_open,
+                    is_open: list.is_open && list.open_elem.is_some(),
                     open_elem,
                 }
             }
@@ -2020,6 +2020,7 @@ pub fn materialized_to_vertex_value(
             VertexValue::list_val(crate::graph::ListData {
                 elems,
                 is_open: ml.is_open,
+                can_reopen: false,
                 open_elem,
                 validators: SmallVec::new(),
             })
