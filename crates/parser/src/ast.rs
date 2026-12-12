@@ -678,6 +678,7 @@ pub enum UnaryOp {
     Neg,
     Not,
     Default,
+    Eq,
     Lt,
     Le,
     Gt,

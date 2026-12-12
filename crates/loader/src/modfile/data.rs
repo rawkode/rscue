@@ -715,6 +715,7 @@ impl DataMode<'_> {
                 | UnaryOp::Le
                 | UnaryOp::Gt
                 | UnaryOp::Ge
+                | UnaryOp::Eq
                 | UnaryOp::Ne
                 | UnaryOp::Match
                 | UnaryOp::NotMatch => self.disallow(span, "constraints"),

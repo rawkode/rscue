@@ -34,6 +34,7 @@ fn go_cue_differential_smoke() {
         "closed_definitions.cue",
         "match_n.cue",
         "match_if.cue",
+        "equality_bounds.cue",
     ] {
         let fixture = fixtures.join(name);
         let expected = export_result(Path::new(&oracle), &fixture);

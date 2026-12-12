@@ -2525,6 +2525,15 @@ where
         cycle_detector,
         default_resolver,
     );
+    // Comparisons need concrete regular children, including for a bare bound
+    // which is later frozen and reused by a validator.
+    if matches!(op, BoundOp::Eq | BoundOp::Ne)
+        && matches!(state.arena.vertex(rhs_vid).value, VertexValue::Struct(_) | VertexValue::List(_))
+    {
+        materialize_regular_for_disjunction(
+            rhs_vid, 0, state, unifier, bound_checker, closedness, cycle_detector, default_resolver,
+        );
+    }
     let rhs_val = unwrap_default_val(&state.arena.vertex(rhs_vid).value, &state.arena).clone();
     if let VertexValue::Bottom(b) = rhs_val {
         return state.arena.alloc_val(VertexValue::Bottom(b), span);

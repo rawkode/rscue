@@ -81,7 +81,7 @@ pub fn bound_domain(b: &BoundConstraint) -> BoundDomain {
             BoundRhs::Bytes(_) => BoundDomain::Bytes,
             _ => BoundDomain::Any,
         },
-        BoundOp::Ne => match &b.rhs {
+        BoundOp::Eq | BoundOp::Ne => match &b.rhs {
             BoundRhs::Null => BoundDomain::Any,
             BoundRhs::Bool(_) => BoundDomain::Bool,
             BoundRhs::Int(_) | BoundRhs::Float(_) => BoundDomain::Number,
@@ -114,6 +114,7 @@ impl BoundChecker for CueBoundChecker {
 
         let ops = CueNumericOps::default();
         match bound.op {
+            BoundOp::Eq => check_eq_bound(&bound.rhs, val, arena, &ops, span),
             BoundOp::Ne => check_ne_bound(&bound.rhs, val, arena, &ops, span),
             BoundOp::Lt | BoundOp::Le | BoundOp::Gt | BoundOp::Ge => {
                 check_ord_bound(bound.op, &bound.rhs, val, &ops, span)
@@ -189,7 +190,7 @@ impl BoundChecker for CueBoundChecker {
 
         let mut lower: Option<BoundConstraint> = None;
         let mut upper: Option<BoundConstraint> = None;
-        let mut ne_bounds: Vec<BoundConstraint> = Vec::new();
+        let mut equality_bounds: Vec<BoundConstraint> = Vec::new();
         let mut regex_bounds: Vec<BoundConstraint> = Vec::new();
 
         for b in bounds {
@@ -206,12 +207,11 @@ impl BoundChecker for CueBoundChecker {
                         Some(prev) => pick_tighter_upper(prev, b.clone(), &ops)?,
                     });
                 }
-                BoundOp::Ne => {
-                    if !ne_bounds
-                        .iter()
-                        .any(|prev| bound_rhs_equal(&prev.rhs, &b.rhs, arena, &ops))
-                    {
-                        ne_bounds.push(b.clone());
+                BoundOp::Eq | BoundOp::Ne => {
+                    if !equality_bounds.iter().any(|prev| {
+                        prev.op == b.op && bound_rhs_equal(&prev.rhs, &b.rhs, arena, &ops)
+                    }) {
+                        equality_bounds.push(b.clone());
                     }
                 }
                 BoundOp::Match | BoundOp::NotMatch => {
@@ -239,7 +239,7 @@ impl BoundChecker for CueBoundChecker {
             && hi.op == BoundOp::Le
             && bound_rhs_cmp(&lo.rhs, &hi.rhs, &ops) == Some(Ordering::Equal)
         {
-            for neb in &ne_bounds {
+            for neb in equality_bounds.iter().filter(|b| b.op == BoundOp::Ne) {
                 if bound_rhs_equal(&lo.rhs, &neb.rhs, arena, &ops) {
                     return Err(BottomPayload::new(
                         BottomKind::Conflict,
@@ -257,13 +257,59 @@ impl BoundChecker for CueBoundChecker {
         if let Some(hi) = upper {
             result.push(hi);
         }
-        result.extend(ne_bounds);
+        result.extend(equality_bounds);
         result.extend(regex_bounds);
         Ok(result)
     }
 
     fn compile_regex(&self, pattern: &str, arena: &mut EvalArena) -> Result<Regex, String> {
         arena.regex_cache.compile(pattern)
+    }
+}
+
+/// Equality bounds validate the complete subject. Unifying with the RHS would
+/// incorrectly supply missing fields, or accept additional fields on a struct.
+fn check_eq_bound(
+    rhs: &BoundRhs,
+    val: &VertexValue,
+    arena: &EvalArena,
+    ops: &CueNumericOps,
+    span: Span,
+) -> Result<(), BottomPayload> {
+    let val = unwrap_default_val(val, arena);
+    if is_incomplete_value(val) {
+        return Ok(());
+    }
+    let equal = match rhs {
+        BoundRhs::Vertex(id) => {
+            vertex_values_structurally_equal(val, &arena.vertex(*id).value, arena, ops)
+        }
+        _ => Some(BoundRhs::from_value(val, None)
+            .is_some_and(|actual| bound_rhs_equal(&actual, rhs, arena, ops))),
+    };
+    match equal {
+        Some(true) => Ok(()),
+        None => Err(BottomPayload::new(
+            BottomKind::Incomplete,
+            "non-concrete value for == bound",
+            span,
+        )),
+        Some(false) => {
+            let expected = match rhs {
+                BoundRhs::Null => "null".to_owned(),
+                BoundRhs::String(s) => format!("{s:?}"),
+                BoundRhs::Bool(b) => b.to_string(),
+                BoundRhs::Int(i) => i.to_string(),
+                BoundRhs::Float(f) => crate::value_view::format_float_cue(f),
+                BoundRhs::Bytes(_) => "bytes".to_owned(),
+                BoundRhs::Vertex(id) => kind_label(&arena.vertex(*id).value).to_owned(),
+            };
+            Err(BottomPayload::new(
+                BottomKind::Conflict,
+                format!("invalid value (out of bound =={expected})"),
+                span,
+            ))
+        }
     }
 }
 
@@ -332,16 +378,23 @@ fn check_ne_bound(
             )),
         },
         BoundRhs::Vertex(vid) => {
-            if vertex_values_structurally_equal(val, &arena.vertex(*vid).value, arena, ops)
-                == Some(true)
+            let expected = &arena.vertex(*vid).value;
+            if !matches!((val, expected),
+                (VertexValue::Struct(_), VertexValue::Struct(_))
+                | (VertexValue::List(_), VertexValue::List(_)))
             {
-                Err(BottomPayload::new(
-                    BottomKind::Conflict,
-                    "invalid value (violates != bound)",
-                    span,
-                ))
-            } else {
-                Ok(())
+                return Err(BottomPayload::new(
+                    BottomKind::Conflict, "mismatched types for != bound", span,
+                ));
+            }
+            match vertex_values_structurally_equal(val, expected, arena, ops) {
+                Some(false) => Ok(()),
+                Some(true) => Err(BottomPayload::new(
+                    BottomKind::Conflict, "invalid value (out of bound !=)", span,
+                )),
+                None => Err(BottomPayload::new(
+                    BottomKind::Incomplete, "non-concrete value for != bound", span,
+                )),
             }
         }
     }
@@ -946,6 +999,7 @@ impl CueBoundChecker {
     ) -> bool {
         let ops = CueNumericOps::default();
         match bound.op {
+            BoundOp::Eq => check_eq_bound(&bound.rhs, val, arena, &ops, Span::dummy()).is_ok(),
             BoundOp::Ne => check_ne_bound(&bound.rhs, val, arena, &ops, Span::dummy()).is_ok(),
             BoundOp::Lt | BoundOp::Le | BoundOp::Gt | BoundOp::Ge => {
                 check_ord_bound(bound.op, &bound.rhs, val, &ops, Span::dummy()).is_ok()
@@ -1001,7 +1055,7 @@ fn bound_subsumes(sub: &BoundConstraint, sup: &BoundConstraint, ops: &CueNumeric
         (BoundOp::Le, BoundOp::Lt) => {
             matches!(bound_rhs_cmp(&sub.rhs, &sup.rhs, ops), Some(Ordering::Less))
         }
-        (BoundOp::Ne, BoundOp::Ne) | (BoundOp::Match, BoundOp::Match) | (BoundOp::NotMatch, BoundOp::NotMatch) => {
+        (BoundOp::Eq, BoundOp::Eq) | (BoundOp::Ne, BoundOp::Ne) | (BoundOp::Match, BoundOp::Match) | (BoundOp::NotMatch, BoundOp::NotMatch) => {
             matches!(bound_rhs_cmp(&sub.rhs, &sup.rhs, ops), Some(Ordering::Equal))
         }
         _ => false,
@@ -2591,6 +2645,11 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                 span,
                 ctx,
             ),
+            VertexValue::Bool(None)
+                if bd.constraints.iter().any(|b| matches!(b.rhs, BoundRhs::Bool(_))) =>
+            {
+                VertexValue::bound_val(bd.clone())
+            }
             other_val => {
                 for b in &bd.constraints {
                     if let Err(e) = ctx.check_bound_vs_value(b, other_val, span) {

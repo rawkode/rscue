@@ -1994,6 +1994,7 @@ fn token_to_unary_op(kind: TokenKind) -> UnaryOp {
         TokenKind::Le => UnaryOp::Le,
         TokenKind::Gt => UnaryOp::Gt,
         TokenKind::Ge => UnaryOp::Ge,
+        TokenKind::EqEq => UnaryOp::Eq,
         TokenKind::Ne => UnaryOp::Ne,
         TokenKind::Match => UnaryOp::Match,
         TokenKind::NotMatch => UnaryOp::NotMatch,

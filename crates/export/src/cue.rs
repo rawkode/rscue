@@ -647,6 +647,7 @@ fn write_attr<W: FormatWriter + ?Sized>(w: &mut W, attr: &Attr) -> Result<(), Ex
 
 fn write_bound_op<W: FormatWriter + ?Sized>(w: &mut W, op: BoundOp) -> Result<(), ExportError> {
     let s = match op {
+        BoundOp::Eq => "==",
         BoundOp::Ne => "!=",
         BoundOp::Lt => "<",
         BoundOp::Le => "<=",

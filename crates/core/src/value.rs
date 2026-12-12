@@ -115,6 +115,7 @@ impl BottomData {
 /// Unary bound operator in CUE (`!=`, `<`, `<=`, `>`, `>=`, `=~`, `!~`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum BoundOp {
+    Eq,
     Ne,
     Lt,
     Le,
@@ -127,6 +128,7 @@ pub enum BoundOp {
 impl fmt::Display for BoundOp {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Eq => f.write_str("=="),
             Self::Ne => f.write_str("!="),
             Self::Lt => f.write_str("<"),
             Self::Le => f.write_str("<="),

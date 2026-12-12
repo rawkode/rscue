@@ -246,6 +246,7 @@ impl TokenKind {
                 | Self::Le
                 | Self::Gt
                 | Self::Ge
+                | Self::EqEq
                 | Self::Ne
                 | Self::Match
                 | Self::NotMatch

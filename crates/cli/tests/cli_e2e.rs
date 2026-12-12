@@ -769,3 +769,40 @@ fn tags_are_checked_against_build_conditions_and_injection_sites() {
         }
     }
 }
+
+#[test]
+fn equality_bounds_require_values_and_compare_regular_fields() {
+    let dir = FixtureDir::new("equality-bounds");
+    for (expr, ok) in [
+        ("==1", false),
+        ("==true & bool & false", false),
+        ("==null & null", true),
+        ("==1 & 1.0", true),
+        ("==[1, 2] & [1, 2]", true),
+        ("==[1, 2] & [1]", false),
+        ("=={a: 2} & {a: 2, b: 1}", false),
+        ("=={a: 2} & {}", false),
+        ("{b: [3], a: 2} & =={a: 2, b: [3]}", true),
+        ("!={a: 2} & {a: 2}", false),
+        ("!={a: 2} & {a: 3}", true),
+        ("!=[1] & \"a\"", false),
+    ] {
+        dir.write("bound.cue", &format!("@experiment(structcmp)\nx: {expr}\n"));
+        let out = run_rscue(dir.path(), &["export", "bound.cue"]);
+        assert_eq!(out.status.success(), ok, "{expr}: {out:?}");
+    }
+}
+
+#[test]
+fn compiled_validator_preserves_equality_bounds_across_documents() {
+    let dir = FixtureDir::new("compiled-eq");
+    dir.write("schema.cue", "@experiment(structcmp)\n#Row: {x: =={a: 2}}\n");
+    dir.write("rows.jsonl", "{\"x\":{\"a\":2}}\n{\"x\":{\"a\":2}}\n");
+    let vet = || run_rscue(dir.path(), &["vet", "schema.cue", "-d", "#Row", "rows.jsonl"]);
+    let ok = vet();
+    assert!(ok.status.success(), "{ok:?}");
+    dir.write("rows.jsonl", "{\"x\":{\"a\":2}}\n{\"x\":{\"a\":3}}\n");
+    let err = vet();
+    assert!(!err.status.success(), "{err:?}");
+    assert!(String::from_utf8_lossy(&err.stderr).contains("=="), "{err:?}");
+}

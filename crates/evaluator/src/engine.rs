@@ -501,6 +501,25 @@ where
         val: &VertexValue,
         span: Span,
     ) -> Result<(), BottomPayload> {
+        // The subject may still be a lazy struct or list here. Check only
+        // regular, present children, as structural equality does.
+        if matches!(bound.rhs, crate::graph::BoundRhs::Vertex(_)) {
+            match val {
+                VertexValue::Struct(st) => {
+                    for field in &st.fields {
+                        if field.label.is_regular() && field.constraint == FieldConstraint::None {
+                            self.materialize_for_disjunction_check(field.value);
+                        }
+                    }
+                }
+                VertexValue::List(list) => {
+                    for &elem in &list.elems {
+                        self.materialize_for_disjunction_check(elem);
+                    }
+                }
+                _ => {}
+            }
+        }
         self.bound_checker
             .check_bound(bound, val, &mut self.state.arena, span)
     }

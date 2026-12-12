@@ -197,10 +197,10 @@ fn check_materialized_bound(
     ops: &CueNumericOps,
 ) -> Result<(), ValidatorError> {
     match op {
-        BoundOp::Ne => {
+        BoundOp::Eq | BoundOp::Ne => {
             let equal = match (rhs, val.kind()) {
                 (MaterializedBoundRhs::Null, ValueKind::Null) => true,
-                (MaterializedBoundRhs::Null, _) => return Ok(()),
+                (MaterializedBoundRhs::Null, _) => false,
                 (MaterializedBoundRhs::Bool(b), ValueKind::Bool) => val.as_bool() == Some(*b),
                 (MaterializedBoundRhs::Int(i), ValueKind::Int | ValueKind::Float) => {
                     let Some(vn) = val.as_number() else {
@@ -216,15 +216,15 @@ fn check_materialized_bound(
                 }
                 (MaterializedBoundRhs::String(s), ValueKind::String) => val.as_str() == Some(s.as_str()),
                 (MaterializedBoundRhs::Bytes(b), ValueKind::Bytes) => val.as_bytes() == Some(b.as_slice()),
-                (MaterializedBoundRhs::Node(expected), _) => {
+                (MaterializedBoundRhs::Node(expected), kind) if expected.kind() == kind => {
                     views_structurally_equal(expected.as_ref(), val, ops)
                 }
                 _ => {
-                    return Err(ValidatorError::conflict("mismatched types for != bound"));
+                    return Err(ValidatorError::conflict(format!("mismatched types for {op} bound")));
                 }
             };
-            if equal {
-                Err(ValidatorError::conflict("value violates != bound"))
+            if equal != (op == BoundOp::Eq) {
+                Err(ValidatorError::conflict(format!("value violates {op} bound")))
             } else {
                 Ok(())
             }
@@ -338,7 +338,7 @@ fn views_structurally_equal(a: &dyn ValueView, b: &dyn ValueView, ops: &CueNumer
     }
 }
 
-fn format_float_cue(f: &CueFloat) -> String {
+pub(crate) fn format_float_cue(f: &CueFloat) -> String {
     let mut s = f.to_plain_string();
     if !s.contains(['.', 'e', 'E']) {
         s.push_str(".0");

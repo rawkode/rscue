@@ -872,18 +872,18 @@ fn validate_against_bounds(
         let bound_val = unwrap_default(bound_val);
         check_not_bottom(bound_val)?;
         match op {
-            BoundOp::Ne => {
-                if bound_val.kind() == ValueKind::Null && val.kind() != ValueKind::Null {
+            BoundOp::Eq | BoundOp::Ne => {
+                if op == BoundOp::Ne && bound_val.kind() == ValueKind::Null && val.kind() != ValueKind::Null {
                     continue;
                 }
                 if val.is_concrete() && bound_val.is_concrete() {
-                    if cue_values_equal(val, bound_val)? {
+                    if cue_values_equal(val, bound_val)? != (op == BoundOp::Eq) {
                         return Err(ValidatorError::conflict(
-                            "value violates != bound constraint",
+                            format!("value violates {op} bound constraint"),
                         ));
                     }
                 } else if concrete_required {
-                    return Err(ValidatorError::incomplete("incomplete value for != bound"));
+                    return Err(ValidatorError::incomplete(format!("incomplete value for {op} bound")));
                 }
             }
             BoundOp::Lt | BoundOp::Le | BoundOp::Gt | BoundOp::Ge => {

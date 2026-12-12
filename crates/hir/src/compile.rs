@@ -1903,6 +1903,11 @@ impl<R: ScopeResolver> CueCompiler<R> {
                         expr: lowered_inner,
                         span: *span,
                     }),
+                    ast::UnaryOp::Eq => hir.alloc_expr(HirExpr::Bound {
+                        op: BoundOp::Eq,
+                        expr: lowered_inner,
+                        span: *span,
+                    }),
                     ast::UnaryOp::Ne => hir.alloc_expr(HirExpr::Bound {
                         op: BoundOp::Ne,
                         expr: lowered_inner,
