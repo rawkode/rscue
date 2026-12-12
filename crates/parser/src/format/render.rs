@@ -127,7 +127,7 @@ pub(super) fn format(src: &str, raw: &[Token<'_>], layout: &Layout, options: Opt
             line.text.push(' ');
         }
         let text = layout
-            .labels
+            .replacements
             .get(&start)
             .map_or(token.slice, String::as_str);
         match kind {

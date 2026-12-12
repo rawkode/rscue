@@ -17,7 +17,7 @@ pub(super) struct Layout {
     pub paragraph: Set<u32>,
     pub interpolation: Map<u32, u32>,
     pub values: Map<u32, usize>,
-    pub labels: Map<u32, String>,
+    pub replacements: Map<u32, String>,
     pub lists: Map<u32, bool>,
     pub calls: Set<u32>,
 }
@@ -59,7 +59,7 @@ impl Layout {
                 {
                     let name = alias.value_alias;
                     layout
-                        .labels
+                        .replacements
                         .insert(name.span.start, format!("({})", arena.str(name.name)));
                 }
                 if let Some(prefix) = label.prefix_alias
@@ -76,7 +76,7 @@ impl Layout {
                 {
                     let name = arena.str(lit.value);
                     if plain_identifier(name) {
-                        layout.labels.insert(lit.span.start, name.to_owned());
+                        layout.replacements.insert(lit.span.start, name.to_owned());
                     }
                 }
             }
@@ -114,6 +114,36 @@ impl Layout {
                 }
                 Expr::Interpolation(lit) => {
                     layout.interpolation.insert(lit.span.start, lit.span.end);
+                    // Only remove whitespace immediately inside the syntactic
+                    // interpolation delimiters. Keep literal bytes untouched.
+                    let start = lit.span.start as usize;
+                    let end = lit.span.end as usize;
+                    let mut cursor = start;
+                    let mut replacement = String::new();
+                    for part in arena.interp_parts(lit.parts) {
+                        let crate::InterpPart::Expr { span, .. } = part else {
+                            continue;
+                        };
+                        let left = &src[cursor..span.start as usize];
+                        let right = &src[span.end as usize..end];
+                        let trimmed = left.trim_end_matches([' ', '\t']);
+                        replacement.push_str(if trimmed.ends_with('(') {
+                            trimmed
+                        } else {
+                            left
+                        });
+                        replacement.push_str(&src[span.start as usize..span.end as usize]);
+                        let trimmed = right.trim_start_matches([' ', '\t']);
+                        cursor = if trimmed.starts_with(')') {
+                            end - trimmed.len()
+                        } else {
+                            span.end as usize
+                        };
+                    }
+                    replacement.push_str(&src[cursor..end]);
+                    if replacement != src[start..end] {
+                        layout.replacements.insert(lit.span.start, replacement);
+                    }
                 }
                 Expr::Binary { lhs, rhs, op, .. } => {
                     for child in [*lhs, *rhs] {
