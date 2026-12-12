@@ -333,6 +333,11 @@ impl Script {
             }
             ("memregistry", [options @ .., key]) if !negated => self.memregistry(options, key),
             ("get-manifest", [reference, file]) if !negated => self.get_manifest(reference, file),
+            #[cfg(unix)]
+            ("symlink", [link, "->", target]) if !negated => {
+                std::os::unix::fs::symlink(target, self.path(link))
+                    .map_err(|e| format!("symlink {link} -> {target}: {e}"))
+            }
             ("cd", [dir]) => {
                 self.cwd = self.path(dir);
                 Ok(())
@@ -587,6 +592,7 @@ fn conditional_command(mut line: &str) -> Result<Option<&str>, String> {
             .map_or((false, condition), |condition| (true, condition));
         let matches = match condition {
             "windows" => cfg!(windows),
+            "unix" => cfg!(unix),
             "exec:git" => Command::new("git").arg("--version").output().is_ok(),
             // The module ZIP writer matches Go 1.27's compress/flate output.
             "go1.27" => true,

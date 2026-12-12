@@ -1,6 +1,7 @@
 //! Subcommand modules and cold-boundary [`CliCommand`] dispatch.
 
 pub mod fmt;
+pub mod fix;
 pub mod eval;
 pub mod export;
 pub mod login;
@@ -13,15 +14,18 @@ pub mod mod_mirror;
 pub mod mod_publish;
 pub mod mod_registry;
 pub mod mod_rename;
+pub mod mod_upgrade;
 pub mod mod_resolve;
 pub mod mod_tidy;
 mod module_root;
 mod render;
 mod rewrite;
+mod migration;
 pub mod version;
 pub mod vet;
 
 pub use fmt::FmtCommand;
+pub use fix::FixCommand;
 pub use eval::EvalCommand;
 pub use export::ExportCommand;
 pub use login::LoginCommand;
@@ -33,6 +37,7 @@ pub use mod_mirror::ModMirrorCommand;
 pub use mod_publish::ModPublishCommand;
 pub use mod_registry::ModRegistryCommand;
 pub use mod_rename::ModRenameCommand;
+pub use mod_upgrade::ModUpgradeCommand;
 pub use mod_resolve::ModResolveCommand;
 pub use mod_tidy::ModTidyCommand;
 pub use version::VersionCommand;
@@ -46,6 +51,7 @@ pub fn build_command(cli: Cli) -> Box<dyn CliCommand> {
     let all_errors = cli.all_errors;
     match cli.command {
         Command::Fmt(args) => Box::new(FmtCommand(args)),
+        Command::Fix(args) => Box::new(FixCommand(args)),
         Command::Eval(args) => Box::new(EvalCommand::new(args, all_errors)),
         Command::Export(args) => Box::new(ExportCommand::new(args, all_errors)),
         Command::Vet(args) => Box::new(VetCommand::new(args, all_errors)),
@@ -60,6 +66,7 @@ pub fn build_command(cli: Cli) -> Box<dyn CliCommand> {
             ModCommand::Publish(args) => Box::new(ModPublishCommand::new(args)),
             ModCommand::Registry(args) => Box::new(ModRegistryCommand(args)),
             ModCommand::Rename(args) => Box::new(ModRenameCommand(args)),
+            ModCommand::Upgrade(args) => Box::new(ModUpgradeCommand(args)),
             ModCommand::Resolve(args) => Box::new(ModResolveCommand::new(args)),
             ModCommand::Tidy(args) => Box::new(ModTidyCommand::new(args)),
         },

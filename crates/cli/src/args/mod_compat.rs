@@ -10,7 +10,7 @@ use rscue_loader::modedit::ModuleEdit;
 
 use super::{
     Cli, Command, ModArgs, ModCommand, ModEditArgs, ModGetArgs, ModInitArgs, ModMirrorArgs,
-    ModPublishArgs, ModRegistryArgs, ModRenameArgs, ModResolveArgs, ModTidyArgs,
+    ModPublishArgs, ModRegistryArgs, ModRenameArgs, ModUpgradeArgs, ModResolveArgs, ModTidyArgs,
 };
 
 pub(crate) struct ModInvocation {
@@ -61,6 +61,7 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
         "mirror" => Some(MIRROR_FLAGS),
         "publish" => Some(PUBLISH_FLAGS),
         "rename" => Some(&[]),
+        "upgrade" => Some(UPGRADE_FLAGS),
         "resolve" => Some(RESOLVE_FLAGS),
         "tidy" => Some(TIDY_FLAGS),
         _ => None,
@@ -83,7 +84,7 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
     }
     let exact_args = match command {
         "edit" | "fix" => Some(0),
-        "rename" | "publish" => Some(1),
+        "rename" | "upgrade" | "publish" => Some(1),
         _ => None,
     };
     if let Some(count) = exact_args
@@ -137,6 +138,10 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
         "rename" => ModCommand::Rename(ModRenameArgs {
             module: flags.positional[0].to_owned(),
         }),
+        "upgrade" => ModCommand::Upgrade(ModUpgradeArgs {
+            version: flags.positional[0].to_owned(),
+            force: flags.enabled("force"),
+        }),
         "resolve" => ModCommand::Resolve(ModResolveArgs {
             args: positional,
             deps: flags.enabled("deps"),
@@ -167,8 +172,8 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
 }
 
 /// Subcommands whose help text is ported.
-const HELP_COMMANDS: [&str; 10] =
-    ["edit", "fix", "get", "init", "mirror", "publish", "registry", "rename", "resolve", "tidy"];
+const HELP_COMMANDS: [&str; 11] =
+    ["edit", "fix", "get", "init", "mirror", "publish", "registry", "rename", "resolve", "tidy", "upgrade"];
 
 /// `cue help mod [command]`: Cobra's help command, which prints a command's help without
 /// the `-h` flag line, and reports an unknown topic with the nearest command's usage.
@@ -189,7 +194,6 @@ fn parse_help_topic(args: &[&str]) -> Option<Result<Cli, (i32, String)>> {
     let command = match topic.first() {
         None => "",
         Some(command) if HELP_COMMANDS.contains(command) => command,
-        Some(&"upgrade") => return None,
         Some(_) => "",
     };
     let help = without_help_flag(&help(command));
@@ -341,6 +345,7 @@ const PUBLISH_FLAGS: &[Flag] = &[
     Flag::new("json", None, true),
     Flag::new("out", None, false),
 ];
+const UPGRADE_FLAGS: &[Flag] = &[Flag::new("force", Some('f'), true)];
 const RESOLVE_FLAGS: &[Flag] = &[Flag::new("deps", None, true)];
 const TIDY_FLAGS: &[Flag] = &[
     Flag::new("check", None, true),
@@ -720,6 +725,63 @@ Usage:
 
 Flags:
   -h, --help[=true|false]   help for rename
+"#, ""),
+        "upgrade" => (r#"Upgrade moves the module to language version <version>: it rewrites the
+module's files for the syntax and semantics of that version, and then
+records the version in cue.mod/module.cue.
+
+The files rewritten are the CUE files of the module's own tree, those
+of the packages ./... denotes from the module root and of _ and testdata
+directories, which can still be imported, plus every CUE file under
+cue.mod/gen, cue.mod/pkg and cue.mod/usr, which the module evaluates at
+its own language version. They are found by walking the module and
+rewritten one package at a time, without loading: a package whose import
+cannot be resolved is rewritten all the same. A nested module, a
+directory with its own cue.mod, is left alone and upgrades on its own.
+
+A symbolic link to a file is read through: a target inside the module is
+converted once, under its own path. A link to a directory is not
+followed, and a link to a file outside the module or inside a nested
+module is not written through; the loader still reads such files, so
+they fail the upgrade like a file that cannot be converted. A link that
+does not resolve is skipped. cue.mod itself may be a link; it is read
+through, as the loader reads it.
+
+A file the parser rejects at the module's current version is skipped and
+reported, and does not stop the upgrade; the module could not evaluate
+it before either. A file that parses but cannot be rewritten, or whose
+rewritten form the new version does not accept, is a failure: nothing is
+then written and the version is left as it is, so the module never
+claims a version its files do not satisfy. The report names the files
+and the way through, which takes two steps:
+
+	cue fix -f --exp=<experiments>
+
+converts every file that converts and leaves the version alone, so the
+module keeps evaluating as it is; the files it reports are then fixed by
+hand, and running the upgrade again finds nothing left to convert and
+records the version. --force is the shortcut that skips the second step:
+it writes the files that converted and bumps the version anyway, leaving
+the files it reports invalid at the new version until they are fixed.
+
+A TODO(cue-fix) comment marks a construct whose rewritten form does not
+mean what it did: the rewrite could not keep its behavior, and someone
+must decide what the file should say. A NOTE(cue-fix) comment marks a
+rewrite which keeps the behavior but may do more than needed, such as a
+spread on an embedded reference the rewrite cannot see to be open or
+closed; the file is correct as written, and the NOTE says what can go.
+The summary names the files with a TODO for review.
+
+Fixes are applied on a best-effort basis; check the result, for instance
+by comparing the output of cue export before and after. A module whose
+cue.mod/module.cue has no language version must run cue mod fix first.
+
+Usage:
+  cue mod upgrade [flags] <version>
+
+Flags:
+  -f, --force[=true|false]   write the files that converted and bump the version even when some file could not be converted
+  -h, --help[=true|false]    help for upgrade
 "#, ""),
         "resolve" => (
             r#"This command prints information about how a given

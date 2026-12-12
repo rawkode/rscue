@@ -85,3 +85,57 @@ fn failed_rename_leaves_source_and_module_untouched() {
         assert_eq!(fs::read_to_string(&file).unwrap(), source);
     }
 }
+
+#[test]
+fn upgrading_nested_aliases_retains_their_lexical_self_binding() {
+    let dir = module();
+    let root = dir.path();
+    let path = root.join("app.cue");
+    fs::write(
+        &path,
+        r#"package app
+outer: {
+    self: "shadow"
+    job: X={count: 2, next: X.count + 1}
+}
+t: {
+    self=bar: {count: 1}
+    job: Y={count: 3, next: Y.count + self.count}
+}
+"#,
+    )
+    .unwrap();
+    let before = run(root, &["export", "."]);
+    assert!(before.status.success(), "{before:?}");
+    let upgrade = run(root, &["mod", "upgrade", "v0.18.0"]);
+    assert!(upgrade.status.success(), "{upgrade:?}");
+    let text = fs::read_to_string(&path).unwrap();
+    assert_eq!(text.matches(" = __self").count(), 2, "{text}");
+    let after = run(root, &["export", "."]);
+    assert!(after.status.success(), "{after:?}");
+    assert_eq!(before.stdout, after.stdout);
+}
+
+#[test]
+fn a_failed_stage_never_advances_the_version_or_writes_other_sources() {
+    let dir = module();
+    let root = dir.path();
+    let module = root.join("cue.mod/module.cue");
+    let original = fs::read(&module).unwrap();
+    let source = "package app\nX=a: {b: X.c,c:1}\n";
+    let a = root.join("a.cue");
+    let z = root.join("z.cue");
+    for path in [&a, &z] {
+        fs::write(path, source).unwrap();
+    }
+    let writable = fs::metadata(&z).unwrap().permissions();
+    let mut locked = writable.clone();
+    locked.set_readonly(true);
+    fs::set_permissions(&z, locked).unwrap();
+    let result = run(root, &["mod", "upgrade", "--force", "v0.18.0"]);
+    fs::set_permissions(&z, writable).unwrap();
+    assert!(!result.status.success(), "{result:?}");
+    assert_eq!(fs::read(&module).unwrap(), original);
+    assert_eq!(fs::read_to_string(&a).unwrap(), source);
+    assert_eq!(fs::read_to_string(&z).unwrap(), source);
+}

@@ -56,6 +56,8 @@ pub struct Cli {
 /// Supported CLI subcommands.
 #[derive(Clone, Debug, Subcommand, PartialEq, Eq)]
 pub enum Command {
+    /// Rewrite CUE files to use newer syntax.
+    Fix(FixArgs),
     /// Rewrite CUE source in standard format.
     Fmt(FmtArgs),
     /// Evaluate, validate, and print a CUE configuration.
@@ -94,6 +96,27 @@ pub struct FmtArgs {
     pub inputs: Vec<String>,
 }
 
+/// Arguments for `rscue fix`.
+#[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
+pub struct FixArgs {
+    /// Apply a comma-separated list of experiments, or all applicable ones.
+    #[arg(long = "exp", value_delimiter = ',')]
+    pub experiments: Vec<String>,
+    /// Write files that convert even when other files fail.
+    #[arg(short = 'f', long)]
+    pub force: bool,
+    /// Simplify output.
+    #[arg(short = 's', long)]
+    pub simplify: bool,
+    #[arg(long)]
+    pub remove_list_commas: bool,
+    /// Language version for files outside a module.
+    #[arg(long)]
+    pub language_version: Option<String>,
+    /// Packages, files, or - for stdin. Defaults to the entire module.
+    pub inputs: Vec<String>,
+}
+
 /// Arguments for `rscue mod`.
 #[derive(Clone, Debug, Args, PartialEq, Eq)]
 pub struct ModArgs {
@@ -123,6 +146,8 @@ pub enum ModCommand {
     Registry(ModRegistryArgs),
     /// Rename the current module and its internal imports.
     Rename(ModRenameArgs),
+    /// Upgrade the module language version.
+    Upgrade(ModUpgradeArgs),
     /// Show how module paths resolve to registry references.
     #[command(args_override_self = true)]
     Resolve(ModResolveArgs),
@@ -277,6 +302,14 @@ pub struct ModRegistryArgs {
 #[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
 pub struct ModRenameArgs {
     pub module: String,
+}
+
+/// Arguments for `rscue mod upgrade`.
+#[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
+pub struct ModUpgradeArgs {
+    pub version: String,
+    #[arg(short = 'f', long)]
+    pub force: bool,
 }
 
 /// Arguments for `rscue mod resolve [module[@version] ...]`.
