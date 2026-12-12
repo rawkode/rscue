@@ -10,7 +10,10 @@ use rustc_hash::FxHashSet;
 use crate::error::LoaderError;
 use crate::mod_registry::wrap_module_error;
 use crate::modfile::MODULE_FILE;
-use crate::module::{ImportPath, Version, check_import_path, go_quote, new_version, parse_import_path};
+use crate::module::{
+    ImportPath, Version, check_import_path, go_quote, new_version, parse_import_path,
+    path_ancestors,
+};
 use crate::semver;
 
 use super::imports::package_imports;
@@ -481,13 +484,6 @@ fn relative_dir(dir: &Path) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// Ports Go's modpkgload.pathAncestors.
-fn path_ancestors(path: &str) -> impl Iterator<Item = &str> {
-    std::iter::successors(Some(path), |path| {
-        path.rsplit_once('/').map(|(parent, _)| parent)
-    })
-}
-
 /// Ports Go's modpkgload.IsStdlibPackage.
 fn is_stdlib_package(path: &str) -> bool {
     !path.split('/').next().unwrap_or_default().contains('.')
@@ -536,7 +532,7 @@ pub(super) fn query_import(
 }
 
 /// Ports Go's modload.LatestVersion, preferring stable versions when available.
-pub(super) fn latest_version(versions: &[String]) -> Option<&str> {
+pub fn latest_version(versions: &[String]) -> Option<&str> {
     // max_by picks the last tied element; Go keeps the first version.
     versions
         .iter()

@@ -11,7 +11,7 @@ use super::pkgload::{DefaultMajor, PackageRequirements};
 use super::{Registry, TidyError, mvs};
 
 /// Ports modfile.DepVersions.
-pub(super) fn dep_versions(file: &ModuleFile) -> Result<Vec<Version>, TidyError> {
+pub fn dep_versions(file: &ModuleFile) -> Result<Vec<Version>, TidyError> {
     let mut versions = file
         .deps
         .iter()
@@ -21,6 +21,35 @@ pub(super) fn dep_versions(file: &ModuleFile) -> Result<Vec<Version>, TidyError>
         .collect::<Result<Vec<_>, _>>()?;
     versions.sort_by(Version::compare);
     Ok(versions)
+}
+
+/// Ports Go's modfile.ModuleForImportPath for commands selecting a module from the module file.
+///
+/// Includes the main module and uses explicit major defaults. Package loading's
+/// `ModuleFile::resolve_dep` also infers a unique dependency major or reports ambiguity.
+pub fn module_for_import_path(
+    file: &ModuleFile,
+    import: &str,
+) -> Result<Option<Version>, TidyError> {
+    let Ok(import) = crate::ImportPath::parse(import) else {
+        return Ok(None);
+    };
+    let defaults = default_majors(file);
+    let mut versions = dep_versions(file)?;
+    versions.push(module::new_version(&crate::modfile::tidy_module_path(file), "")?);
+    for path in module::path_ancestors(&import.path)
+        .take_while(|&path| !path.is_empty() && path != ".")
+    {
+        if let Some(major) = import.major_version.as_deref().or_else(|| {
+            defaults.get(path).map(String::as_str)
+        }) {
+            let qualified = format!("{path}@{major}");
+            if let Some(version) = versions.iter().find(|v| v.path() == qualified) {
+                return Ok(Some(version.clone()));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// The roots and explicit major defaults from modrequirements.Requirements.
