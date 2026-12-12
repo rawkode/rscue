@@ -223,6 +223,8 @@ pub enum UniverseSymbol {
     Close,
     /// `matchN` / `__matchN`
     MatchN,
+    /// `matchIf` / `__matchIf`
+    MatchIf,
     /// `and` / `__and`
     And,
     /// `or` / `__or`
@@ -269,6 +271,7 @@ impl UniverseSymbol {
             "float32" | "__float32" => Some(Self::Float32),
             "float64" | "__float64" => Some(Self::Float64),
             "len" | "__len" => Some(Self::Len),
+            "matchIf" | "__matchIf" => Some(Self::MatchIf),
             "matchN" | "__matchN" => Some(Self::MatchN),
             "close" | "__close" => Some(Self::Close),
             "and" | "__and" => Some(Self::And),
@@ -311,6 +314,7 @@ impl UniverseSymbol {
             Self::Float32 => "float32",
             Self::Float64 => "float64",
             Self::Len => "len",
+            Self::MatchIf => "matchIf",
             Self::MatchN => "matchN",
             Self::Close => "close",
             Self::And => "and",

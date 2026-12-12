@@ -712,3 +712,32 @@ fn failed_late_export_leaves_destination_untouched() {
         b"original"
     );
 }
+
+#[test]
+fn match_if_checks_only_the_selected_schema_without_adding_fields() {
+    let dir = FixtureDir::new("match-if");
+    dir.write("main.cue", include_str!("fixtures/differential/match_if.cue"));
+    let out = run_rscue(dir.path(), &["export", "main.cue"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["result"]["unchanged"], serde_json::json!({}));
+    for expr in [
+        "matchIf(int, >0, _) & -1",
+        "matchIf(int, _, bool) & \"no\"",
+        "matchIf({x!: >2}, {y!: 5}, {y!: 1}) & {x: 10, y: 1}",
+        "matchIf({x!: >2}, {y!: 5}, {y!: 1}) & {x: 2, y: 5}",
+        "matchIf({x!: >2}, {y!: 5}, {y!: 1}) & {}",
+        "matchIf(true, false)",
+        "matchIf(1, 2, 3, 4)",
+    ] {
+        dir.write("main.cue", &format!("v: {expr}"));
+        let out = run_rscue(dir.path(), &["export", "main.cue"]);
+        assert!(!out.status.success(), "{expr}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("matchIf"), "{expr}");
+    }
+    dir.write("main.cue", "#Row: {port: matchIf(int, >0, string)}");
+    dir.write("data.jsonl", "{\"port\":80}\n{\"port\":\"http\"}\n{\"port\":0}\n");
+    let out = run_rscue(dir.path(), &["vet", "-d", "#Row", "main.cue", "data.jsonl"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("matchIf"));
+}

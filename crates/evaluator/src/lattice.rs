@@ -2769,7 +2769,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         let mut incomplete = None;
         for v in vs {
             let result = match v.evaluator_constraint()
-                .and_then(|c| c.downcast_ref::<crate::match_n::MatchN>())
+                .and_then(|c| c.downcast_ref::<crate::schema_match::SchemaValidator>())
             {
                 Some(matcher) => matcher.check(val, span, ctx),
                 None => v.validate(&ArenaView::from_value(val, ctx.arena(), ctx.interner())),

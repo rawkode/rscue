@@ -8,7 +8,7 @@ pub mod error;
 pub(crate) mod eval_ops;
 pub mod graph;
 pub mod lattice;
-mod match_n;
+mod schema_match;
 pub mod session;
 pub mod traits;
 pub mod value_view;

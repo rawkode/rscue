@@ -1271,8 +1271,8 @@ pub struct EvalArena {
     pub vertices: VecArena<VertexId, Vertex>,
     pub envs: VecArena<EnvId, EnvFrame>,
     pub regex_cache: RegexCache,
-    /// Active (count, schemas, subject) triples for recursive matchN probes.
-    pub(crate) active_matches: SmallVec<[(VertexId, VertexId, VertexId); 4]>,
+    /// Schema checks currently evaluating a subject, for cycle detection.
+    pub(crate) active_matches: SmallVec<[(crate::schema_match::Rule, VertexId); 4]>,
 }
 
 impl Clone for EvalArena {

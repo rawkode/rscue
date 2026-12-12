@@ -2178,9 +2178,9 @@ where
     DR: DefaultResolver,
 {
     match sym {
-        UniverseSymbol::MatchN => {
+        UniverseSymbol::MatchN | UniverseSymbol::MatchIf => {
             let source = state.sources.and_then(|map| map.dyn_slice(span));
-            let val = crate::match_n::constraint(arg_vids, &state.arena, span, source);
+            let val = crate::schema_match::constraint(sym, arg_vids, &state.arena, span, source);
             state.arena.alloc_val(val, span)
         }
         UniverseSymbol::Close => {
@@ -4596,6 +4596,7 @@ pub(crate) fn eval_universe(sym: UniverseSymbol) -> VertexValue {
         ),
         UniverseSymbol::Len
         | UniverseSymbol::MatchN
+        | UniverseSymbol::MatchIf
         | UniverseSymbol::Close
         | UniverseSymbol::And
         | UniverseSymbol::Or
