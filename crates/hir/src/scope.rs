@@ -223,6 +223,12 @@ pub struct CueScopeResolver {
 }
 
 impl CueScopeResolver {
+    fn self_reference(&self) -> Option<ResolvedRef> {
+        self.frames.iter().rev()
+            .position(|frame| matches!(frame.kind, ScopeKind::Struct | ScopeKind::PackageRoot))
+            .map(|depth| ResolvedRef::SelfValue { depth: depth as u16 })
+    }
+
     /// Creates a new [`CueScopeResolver`].
     pub fn new() -> Self {
         Self {
@@ -582,11 +588,12 @@ impl ScopeResolver for CueScopeResolver {
     }
 
     fn resolve_ident(&self, name: &str, name_id: StrId) -> Option<ResolvedRef> {
+        if name == "__self" {
+            return self.self_reference();
+        }
         if name.starts_with("__") {
             return self.resolve_universe(name).map(ResolvedRef::Universe);
         }
-
-        let len = self.frames.len();
         for (rev_idx, frame) in self.frames.iter().rev().enumerate() {
             let depth = rev_idx as u16;
             let is_hidden = frame.hidden_in_current.0 == Some(name_id)
@@ -611,7 +618,6 @@ impl ScopeResolver for CueScopeResolver {
                 {
                     return Some(ResolvedRef::Field { depth, label });
                 }
-                let _ = len;
                 continue;
             }
 
@@ -627,6 +633,9 @@ impl ScopeResolver for CueScopeResolver {
             }
         }
 
+        if name == "self" {
+            return self.self_reference();
+        }
         self.resolve_universe(name).map(ResolvedRef::Universe)
     }
 

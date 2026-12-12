@@ -339,6 +339,8 @@ pub enum ResolvedRef {
     Alias { depth: u16, slot: u32 },
     /// File-scoped imported package reference (`HirImportId(import_id)`).
     Import { import_id: u32 },
+    /// Nearest enclosing struct or package for the predeclared self reference.
+    SelfValue { depth: u16 },
     /// Predeclared universe symbol.
     Universe(UniverseSymbol),
 }

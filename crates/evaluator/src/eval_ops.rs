@@ -624,6 +624,16 @@ where
     DR: DefaultResolver,
 {
     match reference {
+        ResolvedRef::SelfValue { depth } => {
+            // Return the live struct. Forcing the parent here would create a
+            // spurious cycle when a field selects a different field on self.
+            walk_env_depth(env, depth, &state.arena)
+                .and_then(|frame| state.arena.env(frame).vertex)
+                .unwrap_or_else(|| state.arena.alloc_val(
+                    VertexValue::bottom(BottomKind::EvalError, "invalid self reference", span),
+                    span,
+                ))
+        }
         ResolvedRef::Universe(sym) => {
             let vv = eval_universe(sym);
             state.arena.alloc_val(vv, span)
