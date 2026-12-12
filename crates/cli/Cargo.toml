@@ -22,6 +22,8 @@ rscue-core.workspace = true
 rscue-evaluator.workspace = true
 rscue-export.workspace = true
 rscue-loader = { workspace = true, features = ["memory-registry"] }
+rscue-parser.workspace = true
+tempfile.workspace = true
 rscue-stdlib.workspace = true
 thiserror.workspace = true
 tiny_http.workspace = true
@@ -32,4 +34,3 @@ unicode-width.workspace = true
 regex.workspace = true
 rscue-loader = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
-tempfile.workspace = true

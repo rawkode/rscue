@@ -1215,6 +1215,7 @@ dependencies = [
  "rscue-evaluator",
  "rscue-export",
  "rscue-loader",
+ "rscue-parser",
  "rscue-stdlib",
  "serde_json",
  "tempfile",

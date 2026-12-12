@@ -97,6 +97,8 @@ pub enum ModCommand {
     Publish(ModPublishArgs),
     /// Start a local in-memory module registry.
     Registry(ModRegistryArgs),
+    /// Rename the current module and its internal imports.
+    Rename(ModRenameArgs),
     /// Show how module paths resolve to registry references.
     #[command(args_override_self = true)]
     Resolve(ModResolveArgs),
@@ -245,6 +247,12 @@ pub struct ModInitArgs {
 #[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
 pub struct ModRegistryArgs {
     pub address: Option<String>,
+}
+
+/// Arguments for `rscue mod rename`.
+#[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
+pub struct ModRenameArgs {
+    pub module: String,
 }
 
 /// Arguments for `rscue mod resolve [module[@version] ...]`.

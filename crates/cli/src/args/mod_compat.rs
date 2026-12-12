@@ -10,7 +10,7 @@ use rscue_loader::modedit::ModuleEdit;
 
 use super::{
     Cli, Command, ModArgs, ModCommand, ModEditArgs, ModGetArgs, ModInitArgs, ModMirrorArgs,
-    ModPublishArgs, ModRegistryArgs, ModResolveArgs, ModTidyArgs,
+    ModPublishArgs, ModRegistryArgs, ModRenameArgs, ModResolveArgs, ModTidyArgs,
 };
 
 pub(crate) struct ModInvocation {
@@ -60,6 +60,7 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
         "init" => Some(INIT_FLAGS),
         "mirror" => Some(MIRROR_FLAGS),
         "publish" => Some(PUBLISH_FLAGS),
+        "rename" => Some(&[]),
         "resolve" => Some(RESOLVE_FLAGS),
         "tidy" => Some(TIDY_FLAGS),
         _ => None,
@@ -82,7 +83,7 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
     }
     let exact_args = match command {
         "edit" | "fix" => Some(0),
-        "publish" => Some(1),
+        "rename" | "publish" => Some(1),
         _ => None,
     };
     if let Some(count) = exact_args
@@ -133,6 +134,9 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
         "registry" => ModCommand::Registry(ModRegistryArgs {
             address: flags.positional.first().map(|s| (*s).to_owned()),
         }),
+        "rename" => ModCommand::Rename(ModRenameArgs {
+            module: flags.positional[0].to_owned(),
+        }),
         "resolve" => ModCommand::Resolve(ModResolveArgs {
             args: positional,
             deps: flags.enabled("deps"),
@@ -163,8 +167,8 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
 }
 
 /// Subcommands whose help text is ported.
-const HELP_COMMANDS: [&str; 9] =
-    ["edit", "fix", "get", "init", "mirror", "publish", "registry", "resolve", "tidy"];
+const HELP_COMMANDS: [&str; 10] =
+    ["edit", "fix", "get", "init", "mirror", "publish", "registry", "rename", "resolve", "tidy"];
 
 /// `cue help mod [command]`: Cobra's help command, which prints a command's help without
 /// the `-h` flag line, and reports an unknown topic with the nearest command's usage.
@@ -185,7 +189,7 @@ fn parse_help_topic(args: &[&str]) -> Option<Result<Cli, (i32, String)>> {
     let command = match topic.first() {
         None => "",
         Some(command) if HELP_COMMANDS.contains(command) => command,
-        Some(&("rename" | "upgrade")) => return None,
+        Some(&"upgrade") => return None,
         Some(_) => "",
     };
     let help = without_help_flag(&help(command));
@@ -707,6 +711,15 @@ Usage:
 
 Flags:
   -h, --help[=true|false]   help for registry
+"#, ""),
+        "rename" => (r#"Rename changes the name of the current module,
+updating import statements in source files as required.
+
+Usage:
+  cue mod rename <newModulePath> [flags]
+
+Flags:
+  -h, --help[=true|false]   help for rename
 "#, ""),
         "resolve" => (
             r#"This command prints information about how a given

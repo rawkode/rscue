@@ -161,7 +161,8 @@ impl ModuleDep {
 }
 
 impl ModuleFile {
-    pub(crate) fn set_module(&mut self, module: &str) {
+    /// Change the module path and update both derived path components.
+    pub fn set_module(&mut self, module: &str) {
         let (base, major) = split_module_version(module);
         self.module = module.to_owned();
         self.base_module = base.to_owned();

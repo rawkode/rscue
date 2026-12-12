@@ -11,10 +11,12 @@ pub mod mod_init;
 pub mod mod_mirror;
 pub mod mod_publish;
 pub mod mod_registry;
+pub mod mod_rename;
 pub mod mod_resolve;
 pub mod mod_tidy;
 mod module_root;
 mod render;
+mod rewrite;
 pub mod version;
 pub mod vet;
 
@@ -28,6 +30,7 @@ pub use mod_init::ModInitCommand;
 pub use mod_mirror::ModMirrorCommand;
 pub use mod_publish::ModPublishCommand;
 pub use mod_registry::ModRegistryCommand;
+pub use mod_rename::ModRenameCommand;
 pub use mod_resolve::ModResolveCommand;
 pub use mod_tidy::ModTidyCommand;
 pub use version::VersionCommand;
@@ -53,6 +56,7 @@ pub fn build_command(cli: Cli) -> Box<dyn CliCommand> {
             ModCommand::Mirror(args) => Box::new(ModMirrorCommand::new(args)),
             ModCommand::Publish(args) => Box::new(ModPublishCommand::new(args)),
             ModCommand::Registry(args) => Box::new(ModRegistryCommand(args)),
+            ModCommand::Rename(args) => Box::new(ModRenameCommand(args)),
             ModCommand::Resolve(args) => Box::new(ModResolveCommand::new(args)),
             ModCommand::Tidy(args) => Box::new(ModTidyCommand::new(args)),
         },
