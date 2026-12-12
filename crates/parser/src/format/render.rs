@@ -121,7 +121,7 @@ pub(super) fn format(src: &str, raw: &[Token<'_>], layout: &Layout, options: Opt
             {
                 line.value = Some((line.text.len(), count));
             }
-            if kind == K::Comment {
+            if matches!(kind, K::Comment | K::Attr) && line.comment.is_none() {
                 line.comment = Some(line.text.len());
             }
             line.text.push(' ');

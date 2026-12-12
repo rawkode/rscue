@@ -49,8 +49,19 @@ impl Layout {
             let field = arena.field(FieldId::from_raw(index as u32));
             let labels = arena.field_labels(field.labels);
             let value = arena.expr(field.value).span();
-            layout.values.insert(value.start, labels.len());
+            if !src[value.start as usize..value.end as usize].contains('\n') {
+                layout.values.insert(value.start, labels.len());
+            }
             for label in labels {
+                if let Some(alias) = label.postfix_alias
+                    && alias.label_alias.is_none()
+                    && !src[alias.span.start as usize..alias.span.end as usize].contains('(')
+                {
+                    let name = alias.value_alias;
+                    layout
+                        .labels
+                        .insert(name.span.start, format!("({})", arena.str(name.name)));
+                }
                 if let Some(prefix) = label.prefix_alias
                     && let Some(eq) =
                         src[prefix.span.end as usize..label.span.end as usize].find('=')
