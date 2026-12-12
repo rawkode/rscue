@@ -16,6 +16,9 @@ use std::time::Duration;
 use flate2::{Compression, write::GzEncoder};
 
 use crate::auth::scope::Scope;
+use crate::memory_registry::{
+    Endpoint, Manifest, MemoryRegistry, Request, Response, form_pairs, json_response, parse_form,
+};
 use crate::registry::{
     CUE_MODULE_ARTIFACT_TYPE, CUE_MODULE_FILE_MEDIA_TYPE, DownloadedModuleArchive,
     IMAGE_MANIFEST_MEDIA_TYPE, ZIP_MEDIA_TYPE, sha256_digest,
@@ -26,12 +29,7 @@ const MAX_BODY_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Default)]
 struct State {
-    /// `(repository, digest)` → blob bytes.
-    blobs: HashMap<(String, String), Vec<u8>>,
-    uploads: HashMap<(String, String), Vec<u8>>,
-    next_upload: u64,
-    /// `(repository, tag or digest)` → manifest JSON.
-    manifests: HashMap<(String, String), Manifest>,
+    registry: MemoryRegistry,
     /// Exact request target, including the query, → scripted tags page.
     tag_pages: HashMap<String, (Vec<String>, Option<String>)>,
     /// Path without its query → method → scripted OCI response.
@@ -53,30 +51,7 @@ struct State {
     requests: Vec<RecordedRequest>,
 }
 
-#[derive(Clone)]
-struct Manifest {
-    media_type: String,
-    bytes: Vec<u8>,
-}
-
 impl State {
-    fn store_manifest(
-        &mut self,
-        repository: &str,
-        reference: &str,
-        digest: &str,
-        manifest: Manifest,
-    ) {
-        if reference != digest {
-            self.manifests.insert(
-                (repository.to_owned(), reference.to_owned()),
-                manifest.clone(),
-            );
-        }
-        self.manifests
-            .insert((repository.to_owned(), digest.to_owned()), manifest);
-    }
-
     fn bearer_authorizes(&self, authorization: Option<&str>, repository: &str, write: bool) -> bool {
         if self.unscoped_push_challenge && !write {
             return true;
@@ -264,7 +239,7 @@ impl MockRegistry {
                     .iter()
                     .map(|&(name, value)| (name, value.to_owned()))
                     .collect(),
-                body: body.to_vec(),
+                body: body.to_vec().into(),
             },
         );
     }
@@ -385,9 +360,9 @@ impl MockRegistry {
         let mut descriptor = |media_type: &str, bytes: Vec<u8>| {
             let digest = sha256_digest(&bytes);
             let size = bytes.len();
-            state
+            state.registry
                 .blobs
-                .insert((repository.to_owned(), digest.clone()), bytes);
+                .insert((repository.to_owned(), digest.clone()), bytes.into());
             serde_json::json!({ "mediaType": media_type, "digest": digest, "size": size })
         };
         let manifest = serde_json::json!({
@@ -401,13 +376,13 @@ impl MockRegistry {
         })
         .to_string()
         .into_bytes();
-        state.store_manifest(
+        state.registry.store_manifest(
             repository,
             tag,
             &sha256_digest(&manifest),
             Manifest {
                 media_type: IMAGE_MANIFEST_MEDIA_TYPE.to_owned(),
-                bytes: manifest,
+                bytes: manifest.into(),
             },
         );
     }
@@ -428,10 +403,10 @@ impl MockRegistry {
 
     /// Returns the original manifest bytes for a repository tag or digest.
     pub fn manifest_bytes(&self, repository: &str, reference: &str) -> Option<Vec<u8>> {
-        self.lock()
+        self.lock().registry
             .manifests
             .get(&(repository.to_owned(), reference.to_owned()))
-            .map(|manifest| manifest.bytes.clone())
+            .map(|manifest| manifest.bytes.to_vec())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -474,68 +449,6 @@ pub fn module_archive<K: AsRef<str>, V: AsRef<[u8]>>(files: &[(K, V)]) -> Downlo
     DownloadedModuleArchive {
         module_file_bytes,
         zip_bytes,
-    }
-}
-
-/// Decodes an `application/x-www-form-urlencoded` body.
-fn parse_form(body: &str) -> HashMap<String, String> {
-    form_pairs(body).collect()
-}
-
-fn form_pairs(body: &str) -> impl Iterator<Item = (String, String)> {
-    let decode = |s: &str| {
-        let bytes = s.replace('+', " ").into_bytes();
-        let mut out = Vec::with_capacity(bytes.len());
-        let mut i = 0;
-        while i < bytes.len() {
-            let hex = bytes
-                .get(i + 1..i + 3)
-                .and_then(|h| std::str::from_utf8(h).ok())
-                .and_then(|h| u8::from_str_radix(h, 16).ok());
-            match (bytes[i], hex) {
-                (b'%', Some(byte)) => {
-                    out.push(byte);
-                    i += 3;
-                }
-                (byte, _) => {
-                    out.push(byte);
-                    i += 1;
-                }
-            }
-        }
-        String::from_utf8_lossy(&out).into_owned()
-    };
-    body.split('&')
-        .filter_map(|pair| pair.split_once('='))
-        .map(move |(k, v)| (decode(k), decode(v)))
-}
-
-fn json_response(status: &'static str, body: serde_json::Value) -> Response {
-    Response::new(status, "application/json", body.to_string().into_bytes())
-}
-
-#[derive(Clone)]
-struct Response {
-    status: &'static str,
-    headers: Vec<(&'static str, String)>,
-    body: Vec<u8>,
-}
-
-impl Response {
-    fn new(status: &'static str, content_type: &str, body: Vec<u8>) -> Self {
-        Self {
-            status,
-            headers: vec![("Content-Type", content_type.to_owned())],
-            body,
-        }
-    }
-
-    fn not_found() -> Self {
-        Self::new(
-            "404 Not Found",
-            "application/json",
-            br#"{"errors":[{"code":"NOT_FOUND"}]}"#.to_vec(),
-        )
     }
 }
 
@@ -623,7 +536,7 @@ fn serve(mut stream: TcpStream, addr: SocketAddr, state: &Mutex<State>) -> std::
     if compress && accepts_gzip && method != "HEAD" && !has_content_length {
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
         encoder.write_all(&response.body)?;
-        response.body = encoder.finish()?;
+        response.body = encoder.finish()?.into();
         write!(stream, "Content-Encoding: gzip\r\n")?;
     } else if !has_content_length {
         write!(stream, "Content-Length: {}\r\n", response.body.len())?;
@@ -636,67 +549,6 @@ fn serve(mut stream: TcpStream, addr: SocketAddr, state: &Mutex<State>) -> std::
         stream.write_all(&response.body)?;
     }
     stream.flush()
-}
-
-/// An OCI Distribution v2 endpoint under `/v2/`, split into repository and reference.
-enum Endpoint<'a> {
-    Ping,
-    Manifest {
-        repository: &'a str,
-        reference: &'a str,
-    },
-    Blob {
-        repository: &'a str,
-        digest: &'a str,
-    },
-    Upload {
-        repository: &'a str,
-        id: &'a str,
-    },
-    Tags {
-        repository: &'a str,
-    },
-}
-
-impl<'a> Endpoint<'a> {
-    /// Parses the path after `/v2/`. References never contain `/`, so the endpoint kind is read
-    /// from the end; repository names may themselves contain `manifests` or `blobs` elements.
-    fn parse(rest: &'a str) -> Option<Self> {
-        if rest.is_empty() {
-            return Some(Self::Ping);
-        }
-        if let Some(repository) = rest.strip_suffix("/tags/list") {
-            return Some(Self::Tags { repository });
-        }
-        let (head, reference) = rest.rsplit_once('/')?;
-        if let Some(repository) = head.strip_suffix("/manifests") {
-            return Some(Self::Manifest {
-                repository,
-                reference,
-            });
-        }
-        if let Some(repository) = head.strip_suffix("/blobs/uploads") {
-            return Some(Self::Upload {
-                repository,
-                id: reference,
-            });
-        }
-        let repository = head.strip_suffix("/blobs")?;
-        Some(Self::Blob {
-            repository,
-            digest: reference,
-        })
-    }
-
-    fn repository(&self) -> &'a str {
-        match self {
-            Self::Ping => "",
-            Self::Manifest { repository, .. }
-            | Self::Blob { repository, .. }
-            | Self::Upload { repository, .. }
-            | Self::Tags { repository } => repository,
-        }
-    }
 }
 
 fn route(
@@ -754,203 +606,22 @@ fn route(
             )
         };
     }
-    match endpoint {
-        Endpoint::Ping => Response::new("200 OK", "application/json", b"{}".to_vec()),
-        Endpoint::Manifest {
-            repository,
-            reference,
-        } => {
-            if request.method == "PUT" {
-                return put_manifest(state, repository, reference, content_type, body);
-            }
-            match state.manifests.get(&(repository.to_owned(), reference.to_owned())) {
-                Some(manifest) => {
-                    let mut response =
-                        Response::new("200 OK", &manifest.media_type, manifest.bytes.clone());
-                    response
-                        .headers
-                        .push(("Docker-Content-Digest", sha256_digest(&manifest.bytes)));
-                    response
-                }
-                // Like real registries, so clients can tell a missing tag from a missing route.
-                None => json_response(
-                    "404 Not Found",
-                    serde_json::json!({ "errors": [{ "code": "MANIFEST_UNKNOWN" }] }),
-                ),
-            }
-        }
-        Endpoint::Blob { repository, digest } => {
-            match state.blobs.get(&(repository.to_owned(), digest.to_owned())) {
-                Some(blob) => {
-                    let mut response =
-                        Response::new("200 OK", "application/octet-stream", blob.clone());
-                    response
-                        .headers
-                        .push(("Docker-Content-Digest", digest.to_owned()));
-                    response
-                }
-                None => Response::not_found(),
-            }
-        }
-        Endpoint::Upload { repository, id } => {
-            let query = target.split_once('?').map_or("", |(_, query)| query);
-            upload(
-                state,
-                repository,
-                id,
-                &request.method,
-                query,
-                body,
-                content_range,
-            )
-        }
-        Endpoint::Tags { repository } => {
-            if let Some((tags, link)) = state.tag_pages.get(target) {
-                let mut response = json_response(
-                    "200 OK",
-                    serde_json::json!({ "name": repository, "tags": tags }),
-                );
-                if let Some(link) = link {
-                    response.headers.push(("Link", link.clone()));
-                }
-                return response;
-            }
-            let mut tags: Vec<&str> = state
-                .manifests
-                .keys()
-                .filter(|(repo, reference)| repo == repository && !reference.starts_with("sha256:"))
-                .map(|(_, tag)| tag.as_str())
-                .collect();
-            if tags.is_empty() {
-                return Response::not_found();
-            }
-            tags.sort_unstable();
-            let body = serde_json::json!({ "name": repository, "tags": tags });
-            Response::new("200 OK", "application/json", body.to_string().into_bytes())
-        }
-    }
-}
-
-fn put_manifest(
-    state: &mut State,
-    repository: &str,
-    reference: &str,
-    content_type: &str,
-    body: Vec<u8>,
-) -> Response {
-    let digest = sha256_digest(&body);
-    if reference.starts_with("sha256:") && reference != digest {
-        return json_response(
-            "400 Bad Request",
-            serde_json::json!({ "errors": [{ "code": "DIGEST_INVALID" }] }),
+    if let Endpoint::Tags { repository } = endpoint
+        && let Some((tags, link)) = state.tag_pages.get(target)
+    {
+        let mut response = json_response(
+            "200 OK",
+            serde_json::json!({ "name": repository, "tags": tags }),
         );
-    }
-    if let Some(previous) = state.manifests.get(&(repository.to_owned(), reference.to_owned())) {
-        let reason = if previous.bytes != body {
-            "cannot overwrite tag"
-        } else if previous.media_type != content_type {
-            "mismatched media type"
-        } else {
-            return created_response(format!("/v2/{repository}/manifests/{digest}"), digest);
-        };
-        return json_response(
-            "403 Forbidden",
-            serde_json::json!({ "errors": [{
-                "code": "DENIED",
-                "message": format!("requested access to the resource is denied: {reason}"),
-            }] }),
-        );
-    }
-    state.store_manifest(
-        repository,
-        reference,
-        &digest,
-        Manifest {
-            media_type: content_type.to_owned(),
-            bytes: body,
-        },
-    );
-    created_response(format!("/v2/{repository}/manifests/{digest}"), digest)
-}
-
-fn upload(
-    state: &mut State,
-    repository: &str,
-    id: &str,
-    method: &str,
-    query: &str,
-    body: Vec<u8>,
-    content_range: &str,
-) -> Response {
-    match (method, id) {
-        ("POST", "") => {
-            state.next_upload += 1;
-            let id = state.next_upload.to_string();
-            state
-                .uploads
-                .insert((repository.to_owned(), id.clone()), Vec::new());
-            let mut response = upload_response(repository, &id, 0);
-            response
-                .headers
-                .push(("OCI-Chunk-Min-Length", "8192".to_owned()));
-            response
+        if let Some(link) = link {
+            response.headers.push(("Link", link.clone()));
         }
-        ("PATCH" | "PUT", _) => {
-            let key = (repository.to_owned(), id.to_owned());
-            let Some(bytes) = state.uploads.get_mut(&key) else {
-                return Response::not_found();
-            };
-            if !valid_upload_range(content_range, bytes.len(), body.len()) {
-                return json_response(
-                    "416 Requested Range Not Satisfiable",
-                    serde_json::json!({ "errors": [{ "code": "RANGE_INVALID" }] }),
-                );
-            }
-            bytes.extend_from_slice(&body);
-            if method == "PATCH" {
-                return upload_response(repository, id, bytes.len());
-            }
-            let digest = sha256_digest(bytes);
-            let bytes = state.uploads.remove(&key).expect("upload was just accessed");
-            if parse_form(query).get("digest") != Some(&digest) {
-                return json_response(
-                    "400 Bad Request",
-                    serde_json::json!({ "errors": [{ "code": "DIGEST_INVALID" }] }),
-                );
-            }
-            state
-                .blobs
-                .insert((repository.to_owned(), digest.clone()), bytes);
-            created_response(format!("/v2/{repository}/blobs/{digest}"), digest)
-        }
-        _ => Response::not_found(),
+        return response;
     }
-}
-
-fn upload_response(repository: &str, id: &str, size: usize) -> Response {
-    let mut response = Response::new("202 Accepted", "application/octet-stream", Vec::new());
-    response
-        .headers
-        .push(("Location", format!("/v2/{repository}/blobs/uploads/{id}")));
-    response
-        .headers
-        .push(("Range", format!("0-{}", size.saturating_sub(1))));
-    response
-}
-
-fn valid_upload_range(range: &str, offset: usize, size: usize) -> bool {
-    if range.is_empty() {
-        return offset == 0 || size == 0;
-    }
-    let end = (offset + size).saturating_sub(1);
-    range == format!("{offset}-{end}")
-}
-
-fn created_response(location: String, digest: String) -> Response {
-    let mut response = Response::new("201 Created", "application/octet-stream", Vec::new());
-    response.headers.push(("Location", location));
-    response.headers.push(("Docker-Content-Digest", digest));
-    response
+    state.registry.dispatch(endpoint, Request {
+        method: &request.method,
+        target, body, content_range, content_type,
+    })
 }
 
 fn direct_auth_error(authorization: Option<&str>, challenge: &str, invalid: &str) -> Response {

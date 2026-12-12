@@ -10,7 +10,7 @@ use rscue_loader::modedit::ModuleEdit;
 
 use super::{
     Cli, Command, ModArgs, ModCommand, ModEditArgs, ModGetArgs, ModInitArgs, ModMirrorArgs,
-    ModPublishArgs, ModResolveArgs, ModTidyArgs,
+    ModPublishArgs, ModRegistryArgs, ModResolveArgs, ModTidyArgs,
 };
 
 pub(crate) struct ModInvocation {
@@ -56,7 +56,7 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
     let command = position.map_or("", |index| args[index]);
     let local_flags: Option<&[Flag]> = match command {
         "edit" => Some(EDIT_FLAGS),
-        "fix" | "get" => Some(&[]),
+        "fix" | "get" | "registry" => Some(&[]),
         "init" => Some(INIT_FLAGS),
         "mirror" => Some(MIRROR_FLAGS),
         "publish" => Some(PUBLISH_FLAGS),
@@ -76,6 +76,9 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
     }
     if command == "get" && flags.positional.is_empty() {
         return Err((1, "requires at least 1 arg(s), only received 0\n".into()));
+    }
+    if command == "registry" && flags.positional.len() > 1 {
+        return Err((1, format!("accepts at most 1 arg(s), received {}\n", flags.positional.len())));
     }
     let exact_args = match command {
         "edit" | "fix" => Some(0),
@@ -127,6 +130,9 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
             json: flags.enabled("json"),
             out: flags.values.get("out").map(|value| (*value).to_owned()),
         }),
+        "registry" => ModCommand::Registry(ModRegistryArgs {
+            address: flags.positional.first().map(|s| (*s).to_owned()),
+        }),
         "resolve" => ModCommand::Resolve(ModResolveArgs {
             args: positional,
             deps: flags.enabled("deps"),
@@ -156,9 +162,9 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
     })
 }
 
-/// Subcommands whose help text is ported; `help mod registry|rename|upgrade` is left to clap.
-const HELP_COMMANDS: [&str; 8] =
-    ["edit", "fix", "get", "init", "mirror", "publish", "resolve", "tidy"];
+/// Subcommands whose help text is ported.
+const HELP_COMMANDS: [&str; 9] =
+    ["edit", "fix", "get", "init", "mirror", "publish", "registry", "resolve", "tidy"];
 
 /// `cue help mod [command]`: Cobra's help command, which prints a command's help without
 /// the `-h` flag line, and reports an unknown topic with the nearest command's usage.
@@ -179,7 +185,7 @@ fn parse_help_topic(args: &[&str]) -> Option<Result<Cli, (i32, String)>> {
     let command = match topic.first() {
         None => "",
         Some(command) if HELP_COMMANDS.contains(command) => command,
-        Some(&("registry" | "rename" | "upgrade")) => return None,
+        Some(&("rename" | "upgrade")) => return None,
         Some(_) => "",
     };
     let help = without_help_flag(&help(command));
@@ -682,6 +688,26 @@ Flags:
 "#,
             "",
         ),
+        "registry" => (r#"This command starts an OCI-compliant server that stores all its
+contents in memory. It can serve as a scratch CUE modules registry
+for use in testing.
+
+For example, start a local registry with:
+
+	cue mod registry localhost:8080
+
+and point CUE_REGISTRY to it to publish a module version:
+
+	CUE_REGISTRY=localhost:8080 cue mod publish v0.0.1
+
+Note: this command might be removed or changed significantly in the future.
+
+Usage:
+  cue mod registry [listen-address] [flags]
+
+Flags:
+  -h, --help[=true|false]   help for registry
+"#, ""),
         "resolve" => (
             r#"This command prints information about how a given
 module path will resolve to an actual registry in the

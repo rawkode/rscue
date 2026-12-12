@@ -45,4 +45,4 @@ jobs:
       - name: Run differential smoke tests
         env:
           GO_CUE_BIN: ${{ runner.temp }}/cue
-        run: cargo +stable test --locked -p rscue-cli --test go_cue_smoke -- --ignored
+        run: cargo +stable test --locked -p rscue-cli --test go_cue_smoke --test mod_registry -- --ignored

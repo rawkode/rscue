@@ -12,6 +12,7 @@ categories.workspace = true
 
 [dependencies]
 base64.workspace = true
+bytes = { workspace = true, optional = true }
 chrono.workspace = true
 flate2.workspace = true
 hex.workspace = true
@@ -30,7 +31,8 @@ zip.workspace = true
 
 [features]
 # Exposes `rscue_loader::testing` (in-process mock OCI registry) for integration tests.
-test-support = []
+test-support = ["memory-registry"]
+memory-registry = ["dep:bytes"]
 
 [dev-dependencies]
 rscue-loader = { path = ".", features = ["test-support"] }

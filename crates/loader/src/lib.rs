@@ -15,6 +15,8 @@ pub mod error;
 pub mod filter;
 pub mod import_path;
 pub mod loader;
+#[cfg(feature = "memory-registry")]
+pub mod memory_registry;
 pub mod mirror;
 pub mod modedit;
 pub mod modfile;

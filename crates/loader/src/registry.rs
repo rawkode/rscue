@@ -29,7 +29,7 @@ pub(crate) const CUE_MODULE_ARTIFACT_TYPE: &str = "application/vnd.cue.module.v1
 pub(crate) const CUE_MODULE_FILE_MEDIA_TYPE: &str = "application/vnd.cue.modulefile.v1";
 pub(crate) const ZIP_MEDIA_TYPE: &str = "application/zip";
 pub(crate) const IMAGE_MANIFEST_MEDIA_TYPE: &str = "application/vnd.oci.image.manifest.v1+json";
-const MAX_MODULE_BLOB_BYTES: u64 = 500 * 1024 * 1024;
+pub(crate) const MAX_MODULE_BLOB_BYTES: u64 = 500 * 1024 * 1024;
 const TAG_PAGE_SIZE: usize = 1000;
 
 const MANIFEST_ACCEPT: &[&str] = &[

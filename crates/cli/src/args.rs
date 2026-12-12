@@ -95,6 +95,8 @@ pub enum ModCommand {
     /// Publish the current module to a registry.
     #[command(args_override_self = true)]
     Publish(ModPublishArgs),
+    /// Start a local in-memory module registry.
+    Registry(ModRegistryArgs),
     /// Show how module paths resolve to registry references.
     #[command(args_override_self = true)]
     Resolve(ModResolveArgs),
@@ -237,6 +239,12 @@ pub struct ModInitArgs {
     /// Language version recorded in the module file; `current` is this build's.
     #[arg(long = "language-version", default_value = "current")]
     pub language_version: String,
+}
+
+/// Arguments for `rscue mod registry [listen-address]`.
+#[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
+pub struct ModRegistryArgs {
+    pub address: Option<String>,
 }
 
 /// Arguments for `rscue mod resolve [module[@version] ...]`.
