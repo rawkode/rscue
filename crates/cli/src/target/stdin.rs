@@ -10,7 +10,7 @@ use rscue_core::vfs::FileMetadata;
 use rscue_core::{DirEntry, FileSystem, OsFileSystem, VfsError, VfsErrorKind};
 use rscue_loader::clean_path;
 
-pub(super) struct WithStdin {
+pub(crate) struct WithStdin {
     path: PathBuf,
     bytes: OnceLock<Result<Vec<u8>, VfsError>>,
 }

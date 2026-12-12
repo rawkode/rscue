@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 mod documents;
-mod stdin;
+pub(crate) mod stdin;
 use std::path::{Path, PathBuf};
 
 use rscue_core::{

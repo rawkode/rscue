@@ -139,3 +139,33 @@ fn a_failed_stage_never_advances_the_version_or_writes_other_sources() {
     assert_eq!(fs::read_to_string(&a).unwrap(), source);
     assert_eq!(fs::read_to_string(&z).unwrap(), source);
 }
+
+#[test]
+fn trim_checks_every_root_and_keeps_explicit_overrides() {
+    let dir = module();
+    let root = dir.path();
+    fs::create_dir(root.join("sub")).unwrap();
+    let file = root.join("main.cue");
+    let original = r#"package app
+#Server: {port: *8080 | int, name: string}
+a: #Server & {port: 8080, name: "a"}
+b: #Server & {port: 443, name: "b"}
+copy: b.port
+"#;
+    fs::write(&file, original).unwrap();
+    fs::write(root.join("sub/sub.cue"), "package app\ncheck: a.name\n").unwrap();
+    let before = run(root, &["export", "./..."]);
+    assert!(before.status.success(), "{before:?}");
+    let dry = run(root, &["trim", "-n", "./..."]);
+    assert!(dry.status.success(), "{dry:?}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
+    let trimmed = run(root, &["trim", "./..."]);
+    assert!(trimmed.status.success(), "{trimmed:?}");
+    let text = fs::read_to_string(&file).unwrap();
+    assert_eq!(text.matches("8080").count(), 1, "{text}");
+    assert!(text.contains("443") && text.contains("b.port"));
+    let after = run(root, &["export", "./..."]);
+    assert_eq!(after.stdout, before.stdout);
+    assert!(run(root, &["trim", "./..."]).status.success());
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+}

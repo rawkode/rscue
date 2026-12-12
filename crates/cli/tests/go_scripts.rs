@@ -90,7 +90,6 @@ const KNOWN_GAPS: &[(&str, usize, &str)] = &[
     ("registry_publish_with_git", 53, EVAL_EMBEDDED_FIELDS),
     ("registry_publish_with_git", 85, EVAL_EMBEDDED_FIELDS),
     ("registry_simple", 2, EVAL_FIELD_ALIGNMENT),
-    ("registry_simple", 7, "the trim command is unavailable"),
 ];
 
 #[test]
@@ -100,6 +99,7 @@ fn go_mod_scripts() {
 
 fn is_rewrite(name: &str) -> bool {
     name.starts_with("modrename") || name.starts_with("modupgrade") || name.starts_with("fix")
+        || name.starts_with("trim")
 }
 
 #[test]

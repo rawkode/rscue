@@ -2,6 +2,7 @@
 
 pub mod fmt;
 pub mod fix;
+pub mod trim;
 pub mod eval;
 pub mod export;
 pub mod login;
@@ -20,12 +21,14 @@ pub mod mod_tidy;
 mod module_root;
 mod render;
 mod rewrite;
+mod sources;
 mod migration;
 pub mod version;
 pub mod vet;
 
 pub use fmt::FmtCommand;
 pub use fix::FixCommand;
+pub use trim::TrimCommand;
 pub use eval::EvalCommand;
 pub use export::ExportCommand;
 pub use login::LoginCommand;
@@ -52,6 +55,7 @@ pub fn build_command(cli: Cli) -> Box<dyn CliCommand> {
     match cli.command {
         Command::Fmt(args) => Box::new(FmtCommand(args)),
         Command::Fix(args) => Box::new(FixCommand(args)),
+        Command::Trim(args) => Box::new(TrimCommand(args)),
         Command::Eval(args) => Box::new(EvalCommand::new(args, all_errors)),
         Command::Export(args) => Box::new(ExportCommand::new(args, all_errors)),
         Command::Vet(args) => Box::new(VetCommand::new(args, all_errors)),

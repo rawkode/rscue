@@ -56,6 +56,8 @@ pub struct Cli {
 /// Supported CLI subcommands.
 #[derive(Clone, Debug, Subcommand, PartialEq, Eq)]
 pub enum Command {
+    /// Remove redundant fields while preserving the evaluated output.
+    Trim(TrimArgs),
     /// Rewrite CUE files to use newer syntax.
     Fix(FixArgs),
     /// Rewrite CUE source in standard format.
@@ -114,6 +116,30 @@ pub struct FixArgs {
     #[arg(long)]
     pub language_version: Option<String>,
     /// Packages, files, or - for stdin. Defaults to the entire module.
+    pub inputs: Vec<String>,
+}
+
+/// Arguments for `rscue trim`.
+#[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
+pub struct TrimArgs {
+    /// Only simulate trimming.
+    #[arg(short = 'n', long)]
+    pub dry_run: bool,
+    /// Overwrite an existing output file.
+    #[arg(short = 'f', long)]
+    pub force: bool,
+    /// Fallback language version for files outside a module.
+    #[arg(long)]
+    pub language_version: Option<String>,
+    /// Write to a single file or - for stdout.
+    #[arg(short = 'o', long)]
+    pub outfile: Option<PathBuf>,
+    #[arg(short = 's', long)]
+    pub simplify: bool,
+    /// Report removed fields and their source locations.
+    #[arg(long)]
+    pub trace: bool,
+    /// CUE packages, files, or - for stdin.
     pub inputs: Vec<String>,
 }
 

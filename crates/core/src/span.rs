@@ -377,6 +377,17 @@ impl InMemorySourceMap {
         FileId::new(idx as u32)
     }
 
+    /// Replace a file in a working copy of a source map without invalidating
+    /// the IDs in an already loaded package graph. Recompute line offsets so
+    /// diagnostics always refer to the replacement text.
+    pub fn replace_source(&mut self, id: FileId, text: impl Into<String>) -> bool {
+        let Some(file) = self.files.get_mut(id.raw() as usize) else {
+            return false;
+        };
+        *file = InMemorySourceFile::new(id, std::mem::take(&mut file.path), text);
+        true
+    }
+
     /// Iterates over all registered source files in [`FileId`] order.
     pub fn files(&self) -> &[InMemorySourceFile] {
         &self.files
