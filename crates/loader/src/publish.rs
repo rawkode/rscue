@@ -7,7 +7,9 @@ use std::io::{self, Cursor, Read};
 use std::path::Path;
 
 use chrono::{DateTime, Datelike, FixedOffset, SecondsFormat};
+use rscue_core::decode_source;
 use rscue_core::encoding::{JsonEscaping, write_json_escaped};
+use rscue_core::rawarg;
 use serde::Serialize;
 use serde_json::ser::PrettyFormatter;
 use sha2::{Digest, Sha256};
@@ -337,9 +339,9 @@ fn check_module<'a>(
                 error.to_string()
             }
         })?;
-    let source = std::str::from_utf8(&module_file).map_err(|error| error.to_string())?;
+    let source = decode_source(&module_file);
     let parsed = CueModFileParser
-        .parse_strict(Path::new(MODULE_FILE), source)
+        .parse_strict(Path::new(MODULE_FILE), &source)
         .map_err(|error| error.to_string())?;
     let qualified = tidy_module_path(&parsed);
     if qualified != module.path() {
@@ -541,8 +543,9 @@ struct Layout<'a>(&'a Path);
 
 impl Layout<'_> {
     fn init(&self) -> Result<(), String> {
-        fs::create_dir(self.0)
-            .map_err(|error| format_path_error("mkdir", &self.0.to_string_lossy(), &error))?;
+        fs::create_dir(self.0).map_err(|error| {
+            format_path_error("mkdir", &rawarg::decode(self.0.as_os_str()), &error)
+        })?;
         self.write_file(
             "oci-layout",
             b"{\n    \"imageLayoutVersion\": \"1.0.0\"\n}\n",
@@ -555,8 +558,9 @@ impl Layout<'_> {
             .split_once(':')
             .expect("calculated digest");
         let dir = self.0.join("blobs").join(algorithm);
-        fs::create_dir_all(&dir)
-            .map_err(|error| format_path_error("mkdir", &dir.to_string_lossy(), &error))?;
+        fs::create_dir_all(&dir).map_err(|error| {
+            format_path_error("mkdir", &rawarg::decode(dir.as_os_str()), &error)
+        })?;
         self.write_file(&format!("blobs/{algorithm}/{hex}"), bytes)
     }
 
@@ -597,6 +601,6 @@ impl Layout<'_> {
     fn write_file(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
         let path = self.0.join(name);
         fs::write(&path, bytes)
-            .map_err(|error| format_path_error("open", &path.to_string_lossy(), &error))
+            .map_err(|error| format_path_error("open", &rawarg::decode(path.as_os_str()), &error))
     }
 }

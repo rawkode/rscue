@@ -11,6 +11,8 @@ pub mod diag;
 pub mod encoding;
 pub mod intern;
 pub mod num;
+pub mod rawarg;
+mod source;
 pub mod span;
 pub mod value;
 pub mod vfs;
@@ -22,6 +24,7 @@ pub use num::{
     CueFloat, CueInt, CueNumber, CueNumericOps, NumericError, NumericOps, parse_cue_float,
     parse_cue_int, parse_cue_number,
 };
+pub use source::decode_source;
 pub use span::{
     DynSourceMap, FileId, InMemorySourceFile, InMemorySourceMap, LineCol, SourceFile, SourceMap,
     Span, Spanned,

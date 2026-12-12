@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 
 use rscue_core::{
     FileId, FileSystem, IdxRange, InMemorySourceMap, Interner, LabelKind, MaterializedValue,
-    SourceFile, SourceMap, Span,
+    SourceFile, SourceMap, Span, decode_source,
 };
 use rscue_hir::{
     HirArena, HirBinaryOp, HirClause, HirDecl, HirExpr, HirExprId, HirField, HirFieldConjunct,
@@ -381,7 +381,7 @@ impl<F: FileSystem> PackageEmbedInjector<'_, '_, F> {
                 "cannot resolve @embed source file path".to_owned(),
             ));
         };
-        let cue_file_path = PathBuf::from(source_file.path());
+        let cue_file_path = rscue_core::rawarg::path(source_file.path());
         let base_dir = cue_file_path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -651,17 +651,17 @@ fn decode_embed_bytes(
             }))
         }
         EmbedKind::Json => {
-            let val = json_fmt::unmarshal_json(bytes)
+            let val = json_fmt::unmarshal_json(decode_source(bytes).as_bytes())
                 .map_err(|e| EvalError::Embed(format!("@embed JSON parse error: {e}")))?;
             Ok(materialized_to_hir_expr(&val, span, hir))
         }
         EmbedKind::Yaml => {
-            let val = yaml::unmarshal_yaml(bytes)
+            let val = yaml::unmarshal_yaml(decode_source(bytes).as_bytes())
                 .map_err(|e| EvalError::Embed(format!("@embed YAML parse error: {e}")))?;
             Ok(materialized_to_hir_expr(&val, span, hir))
         }
         EmbedKind::Jsonl => {
-            let val = json_fmt::unmarshal_json_stream(bytes)
+            let val = json_fmt::unmarshal_json_stream(decode_source(bytes).as_bytes())
                 .map_err(|e| EvalError::Embed(format!("@embed JSONL parse error: {e}")))?;
             Ok(materialized_to_hir_expr(&val, span, hir))
         }

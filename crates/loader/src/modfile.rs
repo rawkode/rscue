@@ -28,6 +28,24 @@ pub enum ModFileError {
     Other(String),
 }
 
+impl ModFileError {
+    /// Go's `Error()` for a CUE error list, as `%v` prints it when wrapping: the first
+    /// error without its positions, then the number of further errors.
+    pub fn summary(&self) -> String {
+        let text = self.to_string();
+        let mut lines = text.lines().peekable();
+        let first = lines.next().unwrap_or_default();
+        let first = match lines.peek() {
+            Some(next) if next.starts_with("    ") => first.strip_suffix(':').unwrap_or(first),
+            _ => first,
+        };
+        match lines.filter(|line| !line.starts_with("    ")).count() {
+            0 => first.to_owned(),
+            more => format!("{first} (and {more} more errors)"),
+        }
+    }
+}
+
 impl From<String> for ModFileError {
     fn from(message: String) -> Self {
         Self::Other(message)
@@ -130,6 +148,7 @@ mod format;
 mod literal;
 mod tidy;
 
+pub(crate) use literal::go_number_type;
 pub(crate) use tidy::{init_non_strict, tidy_module_path, validate_strict};
 
 impl ModuleDep {
@@ -142,6 +161,13 @@ impl ModuleDep {
 }
 
 impl ModuleFile {
+    pub(crate) fn set_module(&mut self, module: &str) {
+        let (base, major) = split_module_version(module);
+        self.module = module.to_owned();
+        self.base_module = base.to_owned();
+        self.major_version = major.map(str::to_owned);
+    }
+
     /// This file as Go `cue` writes it (`modfile.Format`): canonical field order and layout.
     /// `description` is not written, as Go's module file has no such field.
     pub fn format(&self) -> String {
@@ -412,10 +438,7 @@ impl CueModFileParser {
                     message: "'module' field must be a string".to_owned(),
                     span: None,
                 })?;
-            let (base, maj) = split_module_version(raw);
-            mf.module = raw.to_owned();
-            mf.base_module = base.to_owned();
-            mf.major_version = maj.map(str::to_owned);
+            mf.set_module(raw);
         }
 
         if let Some(lang_val) = root.get("language") {
@@ -568,6 +591,14 @@ pub(crate) fn parse_static_cue(
 ) -> Result<BTreeMap<String, ModValue>, LoaderError> {
     let (parsed, arena) = data::validate(path, source)?;
     data::decode(path, source, &parsed, &arena)
+}
+
+pub(crate) fn parse_legacy_cue(
+    path: &Path,
+    source: &str,
+) -> Result<BTreeMap<String, ModValue>, LoaderError> {
+    let (parsed, arena) = data::validate(path, source)?;
+    data::decode_legacy(path, source, &parsed, &arena)
 }
 
 /// A data value read from a static CUE file such as `cue.mod/module.cue`.

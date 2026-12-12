@@ -4,11 +4,13 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use rscue_core::rawarg;
 use rscue_loader::module::go_quote;
+use rscue_loader::modedit::ModuleEdit;
 
 use super::{
-    Cli, Command, ModArgs, ModCommand, ModGetArgs, ModInitArgs, ModMirrorArgs, ModPublishArgs,
-    ModResolveArgs, ModTidyArgs,
+    Cli, Command, ModArgs, ModCommand, ModEditArgs, ModGetArgs, ModInitArgs, ModMirrorArgs,
+    ModPublishArgs, ModResolveArgs, ModTidyArgs,
 };
 
 pub(crate) struct ModInvocation {
@@ -22,16 +24,14 @@ pub(crate) fn try_parse_mod(args: &[OsString]) -> Option<ModInvocation> {
         .skip(1)
         .map(|arg| arg.to_str())
         .collect::<Option<Vec<_>>>()?;
-    let chdir = take_leading_chdir(&mut args).map(PathBuf::from);
+    let chdir = take_leading_chdir(&mut args).map(|dir| rawarg::path(dir).into_owned());
     let index = command_position(&args)?;
-    if args[index] != "mod" {
-        return None;
-    }
-    args.remove(index);
-    Some(ModInvocation {
-        chdir,
-        parsed: parse_mod(args),
-    })
+    let parsed = match args.remove(index) {
+        "mod" => parse_mod(args),
+        "help" => parse_help_topic(&args)?,
+        _ => return None,
+    };
+    Some(ModInvocation { chdir, parsed })
 }
 
 fn take_leading_chdir<'a>(args: &mut Vec<&'a str>) -> Option<&'a str> {
@@ -55,7 +55,8 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
     let position = command_position(&args);
     let command = position.map_or("", |index| args[index]);
     let local_flags: Option<&[Flag]> = match command {
-        "get" => Some(&[]),
+        "edit" => Some(EDIT_FLAGS),
+        "fix" | "get" => Some(&[]),
         "init" => Some(INIT_FLAGS),
         "mirror" => Some(MIRROR_FLAGS),
         "publish" => Some(PUBLISH_FLAGS),
@@ -76,19 +77,29 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
     if command == "get" && flags.positional.is_empty() {
         return Err((1, "requires at least 1 arg(s), only received 0\n".into()));
     }
-    if command == "publish" && flags.positional.len() != 1 {
+    let exact_args = match command {
+        "edit" | "fix" => Some(0),
+        "publish" => Some(1),
+        _ => None,
+    };
+    if let Some(count) = exact_args
+        && flags.positional.len() != count
+    {
         return Err((
             1,
-            format!("accepts 1 arg(s), received {}\n", flags.positional.len()),
+            format!("accepts {count} arg(s), received {}\n", flags.positional.len()),
         ));
     }
 
+    let all_errors = flags.enabled("all-errors");
     let positional = flags
         .positional
         .iter()
         .map(|arg| (*arg).to_owned())
         .collect();
     let command = match command {
+        "edit" => ModCommand::Edit(ModEditArgs { edits: flags.edits }),
+        "fix" => ModCommand::Fix,
         "get" => ModCommand::Get(ModGetArgs { args: positional }),
         "init" => ModCommand::Init(ModInitArgs {
             args: positional,
@@ -139,10 +150,85 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
         }
     };
     Ok(Cli {
-        all_errors: flags.enabled("all-errors"),
+        all_errors,
         chdir: None,
         command: Command::Mod(ModArgs { command }),
     })
+}
+
+/// Subcommands whose help text is ported; `help mod registry|rename|upgrade` is left to clap.
+const HELP_COMMANDS: [&str; 8] =
+    ["edit", "fix", "get", "init", "mirror", "publish", "resolve", "tidy"];
+
+/// `cue help mod [command]`: Cobra's help command, which prints a command's help without
+/// the `-h` flag line, and reports an unknown topic with the nearest command's usage.
+fn parse_help_topic(args: &[&str]) -> Option<Result<Cli, (i32, String)>> {
+    if !args.contains(&"mod") {
+        return None;
+    }
+    let flags = match ParsedFlags::parse(args, &[], false) {
+        Ok(flags) => flags,
+        Err(message) => return Some(Err((1, format!("{message}\n")))),
+    };
+    let ["mod", topic @ ..] = flags.positional.as_slice() else {
+        return None;
+    };
+    if flags.enabled("help") {
+        return Some(Err((0, HELP_HELP.to_owned())));
+    }
+    let command = match topic.first() {
+        None => "",
+        Some(command) if HELP_COMMANDS.contains(command) => command,
+        Some(&("registry" | "rename" | "upgrade")) => return None,
+        Some(_) => "",
+    };
+    let help = without_help_flag(&help(command));
+    if topic.len() == usize::from(!command.is_empty()) {
+        return Some(Err((0, help)));
+    }
+    let (_, usage) = help.split_once("\nUsage:").unwrap();
+    let topic = flags.positional.join(" ");
+    Some(Err((1, format!("Unknown help topic: {topic}\nUsage:{usage}"))))
+}
+
+const HELP_HELP: &str = r#"show help text for a command or topic
+
+Usage:
+  cue help [command] [flags]
+
+Flags:
+  -h, --help[=true|false]   help for help
+
+Global Flags:
+  -E, --all-errors[=true|false]   print all available errors
+  -C, --chdir string              change working directory before running command (must be the first flag)
+  -i, --ignore[=true|false]       proceed in the presence of errors
+
+Additional help topics:
+  cue help commands       user-defined commands
+  cue help embed          file embedding
+  cue help environment    environment variables
+  cue help experiments    experimental language features
+  cue help filetypes      supported file types and qualifiers
+  cue help flags          common flags for composing packages
+  cue help injection      inject files or values into specific fields for a build
+  cue help inputs         package list, patterns, and files
+  cue help modules        module support
+  cue help registryconfig module registry configuration
+"#;
+
+/// Cobra's help command omits the `-h` flag line, and a `Flags:` section it leaves empty.
+fn without_help_flag(help: &str) -> String {
+    let mut lines: Vec<&str> = help
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("  -h, --help[=true|false]"))
+        .collect();
+    if let Some(flags) = lines.iter().position(|line| *line == "Flags:\n")
+        && lines.get(flags + 1).is_none_or(|line| *line == "\n")
+    {
+        lines.drain(flags.saturating_sub(1)..=flags);
+    }
+    lines.concat()
 }
 
 /// Cobra skips potential flag values while locating a subcommand, even for unknown flags.
@@ -175,10 +261,13 @@ fn command_position(args: &[&str]) -> Option<usize> {
     None
 }
 
+type EditParser = fn(&str) -> Result<ModuleEdit, String>;
+
 struct Flag {
     name: &'static str,
     short: Option<char>,
     boolean: bool,
+    edit: Option<EditParser>,
 }
 
 impl Flag {
@@ -187,6 +276,16 @@ impl Flag {
             name,
             short,
             boolean,
+            edit: None,
+        }
+    }
+
+    const fn editing(name: &'static str, boolean: bool, edit: EditParser) -> Self {
+        Self {
+            name,
+            short: None,
+            boolean,
+            edit: Some(edit),
         }
     }
 
@@ -203,6 +302,16 @@ const GLOBAL_FLAGS: &[Flag] = &[
     Flag::new("chdir", Some('C'), false),
     Flag::new("help", Some('h'), true),
     Flag::new("ignore", Some('i'), true),
+];
+const EDIT_FLAGS: &[Flag] = &[
+    Flag::editing("drop-replace", false, ModuleEdit::drop_replace),
+    Flag::editing("drop-require", false, ModuleEdit::drop_require),
+    Flag::editing("drop-source", true, drop_source),
+    Flag::editing("language-version", false, ModuleEdit::language_version),
+    Flag::editing("module", false, ModuleEdit::module),
+    Flag::editing("replace", false, ModuleEdit::replace),
+    Flag::editing("require", false, ModuleEdit::require),
+    Flag::editing("source", false, ModuleEdit::source),
 ];
 const INIT_FLAGS: &[Flag] = &[
     Flag::new("force", Some('f'), true),
@@ -232,6 +341,7 @@ const TIDY_FLAGS: &[Flag] = &[
 struct ParsedFlags<'a> {
     values: BTreeMap<&'static str, &'a str>,
     positional: Vec<&'a str>,
+    edits: Vec<ModuleEdit>,
 }
 
 impl<'a> ParsedFlags<'a> {
@@ -281,8 +391,11 @@ impl<'a> ParsedFlags<'a> {
                     let attached = rest.strip_prefix('=').filter(|s| !s.is_empty());
                     let Some(flag) = lookup().find(|flag| flag.short == Some(short)) else {
                         if !group {
-                            // pflag quotes the first byte as a rune.
-                            let shorthand = char::from(shorts.as_bytes()[0]).to_string();
+                            // pflag interprets the byte as a rune, then quotes the first
+                            // byte of that rune's UTF-8 representation.
+                            let byte = rawarg::take_escaped_byte(shorts)
+                                .map_or(shorts.as_bytes()[0], |(byte, _)| 0xc0 | (byte >> 6));
+                            let shorthand = char::from(byte).to_string();
                             return Err(format!(
                                 "unknown shorthand flag: {} in -{shorts}",
                                 go_quote(&shorthand, '\'')
@@ -331,7 +444,7 @@ impl<'a> ParsedFlags<'a> {
     }
 
     fn set(&mut self, flag: &Flag, value: &'a str) -> Result<(), String> {
-        let invalid = |reason| {
+        let invalid = |reason: &str| {
             let name = flag.display_name();
             format!(
                 "invalid argument {} for {} flag: {reason}",
@@ -341,6 +454,9 @@ impl<'a> ParsedFlags<'a> {
         };
         let value = if flag.name == "chdir" {
             return Err(invalid("must be the first argument"));
+        } else if let Some(edit) = flag.edit {
+            self.edits.push(edit(value).map_err(|reason| invalid(&reason))?);
+            return Ok(());
         } else if flag.boolean {
             if pflag_bool(value).map_err(invalid)? {
                 "true"
@@ -352,6 +468,17 @@ impl<'a> ParsedFlags<'a> {
         };
         self.values.insert(flag.name, value);
         Ok(())
+    }
+}
+
+fn drop_source(value: &str) -> Result<ModuleEdit, String> {
+    match pflag_bool(value) {
+        Ok(true) => Ok(ModuleEdit::drop_source()),
+        Ok(false) => Err("cannot set --drop-source to false".into()),
+        Err(_) => Err(format!(
+            "strconv.ParseBool: parsing {}: invalid syntax",
+            go_quote(value, '"')
+        )),
     }
 }
 
@@ -373,6 +500,68 @@ fn skip_unknown_value<'a, 'b>(args: &'a [&'b str]) -> &'a [&'b str] {
 // Help text from CUE v0.18.0's cmd/cue/cmd/mod*.go and Cobra's usage template.
 fn help(command: &str) -> String {
     let (body, footer) = match command {
+        "edit" => (
+            r#"Edit provides a command-line interface for editing cue.mod/module.cue.
+It reads only that file; it does not look up information about the modules
+involved.
+
+The editing flags specify a sequence of editing operations.
+
+The --require=path@version and --drop-require=path@majorversion flags add
+and drop a requirement on the given module path and version. Note that
+--require overrides any existing requirements on path. These flags are
+mainly for tools that understand the module graph. Users should prefer
+'cue mod get path@version' which makes other cue.mod adjustments as
+needed to satisfy constraints imposed by other modules.
+
+The --replace=path@majorversion=replacement and
+--drop-replace=path@majorversion flags add and drop a module replace for
+the given module path. A replacement is either a local directory or a module
+path with version (e.g. example.com/bar@v0.1.0). Because module replaces
+are not permitted in published modules, these edits are applied to
+cue.mod/local-module.cue rather than cue.mod/module.cue.
+
+The --module flag changes the module's path (the module.cue file's module field).
+The --source flag changes the module's declared source.
+The --drop-source flag removes the source field.
+
+Usage:
+  cue mod edit [flags]
+
+Flags:
+      --drop-replace string        remove a module replace from local-module.cue
+      --drop-require string        remove a requirement
+      --drop-source[=true|false]   remove the source field
+  -h, --help[=true|false]          help for edit
+      --language-version string    set language.version ('current' means current language version)
+      --module string              set the module path
+      --replace string             add a module replace (path@majorversion=replacement) to local-module.cue
+      --require string             add a required module@version
+      --source string              set the source field
+"#,
+            "",
+        ),
+        "fix" => (
+            r#"Fix provides a way to migrate from a legacy module.cue file
+to the new standard syntax. It
+
+- adds a language.version field
+- moves unrecognized fields into the custom.legacy field
+- adds a major version to the module path
+
+If there is no module path, it chooses an arbitrary path (test.example@v0).
+
+If the module.cue file is already compatible with the new syntax,
+it is just formatted without making any other changes.
+
+Usage:
+  cue mod fix [flags]
+
+Flags:
+  -h, --help[=true|false]   help for fix
+"#,
+            "",
+        ),
         "get" => (
             r#"Get updates module dependencies, fetching new dependencies if
 needed and changing versions to specified versions. It can downgrade
