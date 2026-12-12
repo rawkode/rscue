@@ -9,8 +9,11 @@ pub(crate) mod scope;
 pub(crate) mod transport;
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::process::Command;
 use std::sync::Arc;
+
+use ureq::http::{Response, StatusCode};
 
 pub use docker::{
     CredentialEntry, CredentialHelper, CredentialHelperError, DockerConfig, ExecCredentialHelper,
@@ -19,6 +22,34 @@ pub use logins::{CueLogins, RegistryLogin, config_dir, logins_path};
 pub use oauth::{DeviceAuthorization, RegistryOAuth};
 
 use crate::LoaderError;
+use crate::module::go_quote;
+
+/// Formats common JSON syntax errors in credential files using Go's wording.
+fn json_syntax_error(bytes: &[u8], error: &serde_json::Error) -> Option<String> {
+    if error.is_eof() {
+        return Some("unexpected end of JSON input".to_owned());
+    }
+    let message = error.to_string();
+    let line = bytes.split(|&byte| byte == b'\n').nth(error.line().checked_sub(1)?)?;
+    let column = error.column().checked_sub(1)?;
+    let character = go_quote(&char::from(*line.get(column)?).to_string(), '\'');
+    if message.starts_with("expected value at line ") {
+        return Some(format!("invalid character {character} looking for beginning of value"));
+    }
+    if message.starts_with("expected ident at line ") {
+        for literal in ["null", "true", "false"] {
+            for length in 1..literal.len() {
+                if line[..column].ends_with(&literal.as_bytes()[..length]) {
+                    let expected = char::from(literal.as_bytes()[length]);
+                    return Some(format!(
+                        "invalid character {character} in literal {literal} (expecting '{expected}')"
+                    ));
+                }
+            }
+        }
+    }
+    None
+}
 
 /// The environment variables auth reads: this process's, or a fixed set (for tests and embedders).
 #[derive(Clone, Default)]
@@ -84,6 +115,9 @@ pub(crate) fn http_agent() -> ureq::Agent {
         .http_status_as_error(false)
         .timeout_global(Some(std::time::Duration::from_secs(30)))
         .user_agent("rscue-loader/0.1")
+        .accept(ureq::config::AutoHeaderValue::None)
+        // Keep Content-Encoding available for partial-response validation.
+        .accept_encoding("gzip")
         .redirect_auth_headers(ureq::config::RedirectAuthHeaders::Never)
         .build();
     ureq::Agent::new_with_config(config)
@@ -104,12 +138,31 @@ pub(crate) fn basic_auth(username: &str, password: &str) -> String {
 }
 
 /// Reads a token or OAuth response body, capped at 1 MiB like Go's `oauth2`.
-fn read_limited(response: &mut ureq::http::Response<ureq::Body>) -> Result<Vec<u8>, ureq::Error> {
-    response
-        .body_mut()
-        .with_config()
-        .limit(1 << 20)
-        .read_to_vec()
+fn read_limited(response: &mut Response<ureq::Body>) -> Result<Vec<u8>, ureq::Error> {
+    read_http_body(response, 1 << 20)
+}
+
+/// Go's OCI client decompresses whole gzip responses. A partial response describes encoded bytes.
+pub(crate) fn gzip_response(response: &Response<ureq::Body>) -> bool {
+    response.status() != StatusCode::PARTIAL_CONTENT
+        && response.headers().get("content-encoding").is_some_and(|value| value == "gzip")
+}
+
+pub(crate) fn read_http_body(
+    response: &mut Response<ureq::Body>,
+    limit: u64,
+) -> Result<Vec<u8>, ureq::Error> {
+    if !gzip_response(response) {
+        return response.body_mut().with_config().limit(limit).read_to_vec();
+    }
+    let mut bytes = Vec::new();
+    flate2::read::MultiGzDecoder::new(response.body_mut().as_reader())
+        .take(limit + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(ureq::Error::BodyExceedsLimit(limit));
+    }
+    Ok(bytes)
 }
 
 fn auth_error(message: impl Into<String>) -> LoaderError {

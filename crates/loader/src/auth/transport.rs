@@ -118,6 +118,11 @@ impl RegistryAuth {
         }
     }
 
+    /// Initializes credential sources when publish resolves a registry, including in dry runs.
+    pub(crate) fn validate_config(&self) -> Result<(), LoaderError> {
+        self.sources().map(|_| ()).map_err(auth_error)
+    }
+
     fn sources(&self) -> Result<&Sources, String> {
         self.sources
             .get_or_init(|| {
@@ -230,7 +235,7 @@ impl RegistryAuth {
             return Err(registry_error(
                 host,
                 Some(403),
-                "denied: unauthorized response with freshly acquired auth token",
+                "403 Forbidden: unauthorized response with freshly acquired auth token",
             ));
         }
         Ok(response)
@@ -390,11 +395,7 @@ enum TokenRequestError {
 impl TokenRequestError {
     fn into_loader_error(self, host: &str) -> LoaderError {
         match self {
-            Self::Status(status, body) => registry_error(
-                host,
-                Some(status),
-                format!("token server returned HTTP {status}: {body}"),
-            ),
+            Self::Status(status, message) => registry_error(host, Some(status), message),
             Self::Other(e) => e,
         }
     }
@@ -439,7 +440,7 @@ fn token_request(
         }
     }
     let mut request = agent.get(realm);
-    for scope in scope_text.split(' ').filter(|s| !s.is_empty()) {
+    for scope in scope_text.split(' ') {
         request = request.query("scope", scope);
     }
     if let Some(service) = service {
@@ -464,7 +465,8 @@ fn read_token(
     if status != 200 {
         return Err(TokenRequestError::Status(
             status,
-            String::from_utf8_lossy(&body).into_owned(),
+            // Like Go's ociauth, token endpoint errors keep their raw body.
+            crate::registry::http_error_raw_message(response.status(), &body, response.headers()),
         ));
     }
     serde_json::from_slice(&body).map_err(|e| {

@@ -20,6 +20,8 @@ mod mod_registry;
 pub mod modload;
 mod modload_error;
 pub mod module;
+pub mod modzip;
+pub mod publish;
 pub mod registry;
 pub mod registry_config;
 mod replacement;
@@ -28,6 +30,7 @@ pub mod scanner;
 pub mod semver;
 #[cfg(feature = "test-support")]
 pub mod testing;
+pub mod vcs;
 
 pub use cache::{
     CueCacheLayout, escape_cue_path, escape_cue_version, read_validated_zip_entries, remove_cache_dir,
@@ -47,12 +50,12 @@ pub use loader::{
 };
 pub use modfile::{
     CueModFileParser, LOCAL_MODULE_FILE, LanguageConfig, MODULE_FILE, ModFileError, ModFileParser,
-    ModValue, ModuleDep, ModuleFile, ResolvedDep, SourceConfig,
+    ModValue, ModuleDep, ModuleFile, ResolvedDep, SourceConfig, SourceKind,
 };
 pub use registry::{
     CueRegistryConfig, DEFAULT_CUE_REGISTRY, DownloadedModuleArchive, OciDescriptor,
-    OciModuleManifest, OciRegistryClient, OfflineRegistryClient, RegistryHost, RegistryLocation,
-    UreqOciRegistryClient,
+    OciModuleManifest, OciPushClient, OciRegistryClient, OfflineRegistryClient, RegistryHost,
+    RegistryLocation, UreqOciRegistryClient,
 };
 pub use replacement::ReplacementError;
 pub use scanner::{

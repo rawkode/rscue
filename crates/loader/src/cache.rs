@@ -542,10 +542,10 @@ fn owner_writable(mut perms: Permissions) -> Permissions {
 /// Go `modzip`'s collision checker: rejects duplicate files, names equal under case folding,
 /// and paths used as both a file and a directory (which would also break extraction).
 #[derive(Default)]
-struct CollisionChecker(FxHashMap<String, (String, bool)>);
+pub(crate) struct CollisionChecker(FxHashMap<String, (String, bool)>);
 
 impl CollisionChecker {
-    fn check(&mut self, path: &str, is_dir: bool) -> Result<(), String> {
+    pub(crate) fn check(&mut self, path: &str, is_dir: bool) -> Result<(), String> {
         // Each ancestor retains its full name and its folded key. Bound that work before
         // allocating any of them, including for directory entries that are never extracted.
         const MAX_PATH_BYTES: usize = 4096;
@@ -590,7 +590,7 @@ impl CollisionChecker {
 
 /// Go `path.Clean(p) == p` for a relative slash path: non-empty, with no empty, `.` or `..`
 /// elements.
-fn is_clean_path(path: &str) -> bool {
+pub(crate) fn is_clean_path(path: &str) -> bool {
     !path.is_empty()
         && path
             .split('/')
@@ -631,8 +631,7 @@ fn fold_case(s: &str) -> String {
 /// Validates and reads all regular file entries from a CUE module zip archive.
 pub fn read_validated_zip_entries(zip_bytes: &[u8]) -> Result<Vec<(PathBuf, Vec<u8>)>, LoaderError> {
     const MAX_TOTAL_UNCOMPRESSED: u64 = 500 * 1024 * 1024;
-    let cursor = Cursor::new(zip_bytes);
-    let mut archive = ZipArchive::new(cursor).map_err(|e| LoaderError::ZipError {
+    let mut archive = open_zip(zip_bytes).map_err(|e| LoaderError::ZipError {
         message: format!("invalid zip archive: {e}"),
     })?;
 
@@ -704,6 +703,10 @@ pub fn read_validated_zip_entries(zip_bytes: &[u8]) -> Result<Vec<(PathBuf, Vec<
         out.push((rel_path, buf));
     }
     Ok(out)
+}
+
+pub(crate) fn open_zip(bytes: &[u8]) -> zip::result::ZipResult<ZipArchive<Cursor<&[u8]>>> {
+    ZipArchive::new(Cursor::new(bytes))
 }
 
 /// Escapes a CUE module path for the disk cache using Go `cue`'s `!`-lowercase rule.
