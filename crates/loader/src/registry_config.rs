@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::error::LoaderError;
 use crate::modfile::{ModValue, parse_static_cue};
+use crate::module::{check_path_without_version, go_quote};
 
 /// OCI distribution-spec limit on repository name length.
 const MAX_REPOSITORY_LEN: usize = 255;
@@ -120,12 +121,13 @@ impl CueRegistryConfig {
                 "moduleRegistries" => {
                     for (prefix, reg) in expect_struct(value, key)? {
                         check_module_prefix(prefix)?;
+                        let label = go_quote(prefix, '"');
                         let target =
-                            parse_registry_object(reg, &format!("moduleRegistries.{prefix:?}"))
+                            parse_registry_object(reg, &format!("moduleRegistries.{label}"))
                                 .map_err(|e| {
                                     prefixed(
                                         e,
-                                        &format!("invalid registry configuration in {prefix:?}"),
+                                        &format!("invalid registry configuration in {label}"),
                                     )
                                 })?;
                         module_registries.push((prefix.clone(), target));
@@ -173,13 +175,17 @@ impl CueRegistryConfig {
                 Some((prefix, registry)) => {
                     check_module_prefix(prefix)?;
                     if module_registries.iter().any(|(p, _)| p == prefix) {
-                        return Err(config_error(format!("duplicate module prefix {prefix:?}")));
+                        return Err(config_error(format!(
+                            "duplicate module prefix {}",
+                            go_quote(prefix, '"')
+                        )));
                     }
                     (Some(prefix), registry)
                 }
             };
-            let target = parse_registry(registry)
-                .map_err(|e| prefixed(e, &format!("invalid registry {registry:?}")))?;
+            let target = parse_registry(registry).map_err(|e| {
+                prefixed(e, &format!("invalid registry {}", go_quote(registry, '"')))
+            })?;
             match prefix {
                 Some(prefix) => module_registries.push((prefix.to_owned(), target)),
                 None => default_registry = Some(target),
@@ -188,7 +194,10 @@ impl CueRegistryConfig {
         let default_registry = match (default_registry, catch_all_default) {
             (Some(target), _) => target,
             (None, Some(default)) => parse_registry(default).map_err(|e| {
-                prefixed(e, &format!("invalid catch-all registry {default:?}"))
+                prefixed(
+                    e,
+                    &format!("invalid catch-all registry {}", go_quote(default, '"')),
+                )
             })?,
             (None, None) => return Err(config_error("no default catch-all registry provided")),
         };
@@ -212,8 +221,8 @@ impl CueRegistryConfig {
         {
             if *hosts.entry(&reg.host).or_insert(reg.insecure) != reg.insecure {
                 return Err(config_error(format!(
-                    "registry host {:?} is specified both as secure and insecure",
-                    reg.host
+                    "registry host {} is specified both as secure and insecure",
+                    go_quote(&reg.host, '"')
                 )));
             }
         }
@@ -243,6 +252,21 @@ impl CueRegistryConfig {
     ///
     /// With an empty `version`, the returned tag is the prefix shared by all of the module's version tags.
     pub fn resolve(&self, base_module: &str, version: &str) -> Option<RegistryLocation> {
+        self.resolve_inner(base_module, version, false)
+    }
+
+    /// Matches the reference printed by Go `cue mod resolve`, including the empty
+    /// prefix separator for hashAsRepo. Use [Self::resolve] for registry requests.
+    pub fn resolve_for_display(&self, base_module: &str, version: &str) -> Option<RegistryLocation> {
+        self.resolve_inner(base_module, version, true)
+    }
+
+    fn resolve_inner(
+        &self,
+        base_module: &str,
+        version: &str,
+        for_display: bool,
+    ) -> Option<RegistryLocation> {
         let (prefix, reg) = self
             .module_registries
             .iter()
@@ -269,7 +293,11 @@ impl CueRegistryConfig {
                 )
             }
             PathEncoding::HashAsRepo => (
-                join_repo(&reg.repository, &hash()),
+                if for_display {
+                    format!("{}/{}", reg.repository, hash())
+                } else {
+                    join_repo(&reg.repository, &hash())
+                },
                 format!("{}{version}", reg.prefix_for_tags),
             ),
             PathEncoding::HashAsTag => (
@@ -286,8 +314,7 @@ impl CueRegistryConfig {
     }
 }
 
-/// Joins repository path parts, skipping empty ones (Go's `hashAsRepo` would yield `/<hash>`
-/// for an empty repository prefix, which is not a valid OCI repository name).
+/// Joins the nonempty repository path parts for path and hashAsRepo encoding.
 fn join_repo(prefix: &str, path: &str) -> String {
     match (prefix.is_empty(), path.is_empty()) {
         (true, _) => path.to_owned(),
@@ -311,13 +338,19 @@ fn parse_registry_object(value: &ModValue, field: &str) -> Result<RegistryTarget
                     "hashAsRepo" => PathEncoding::HashAsRepo,
                     "hashAsTag" => PathEncoding::HashAsTag,
                     other => {
-                        return Err(config_error(format!("invalid pathEncoding {other:?}")));
+                        return Err(config_error(format!(
+                            "invalid pathEncoding {}",
+                            go_quote(other, '"')
+                        )));
                     }
                 }
             }
             ("prefixForTags", ModValue::Str(s)) => {
                 if !s.is_empty() && !is_valid_tag(s) {
-                    return Err(config_error(format!("invalid tag prefix {s:?}")));
+                    return Err(config_error(format!(
+                        "invalid tag prefix {}",
+                        go_quote(s, '"')
+                    )));
                 }
                 prefix_for_tags.clone_from(s);
             }
@@ -367,7 +400,8 @@ fn parse_registry(raw: &str) -> Result<RegistryTarget, LoaderError> {
     let (host, repository) = addr.split_once('/').unwrap_or((addr, ""));
     if !is_valid_host(host) {
         return Err(config_error(format!(
-            "invalid host name {host:?} in registry"
+            "invalid host name {} in registry",
+            go_quote(host, '"')
         )));
     }
     if repository.contains([':', '@']) {
@@ -377,7 +411,10 @@ fn parse_registry(raw: &str) -> Result<RegistryTarget, LoaderError> {
         return Err(config_error("repository name too long"));
     }
     if addr.contains('/') && !is_valid_repository(repository) {
-        return Err(config_error(format!("invalid reference syntax ({addr:?})")));
+        return Err(config_error(format!(
+            "invalid reference syntax ({})",
+            go_quote(addr, '"')
+        )));
     }
     let insecure = match suffix {
         Some("+insecure") => true,
@@ -385,7 +422,8 @@ fn parse_registry(raw: &str) -> Result<RegistryTarget, LoaderError> {
         None => is_default_insecure_host(host),
         Some(other) => {
             return Err(config_error(format!(
-                "unknown suffix ({other:?}), need +insecure, +secure or no suffix)"
+                "unknown suffix ({}), need +insecure, +secure or no suffix)",
+                go_quote(other, '"')
             )));
         }
     };
@@ -456,7 +494,7 @@ fn is_valid_tag(tag: &str) -> bool {
 }
 
 /// OCI repository name: `/`-separated `[a-z0-9]+((.|_|__|-+)[a-z0-9]+)*` components.
-fn is_valid_repository(path: &str) -> bool {
+pub(crate) fn is_valid_repository(path: &str) -> bool {
     let alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
     path.split('/').all(|component| {
         let bytes = component.as_bytes();
@@ -470,29 +508,10 @@ fn is_valid_repository(path: &str) -> bool {
     })
 }
 
-/// Go `module` rejects path elements whose stem (before the first `.`) is a Windows device name.
-fn is_windows_reserved(element: &str) -> bool {
-    let stem = element.split('.').next().unwrap_or_default();
-    matches!(stem, "con" | "prn" | "aux" | "nul")
-        || matches!(
-            stem.as_bytes(),
-            [b'c', b'o', b'm', b'1'..=b'9'] | [b'l', b'p', b't', b'1'..=b'9']
-        )
-}
-
-/// Module path prefix without a version (Go `module.CheckPathWithoutVersion`):
-/// an OCI repository name whose first element is a dotted domain.
 fn check_module_prefix(prefix: &str) -> Result<(), LoaderError> {
-    let first = prefix.split('/').next().unwrap_or_default();
-    let first_ok = first.contains('.')
-        && !first.starts_with('-')
-        && first
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.'));
-    if !first_ok || !is_valid_repository(prefix) || prefix.split('/').any(is_windows_reserved) {
-        return Err(config_error(format!("invalid module path {prefix:?}")));
-    }
-    Ok(())
+    check_path_without_version(prefix).map_err(|err| {
+        config_error(format!("invalid module path {}: {err}", go_quote(prefix, '"')))
+    })
 }
 
 fn expect_struct<'a>(

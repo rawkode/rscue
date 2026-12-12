@@ -1,10 +1,10 @@
 //! `rscue login`: stores a CUE registry token in `logins.json`, like Go `cue login`.
 
+use rscue_loader::CueRegistryConfig;
 use rscue_loader::auth::{CueLogins, Environment, RegistryLogin, RegistryOAuth, logins_path};
-use rscue_loader::{CueRegistryConfig, LoaderError};
 
 use crate::args::LoginArgs;
-use crate::error::CliError;
+use crate::error::{CliError, plain_message};
 use crate::traits::{CliCommand, CliContext};
 
 /// Executes `rscue login [registry] [--token TOKEN]`.
@@ -37,15 +37,6 @@ fn is_token_format(token: &str) -> bool {
     })
 }
 
-/// A loader error's own message, without the category prefix `LoaderError` displays, so the
-/// wording matches Go `cue login`.
-fn plain_message(err: LoaderError) -> String {
-    match err {
-        LoaderError::AuthError { message } | LoaderError::RegistryError { message, .. } => message,
-        other => other.to_string(),
-    }
-}
-
 /// A failure reported as a plain message.
 fn failure(text: String) -> CliError {
     CliError::Usage(text)
@@ -73,7 +64,7 @@ impl CliCommand for LoginCommand {
         };
         let env = Environment::process();
         let path = logins_path(&env).map_err(|e| {
-            failure(format!(
+            CliError::Plain(format!(
                 "cannot find the path to store CUE registry logins: {}",
                 plain_message(e)
             ))

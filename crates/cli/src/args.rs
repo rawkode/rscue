@@ -5,6 +5,9 @@ use std::path::PathBuf;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use rscue_export::ExportFormat;
 
+mod mod_compat;
+pub(crate) use mod_compat::{pflag_bool, try_parse_mod};
+
 /// Output encoding accepted by `--out`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
 pub enum OutputFormatArg {
@@ -62,6 +65,92 @@ pub enum Command {
     Version(VersionArgs),
     /// Log into a CUE registry.
     Login(LoginArgs),
+    /// Module maintenance.
+    Mod(ModArgs),
+}
+
+/// Arguments for `rscue mod`.
+#[derive(Clone, Debug, Args, PartialEq, Eq)]
+pub struct ModArgs {
+    #[command(subcommand)]
+    pub command: ModCommand,
+}
+
+/// `rscue mod` subcommands.
+#[derive(Clone, Debug, Subcommand, PartialEq, Eq)]
+pub enum ModCommand {
+    /// Initialize a new module in the current directory.
+    #[command(args_override_self = true)]
+    Init(ModInitArgs),
+    /// Show how module paths resolve to registry references.
+    #[command(args_override_self = true)]
+    Resolve(ModResolveArgs),
+    /// Download and tidy module dependencies.
+    #[command(args_override_self = true)]
+    Tidy(ModTidyArgs),
+}
+
+/// Arguments for `rscue mod init [module]`.
+#[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
+pub struct ModInitArgs {
+    /// Module path; `cue.example` when omitted. Counted by the command, as in Go `cue`.
+    pub args: Vec<String>,
+
+    /// Kept for compatibility with Go `cue`; it has no effect.
+    #[arg(
+        short = 'f',
+        long,
+        action = clap::ArgAction::Set,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value = "false",
+        value_parser = pflag_bool
+    )]
+    pub force: bool,
+
+    /// Source kind (`git` or `self`) recorded in the module file.
+    #[arg(long, default_value = "")]
+    pub source: String,
+
+    /// Language version recorded in the module file; `current` is this build's.
+    #[arg(long = "language-version", default_value = "current")]
+    pub language_version: String,
+}
+
+/// Arguments for `rscue mod resolve [module[@version] ...]`.
+#[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
+pub struct ModResolveArgs {
+    /// Module paths, optionally with a version; `.` (the default) is the current module.
+    pub args: Vec<String>,
+
+    /// Resolve every dependency of the current module.
+    #[arg(
+        long,
+        action = clap::ArgAction::Set,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value = "false",
+        value_parser = pflag_bool
+    )]
+    pub deps: bool,
+}
+
+/// Arguments for `rscue mod tidy`.
+#[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
+pub struct ModTidyArgs {
+    /// Check for tidiness after fetching dependencies.
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", value_name = "BOOL")]
+    pub check: Option<String>,
+
+    /// Update only cue.mod/local-module.cue.
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", value_name = "BOOL")]
+    pub local_only: Option<String>,
+
+    /// Count unexpected arguments in the command to match Go's error.
+    #[arg(hide = true)]
+    pub args: Vec<String>,
 }
 
 /// Arguments for `rscue login`.
