@@ -131,6 +131,12 @@ fn file_config_is_read_from_path() {
     .unwrap();
 
     let cfg = CueRegistryConfig::parse(&format!("file:{}", path.display())).unwrap();
+    let alias = CueRegistryConfig::parse(&format!("configuration:{}", path.display())).unwrap();
+    assert_eq!(cfg, alias);
+    assert_eq!(
+        CueRegistryConfig::parse("configuration:5000/repo+insecure").unwrap(),
+        CueRegistryConfig::parse("simple:configuration:5000/repo+insecure").unwrap()
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 
     assert_eq!(

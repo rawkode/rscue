@@ -3,6 +3,7 @@
 //! Accepted forms (`cue help registryconfig`):
 //! - simple: `[prefix=]host[:port][/repo][+secure|+insecure]|none`, comma-separated (optionally `simple:`-prefixed)
 //! - `file:<path>`: a registry configuration file (`moduleRegistries`, `defaultRegistry`)
+//! - `configuration:<path>`: compatibility alias for `file:` (numeric ports stay simple references)
 //! - `inline:<cue>`: the same configuration given inline (CUE or JSON)
 
 use std::collections::BTreeMap;
@@ -107,7 +108,11 @@ impl CueRegistryConfig {
     /// Parses a `CUE_REGISTRY` value: `file:<path>`, `inline:<cue>`, `simple:<spec>` or a bare simple spec.
     pub fn parse(spec: &str) -> Result<Self, LoaderError> {
         match spec.split_once(':') {
-            Some(("file", path)) => {
+            // Keep a simple host:port called "configuration" unambiguous.
+            Some(("configuration", rest)) if rest.split(['/', '+']).next()
+                .is_some_and(|port| !port.is_empty() && port.bytes().all(|c| c.is_ascii_digit())) =>
+                Self::parse_simple(spec),
+            Some(("file" | "configuration", path)) => {
                 let file = rawarg::path(path);
                 let source = OsFileSystem
                     .read_to_string(&file)
