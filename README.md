@@ -89,6 +89,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 Use `evaluator.eval_dir(work_dir, &["."], &EvalOptions::default())` to load full `cue.mod` modules and ancestor-inherited packages from disk.
 
+### Validating batches
+
+For independent JSONL records, use `rscue vet -d '#Row' schema.cue data.jsonl`.
+The CLI compiles the schema once and validates each document on a shared worker
+with a fresh evaluation graph. It keeps sources needed for diagnostics. A schema
+that refers to fields supplied only by the input can require compilation together
+with each record. YAML inputs are still parsed one file at a time.
+
+Rust callers can use `CueEvaluator::compile_schema` with one loaded package root,
+its source map and the filesystem used by the loader. Set `EvalOptions::expression`
+to select a definition. Check loader and schema diagnostics before starting a
+batch. Use `CompiledSchema::with_session` once around the input loop and call
+`session.validate(&document, span)` for each concrete materialized value.
+Results own their frozen data and can outlive the session.
+[The integration tests](crates/cli/tests/session.rs) show the complete setup.
+
+`has_errors()` checks hard errors in all roots and nested non-optional fields.
+Incomplete values need a separate concreteness check. Use `struct_field_ref` to
+borrow field metadata when traversing evaluated values.
+
 ## Performance
 
 CLI wall-clock medians (`rscue export` vs Go `cue export --out json` `v0.18.0` on Linux `x86_64`, measured on commit `2b96988` with mimalloc, wildcard build/dependency pruning, parallel `./...` loading/evaluation with shared dependency pre-evaluation, `Arc`-shared HIR, lazy stdlib, and unification/export-freeze optimizations):
@@ -104,6 +124,14 @@ CLI wall-clock medians (`rscue export` vs Go `cue export --out json` `v0.18.0` o
 | `cuenv` `examples/ci-aws-secrets` | **9.18 ms** | 25.51 ms | **2.8x faster** |
 | Deep union chain (`#4512`, depth 30) | **9.80 ms** | 401.63 ms | **41.0x faster** |
 | Inline union chain (`#4540`, depth 100) | **7.58 ms** | >1,500 ms (timeout) | **>197x faster** |
+
+To compare two Linux release builds, run the following commands. Both scripts
+report median elapsed time and peak RSS across five interleaved runs.
+
+```bash
+python3 scripts/bench_session.py /path/to/baseline target/release/rscue
+python3 scripts/bench_vet.py /path/to/baseline target/release/rscue
+```
 
 ## Compatibility & Status
 

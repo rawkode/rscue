@@ -1083,7 +1083,8 @@ impl HirArena {
         data.exprs.truncate(original.exprs.len());
         data.structs.truncate(original.structs.len());
         data.fields.truncate(original.fields.len());
-        data.field_conjuncts.truncate(original.field_conjuncts.len());
+        data.field_conjuncts
+            .truncate(original.field_conjuncts.len());
         data.decls.truncate(original.decls.len());
         data.expr_items.truncate(original.expr_items.len());
         data.decl_items.truncate(original.decl_items.len());

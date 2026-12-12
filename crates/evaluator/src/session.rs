@@ -337,7 +337,15 @@ impl CueEvaluator {
         options: &EvalOptions,
         expressions: &[String],
     ) -> Result<EvalOutput, EvalError> {
-        self.evaluate(loaded, source_map, VecDiagnosticSink::new(), fs, options, expressions, &loaded.roots)
+        self.evaluate(
+            loaded,
+            source_map,
+            VecDiagnosticSink::new(),
+            fs,
+            options,
+            expressions,
+            &loaded.roots,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -407,7 +415,10 @@ impl CueEvaluator {
         // selector references a name that is missing from the package.
         let mut prefix = EXPR_SYNTHETIC_FIELD.to_owned();
         if !expressions.is_empty() {
-            while loaded.packages.iter().flat_map(|pkg| &pkg.files)
+            while loaded
+                .packages
+                .iter()
+                .flat_map(|pkg| &pkg.files)
                 .filter_map(|file| source_map.get_file(file.file_id))
                 .any(|file| file.source().contains(&prefix))
                 || expressions.iter().any(|expr| expr.contains(&prefix))
@@ -419,7 +430,9 @@ impl CueEvaluator {
             let check = source_map.add_file("<expr-check>", expression.clone());
             let mut errors = VecDiagnosticSink::new();
             let _ = rscue_parser::parse_expr(check, expression, &mut errors);
-            if let Some(error) = errors.diagnostics().iter()
+            if let Some(error) = errors
+                .diagnostics()
+                .iter()
                 .find(|d| d.severity == rscue_core::Severity::Error)
             {
                 return Err(EvalError::ExprPath {
@@ -500,8 +513,19 @@ impl CueEvaluator {
         expressions: &[String],
         expression_roots: &[usize],
     ) -> Result<EvalOutput, EvalError> {
-        let Program { mut hir, packages: compiled_pkgs, selectors } =
-            self.prepare(loaded, &mut source_map, &mut diags, fs, options, expressions, expression_roots)?;
+        let Program {
+            mut hir,
+            packages: compiled_pkgs,
+            selectors,
+        } = self.prepare(
+            loaded,
+            &mut source_map,
+            &mut diags,
+            fs,
+            options,
+            expressions,
+            expression_roots,
+        )?;
         let total_source_bytes: usize = loaded
             .packages
             .iter()
@@ -563,7 +587,12 @@ impl CueEvaluator {
                             engine.eval_vertex(vertex);
                             engine.materialize_recursive(vertex);
                         }
-                        let node = freeze_vertex(vertex, &engine.state.arena, engine.state.hir.interner(), &mut memo);
+                        let node = freeze_vertex(
+                            vertex,
+                            &engine.state.arena,
+                            engine.state.hir.interner(),
+                            &mut memo,
+                        );
                         roots.push((
                             loaded.packages[idx].import_path.clone(),
                             EvaluatedValue::with_diagnostics(node, Arc::clone(&shared)),
@@ -769,7 +798,12 @@ fn selector_vertex(
     let root = engine.state.packages[idx].root_vertex;
     engine.eval_vertex_inner(root);
     let pkg_id = engine.state.packages[idx].pkg_id;
-    let label = engine.state.hir.interner_mut().intern_label(label, LabelKind::Hidden, Some(pkg_id));
+    let label =
+        engine
+            .state
+            .hir
+            .interner_mut()
+            .intern_label(label, LabelKind::Hidden, Some(pkg_id));
     if let VertexValue::Struct(st) = &engine.state.arena.vertex(root).value
         && let Some(slot) = st.get_field(label)
     {

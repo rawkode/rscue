@@ -437,7 +437,14 @@ pub fn execute_eval_request(
     req: &EvalRequest<'_>,
 ) -> Result<EvalBatch, CliError> {
     let evaluator = CueEvaluator::new();
-    evaluate_inputs(ctx, &OsFileSystem, DefaultCueLoader::default(), &evaluator, req, None)
+    evaluate_inputs(
+        ctx,
+        &OsFileSystem,
+        DefaultCueLoader::default(),
+        &evaluator,
+        req,
+        None,
+    )
 }
 
 /// Evaluates CLI inputs over an arbitrary [`FileSystem`] (useful for `MemoryFileSystem` unit tests).
@@ -447,7 +454,14 @@ pub fn execute_eval_request_with_fs<F: FileSystem>(
     evaluator: &CueEvaluator,
     req: &EvalRequest<'_>,
 ) -> Result<EvalBatch, CliError> {
-    evaluate_inputs(ctx, fs, CuePackageLoader::with_offline_fs(fs), evaluator, req, None)
+    evaluate_inputs(
+        ctx,
+        fs,
+        CuePackageLoader::with_offline_fs(fs),
+        evaluator,
+        req,
+        None,
+    )
 }
 
 // The visitor returns true when diagnostics need to retain this document's source.
@@ -459,7 +473,14 @@ pub(crate) fn evaluate_for_vet(
     req: &EvalRequest<'_>,
     visit: &mut ValidationVisitor<'_>,
 ) -> Result<EvalBatch, CliError> {
-    evaluate_inputs(ctx, &OsFileSystem, DefaultCueLoader::default(), &CueEvaluator::new(), req, Some(visit))
+    evaluate_inputs(
+        ctx,
+        &OsFileSystem,
+        DefaultCueLoader::default(),
+        &CueEvaluator::new(),
+        req,
+        Some(visit),
+    )
 }
 
 fn evaluate_inputs<F: FileSystem>(
@@ -487,7 +508,9 @@ fn evaluate_inputs<F: FileSystem>(
     let classified = classify_inputs(&ctx.work_dir, req.inputs, fs);
 
     let work_dir = ctx.work_dir.clone();
-    let mut input = classified.data_files.iter()
+    let mut input = classified
+        .data_files
+        .iter()
         .flat_map(|spec| documents::read(&work_dir, spec, fs));
     let first = input.next().transpose()?;
     let has_data = first.is_some();
@@ -533,7 +556,7 @@ fn evaluate_inputs<F: FileSystem>(
             if diags.is_empty() {
                 diags.push(err.to_diagnostic());
             }
-            let count = diags.len().max(1);
+            let count = diags.len();
             let _ = ctx.emit_diagnostics(&diags, &source_map);
             CliError::Reported { count }
         })?
@@ -568,7 +591,8 @@ fn evaluate_inputs<F: FileSystem>(
         if !req.schemas.is_empty() {
             schema_options.expression = Some(schema_expression(req.schemas));
         }
-        let schema = evaluator.compile_schema(&base_loaded, &mut source_map, fs, &schema_options)?;
+        let schema =
+            evaluator.compile_schema(&base_loaded, &mut source_map, fs, &schema_options)?;
         if !has_diagnostic_errors(schema.diagnostics()) {
             let mut diagnostics = Diagnostics::new(loader_diags.into_diagnostics());
             diagnostics.extend(schema.diagnostics().to_vec());
@@ -578,17 +602,21 @@ fn evaluate_inputs<F: FileSystem>(
                     let id = source_map.next_file_id();
                     let value = session.validate(&doc.value, rscue_core::Span::new(id, 0, 0));
                     if consume(&value) {
-                        let actual = source_map.add_file(doc.display_name(), materialized_to_cue_expr(&doc.value));
+                        let actual = source_map
+                            .add_file(doc.display_name(), materialized_to_cue_expr(&doc.value));
                         debug_assert_eq!(id, actual);
                     }
                 }
                 Ok(())
             })??;
-            return Ok(EvalBatch { items: Vec::new(), diagnostics: diagnostics.items, source_map });
+            return Ok(EvalBatch {
+                items: Vec::new(),
+                diagnostics: diagnostics.items,
+                source_map,
+            });
         }
     }
 
-    let data_docs: Vec<_> = documents.collect::<Result<_, _>>()?;
     if !req.schemas.is_empty() {
         return eval_data_against_schemas(
             fs,
@@ -600,7 +628,7 @@ fn evaluate_inputs<F: FileSystem>(
             &options,
             req.schemas,
             req.expressions,
-            data_docs,
+            documents,
             visit,
         );
     }
@@ -623,7 +651,8 @@ fn evaluate_inputs<F: FileSystem>(
         let mut batch_map = source_map;
 
         let mut doc_loaded = base_loaded;
-        for doc in data_docs {
+        for entry in documents {
+            let doc = entry?;
             inject_data_doc(
                 &mut doc_loaded,
                 primary_idx,
@@ -653,12 +682,13 @@ fn evaluate_inputs<F: FileSystem>(
 
     // Merge all data documents into the primary root package.
     let mut merged_loaded = base_loaded;
-    for doc in &data_docs {
+    for entry in documents {
+        let doc = entry?;
         inject_data_doc(
             &mut merged_loaded,
             primary_idx,
             &mut source_map,
-            doc,
+            &doc,
             pkg_name.as_deref(),
         );
     }
@@ -724,7 +754,10 @@ struct Diagnostics {
 
 impl Diagnostics {
     fn new(items: Vec<Diagnostic>) -> Self {
-        let seen = items.iter().map(|d| (d.span, d.severity, d.message.clone())).collect();
+        let seen = items
+            .iter()
+            .map(|d| (d.span, d.severity, d.message.clone()))
+            .collect();
         Self { items, seen }
     }
 
@@ -761,7 +794,10 @@ fn eval_loaded_cue_only(
 
     let out = evaluator.eval_expressions(loaded, source_map, fs, eval_options, expressions)?;
     base_diags.extend(out.diagnostics);
-    let items = out.roots.into_iter().zip(expressions.iter().cycle())
+    let items = out
+        .roots
+        .into_iter()
+        .zip(expressions.iter().cycle())
         .map(|((_, value), label)| (label.clone(), value))
         .collect();
     Ok(EvalBatch {
@@ -772,7 +808,11 @@ fn eval_loaded_cue_only(
 }
 
 fn schema_expression(schemas: &[String]) -> String {
-    schemas.iter().map(|s| format!("({s})")).collect::<Vec<_>>().join(" & ")
+    schemas
+        .iter()
+        .map(|s| format!("({s})"))
+        .collect::<Vec<_>>()
+        .join(" & ")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -786,7 +826,7 @@ fn eval_data_against_schemas(
     eval_options: &EvalOptions,
     schemas: &[String],
     expressions: &[String],
-    data_docs: Vec<DataDocument>,
+    documents: impl Iterator<Item = Result<DataDocument, CliError>>,
     mut visit: Option<&mut ValidationVisitor<'_>>,
 ) -> Result<EvalBatch, CliError> {
     let mut all_diags = Diagnostics::new(all_diags);
@@ -795,7 +835,8 @@ fn eval_data_against_schemas(
     let mut items = Vec::new();
     let mut batch_map = source_map;
 
-    for doc in data_docs {
+    for entry in documents {
+        let doc = entry?;
         let doc_expr = materialized_to_cue_expr(&doc.value);
         let combined = format!("({schema_expr}) & ({doc_expr})");
         let doc_opts = eval_options.clone().with_expr(combined);

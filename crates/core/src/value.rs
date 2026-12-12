@@ -187,6 +187,15 @@ impl Attr {
     }
 }
 
+/// Presence constraint on a field. Optional fields are skipped during validation.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum FieldPresence {
+    #[default]
+    Regular,
+    Optional,
+    Required,
+}
+
 /// Metadata describing a field within a CUE struct.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FieldInfo {
@@ -227,6 +236,24 @@ impl FieldInfo {
             is_hidden: false,
             attrs: Vec::new(),
         }
+    }
+
+    /// Interpret the existing public flags with the same precedence as CUE export.
+    pub fn presence(&self) -> FieldPresence {
+        if self.is_optional {
+            FieldPresence::Optional
+        } else if self.is_required {
+            FieldPresence::Required
+        } else {
+            FieldPresence::Regular
+        }
+    }
+
+    /// Set a single constraint while keeping the public flags consistent.
+    pub fn with_presence(mut self, presence: FieldPresence) -> Self {
+        self.is_optional = presence == FieldPresence::Optional;
+        self.is_required = presence == FieldPresence::Required;
+        self
     }
 
     /// Marks the field as optional (`foo?: ...`).
@@ -416,7 +443,8 @@ pub trait ValueView {
 
     /// Borrow metadata when available. Existing implementations can synthesize owned fields.
     fn struct_field_ref(&self, index: usize) -> Option<(Cow<'_, FieldInfo>, &dyn ValueView)> {
-        self.struct_field(index).map(|(info, value)| (Cow::Owned(info), value))
+        self.struct_field(index)
+            .map(|(info, value)| (Cow::Owned(info), value))
     }
 
     /// Looks up a regular struct field by label name.
@@ -851,11 +879,15 @@ impl ValueView for MaterializedValue {
 
     #[inline]
     fn struct_field(&self, index: usize) -> Option<(FieldInfo, &dyn ValueView)> {
-        self.struct_field_ref(index).map(|(info, value)| (info.into_owned(), value))
+        self.struct_field_ref(index)
+            .map(|(info, value)| (info.into_owned(), value))
     }
 
     #[inline]
-    fn struct_field_ref(&self, index: usize) -> Option<(std::borrow::Cow<'_, FieldInfo>, &dyn ValueView)> {
+    fn struct_field_ref(
+        &self,
+        index: usize,
+    ) -> Option<(std::borrow::Cow<'_, FieldInfo>, &dyn ValueView)> {
         match self {
             Self::Struct(s) => s
                 .fields

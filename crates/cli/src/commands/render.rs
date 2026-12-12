@@ -9,9 +9,8 @@ use rscue_export::{AnyExporter, ExportError, ExportFormat};
 use crate::diag::{CollectedValidation, collect_value_diagnostics, export_error_to_diagnostic};
 use crate::error::CliError;
 use crate::output::FileSink;
-use crate::traits::OutputSink;
 use crate::target::EvalBatch;
-use crate::traits::CliContext;
+use crate::traits::{CliContext, OutputSink};
 
 pub(super) struct BatchRenderPlan<'a> {
     pub exporter: AnyExporter,

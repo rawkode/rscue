@@ -154,7 +154,11 @@ pub trait CliCommand: Send + Sync {
     fn execute(&self, ctx: &mut CliContext<'_>) -> Result<i32, CliError>;
 
     /// Commands without process-specific optimizations use normal cleanup.
-    fn execute_with_mode(&self, ctx: &mut CliContext<'_>, _mode: ExecutionMode) -> Result<i32, CliError> {
+    fn execute_with_mode(
+        &self,
+        ctx: &mut CliContext<'_>,
+        _mode: ExecutionMode,
+    ) -> Result<i32, CliError> {
         self.execute(ctx)
     }
 }

@@ -558,15 +558,22 @@ impl ValueView for EvalNode {
 
     #[inline]
     fn struct_field(&self, index: usize) -> Option<(FieldInfo, &dyn ValueView)> {
-        self.struct_field_ref(index).map(|(info, value)| (info.into_owned(), value))
+        self.struct_field_ref(index)
+            .map(|(info, value)| (info.into_owned(), value))
     }
 
     #[inline]
-    fn struct_field_ref(&self, index: usize) -> Option<(std::borrow::Cow<'_, FieldInfo>, &dyn ValueView)> {
+    fn struct_field_ref(
+        &self,
+        index: usize,
+    ) -> Option<(std::borrow::Cow<'_, FieldInfo>, &dyn ValueView)> {
         match self {
-            Self::Struct { fields, .. } => fields
-                .get(index)
-                .map(|(info, val)| (std::borrow::Cow::Borrowed(info), val.as_ref() as &dyn ValueView)),
+            Self::Struct { fields, .. } => fields.get(index).map(|(info, val)| {
+                (
+                    std::borrow::Cow::Borrowed(info),
+                    val.as_ref() as &dyn ValueView,
+                )
+            }),
             _ => None,
         }
     }
@@ -774,11 +781,15 @@ impl ValueView for EvalValueView<'_> {
     }
     #[inline]
     fn struct_field(&self, index: usize) -> Option<(FieldInfo, &dyn ValueView)> {
-        self.struct_field_ref(index).map(|(info, value)| (info.into_owned(), value))
+        self.struct_field_ref(index)
+            .map(|(info, value)| (info.into_owned(), value))
     }
 
     #[inline]
-    fn struct_field_ref(&self, index: usize) -> Option<(std::borrow::Cow<'_, FieldInfo>, &dyn ValueView)> {
+    fn struct_field_ref(
+        &self,
+        index: usize,
+    ) -> Option<(std::borrow::Cow<'_, FieldInfo>, &dyn ValueView)> {
         self.node.struct_field_ref(index)
     }
     #[inline]
@@ -909,15 +920,21 @@ impl EvaluatedValue {
                     }
                 }
                 EvalNode::Struct { fields, .. } if visited.insert(std::ptr::from_ref(node)) => {
-                    stack.extend(fields.iter().rev()
-                        .filter(|(info, _)| !info.is_optional)
-                        .map(|(_, child)| child.as_ref()));
+                    stack.extend(
+                        fields
+                            .iter()
+                            .rev()
+                            .filter(|(info, _)| !info.is_optional)
+                            .map(|(_, child)| child.as_ref()),
+                    );
                 }
                 EvalNode::List { elems, .. } if visited.insert(std::ptr::from_ref(node)) => {
                     stack.extend(elems.iter().rev().map(AsRef::as_ref));
                 }
-                EvalNode::Disjunction { default_node: Some(def), .. }
-                    if visited.insert(std::ptr::from_ref(node)) => stack.push(def.as_ref()),
+                EvalNode::Disjunction {
+                    default_node: Some(def),
+                    ..
+                } if visited.insert(std::ptr::from_ref(node)) => stack.push(def.as_ref()),
                 _ => {}
             }
         }
@@ -964,11 +981,15 @@ impl ValueView for EvaluatedValue {
     }
     #[inline]
     fn struct_field(&self, index: usize) -> Option<(FieldInfo, &dyn ValueView)> {
-        self.struct_field_ref(index).map(|(info, value)| (info.into_owned(), value))
+        self.struct_field_ref(index)
+            .map(|(info, value)| (info.into_owned(), value))
     }
 
     #[inline]
-    fn struct_field_ref(&self, index: usize) -> Option<(std::borrow::Cow<'_, FieldInfo>, &dyn ValueView)> {
+    fn struct_field_ref(
+        &self,
+        index: usize,
+    ) -> Option<(std::borrow::Cow<'_, FieldInfo>, &dyn ValueView)> {
         self.root.struct_field_ref(index)
     }
     #[inline]
@@ -1806,11 +1827,15 @@ impl ValueView for ArenaView<'_> {
     }
 
     fn struct_field(&self, index: usize) -> Option<(FieldInfo, &dyn ValueView)> {
-        self.struct_field_ref(index).map(|(info, value)| (info.into_owned(), value))
+        self.struct_field_ref(index)
+            .map(|(info, value)| (info.into_owned(), value))
     }
 
     #[inline]
-    fn struct_field_ref(&self, index: usize) -> Option<(std::borrow::Cow<'_, FieldInfo>, &dyn ValueView)> {
+    fn struct_field_ref(
+        &self,
+        index: usize,
+    ) -> Option<(std::borrow::Cow<'_, FieldInfo>, &dyn ValueView)> {
         match self {
             Self::Struct { fields, .. } => fields
                 .get(index)

@@ -80,3 +80,29 @@ fn go_cue_batch_validation() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires the pinned Go CUE executable; run explicitly in differential CI"]
+fn go_cue_rejects_forbidden_fields_and_incompatible_scalars() {
+    let oracle = std::env::var_os("GO_CUE_BIN").expect("set GO_CUE_BIN to the pinned Go CUE binary");
+    let tmp = tempfile::tempdir().unwrap();
+    for (schema, data) in [
+        ("close({x:int})", r#"{"x":1,"y":2}"#),
+        ("close({x:int})", r#"{"x":1,"y":1}"#),
+        ("close({x:int})", r#"{"x":1,"a":1}"#),
+        ("{[string]: int}", "1"),
+        ("{[string]: int}", r#""foo""#),
+    ] {
+        std::fs::write(tmp.path().join("schema.cue"), schema).unwrap();
+        std::fs::write(tmp.path().join("data.json"), data).unwrap();
+        for program in [Path::new(&oracle), Path::new(env!("CARGO_BIN_EXE_rscue"))] {
+            let out = Command::new(program)
+                .current_dir(tmp.path())
+                .args(["vet", "schema.cue", "data.json"])
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(1), "{program:?} {schema} {data}");
+            assert!(!out.stderr.is_empty());
+        }
+    }
+}

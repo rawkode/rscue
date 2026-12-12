@@ -304,10 +304,10 @@ impl CueExporter {
             self.write_indent(w, inner_depth)?;
 
             write_cue_label(w, &info.label, info.label_kind)?;
-            if info.is_optional {
-                w.write_byte(b'?')?;
-            } else if info.is_required {
-                w.write_byte(b'!')?;
+            match info.presence() {
+                rscue_core::FieldPresence::Optional => w.write_byte(b'?')?,
+                rscue_core::FieldPresence::Required => w.write_byte(b'!')?,
+                rscue_core::FieldPresence::Regular => {}
             }
             w.write_str(": ")?;
 

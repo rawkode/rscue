@@ -637,10 +637,20 @@ fn recursive_match_n_checks_each_subject_once() {
 fn selection_preserves_root_and_expression_order() {
     let dir = FixtureDir::new("selected-roots");
     for i in 1..=5 {
-        dir.write(&format!("tree/p{i}/a.cue"), &format!("package p{i}\nx: {i}\n"));
+        dir.write(
+            &format!("tree/p{i}/a.cue"),
+            &format!("package p{i}\nx: {i}\n"),
+        );
     }
-    let result = run_rscue(dir.path(), &["export", "-e", "x", "-e", "x + 10", "./tree/..."]);
-    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let result = run_rscue(
+        dir.path(),
+        &["export", "-e", "x", "-e", "x + 10", "./tree/..."],
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
     assert_eq!(result.stdout, b"1\n11\n2\n12\n3\n13\n4\n14\n5\n15\n");
 }
 
@@ -649,9 +659,16 @@ fn stream_multiple_values_and_reject_late_parse_errors() {
     let dir = FixtureDir::new("stream");
     dir.write("schema.cue", "#Row: {x: string}\n");
     let args = ["vet", "-d", "#Row", "schema.cue", "rows.jsonl"];
-    dir.write("rows.jsonl", "\n{\n\"x\": \"}\\\"{\"\n} {\"x\":\"two\"}\n\n{\"x\":\"three\"}");
+    dir.write(
+        "rows.jsonl",
+        "\n{\n\"x\": \"}\\\"{\"\n} {\"x\":\"two\"}\n\n{\"x\":\"three\"}",
+    );
     let output = run_rscue(dir.path(), &args);
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     dir.write("rows.jsonl", "{\"x\":\"first\"}\n{\"x\":");
     let output = run_rscue(dir.path(), &args);
     assert!(!output.status.success());
@@ -671,7 +688,12 @@ fn validation_preserves_struct_constraints_and_data_bindings() {
         dir.write("s.cue", schema);
         dir.write("d.json", data);
         let output = run_rscue(dir.path(), &["vet", "s.cue", "d.json"]);
-        assert_eq!(output.status.success(), valid, "{schema} {data} {:?}",output.stderr);
+        assert_eq!(
+            output.status.success(),
+            valid,
+            "{schema} {data} {:?}",
+            output.stderr
+        );
     }
 }
 
@@ -680,7 +702,13 @@ fn failed_late_export_leaves_destination_untouched() {
     let dir = FixtureDir::new("partial");
     dir.write("s.cue", "x: 1\ny: string\n");
     dir.write("out.json", "original");
-    let result = run_rscue(dir.path(), &["export", "-e", "x", "-e", "y", "-o", "out.json", "s.cue"]);
+    let result = run_rscue(
+        dir.path(),
+        &["export", "-e", "x", "-e", "y", "-o", "out.json", "s.cue"],
+    );
     assert!(!result.status.success());
-    assert_eq!(std::fs::read(dir.path().join("out.json")).unwrap(), b"original");
+    assert_eq!(
+        std::fs::read(dir.path().join("out.json")).unwrap(),
+        b"original"
+    );
 }

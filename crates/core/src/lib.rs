@@ -31,8 +31,8 @@ pub use span::{
 };
 pub use value::{
     Attr, AttrTarget, BottomData, BottomInfo, BottomKind, BoundOp, DisjunctionVariant, FieldInfo,
-    MaterializedList, MaterializedStruct, MaterializedValue, ValidatorConstraint, ValidatorError,
-    ValidatorFn, ValueKind, ValueView, ValueViewExt,
+    FieldPresence, MaterializedList, MaterializedStruct, MaterializedValue, ValidatorConstraint,
+    ValidatorError, ValidatorFn, ValueKind, ValueView, ValueViewExt,
 };
 pub use vfs::{
     DirEntry, FileSystem, MemoryFileSystem, OsFileSystem, VfsError, VfsErrorKind, WildcardDirScan,

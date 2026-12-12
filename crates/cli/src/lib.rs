@@ -72,7 +72,15 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    dispatch(ExecutionMode::Embedded, args, work_dir, allow_set_cwd, stdout, stderr, renderer)
+    dispatch(
+        ExecutionMode::Embedded,
+        args,
+        work_dir,
+        allow_set_cwd,
+        stdout,
+        stderr,
+        renderer,
+    )
 }
 
 fn dispatch<I, T>(

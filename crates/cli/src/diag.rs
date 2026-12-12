@@ -272,11 +272,11 @@ pub fn collect_value_diagnostics(
     out
 }
 
-fn collect_rec(
-    val: &dyn ValueView,
+fn collect_rec<'a>(
+    val: &'a dyn ValueView,
     in_exported_data: bool,
     all_errors: bool,
-    path: &mut Vec<PathSeg>,
+    path: &mut Vec<PathSeg<'a>>,
     visited: &mut std::collections::HashSet<(usize, bool)>,
     out: &mut CollectedValidation,
 ) {
@@ -312,12 +312,20 @@ fn collect_rec(
                 let Some((info, child)) = val.struct_field_ref(i) else {
                     continue;
                 };
-                if info.is_optional {
+                let presence = info.presence();
+                if presence == rscue_core::FieldPresence::Optional {
                     continue;
                 }
-                path.push(PathSeg::Field(info.label.clone()));
-                if info.is_exported_data() {
-                    if info.is_required {
+                let exported = info.is_exported_data();
+                let label = match info {
+                    std::borrow::Cow::Borrowed(field) => {
+                        std::borrow::Cow::Borrowed(field.label.as_str())
+                    }
+                    std::borrow::Cow::Owned(field) => std::borrow::Cow::Owned(field.label),
+                };
+                path.push(PathSeg::Field(label));
+                if exported {
+                    if presence == rscue_core::FieldPresence::Required {
                         if in_exported_data {
                             let p = format_segments(path);
                             out.incomplete_errors.push(Diagnostic::error(
@@ -426,8 +434,8 @@ fn push_incomplete_scalar(
     }
 }
 
-enum PathSeg {
-    Field(String),
+enum PathSeg<'a> {
+    Field(std::borrow::Cow<'a, str>),
     Index(usize),
 }
 

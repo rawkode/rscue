@@ -140,3 +140,15 @@ fn selectors_do_not_shadow_user_fields() {
         .unwrap();
     assert_eq!(out.value.as_int().unwrap().to_string(), "49");
 }
+
+#[test]
+fn field_presence_switches_replace_previous_constraints() {
+    use rscue_core::{FieldInfo, FieldPresence};
+    let field = FieldInfo::regular("x")
+        .with_presence(FieldPresence::Optional)
+        .with_presence(FieldPresence::Required);
+    assert_eq!(field.presence(), FieldPresence::Required);
+    assert!(field.is_required && !field.is_optional);
+    let field = field.with_presence(FieldPresence::Regular);
+    assert!(!field.is_required && !field.is_optional);
+}
