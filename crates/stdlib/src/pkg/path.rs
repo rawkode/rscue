@@ -153,6 +153,12 @@ where
     Ok(MaterializedValue::string(op(p, os)))
 }
 
+/// Normalize a slash-separated path as CUE's `path.Clean` on Unix.
+#[must_use]
+pub fn clean_unix(path: &str) -> String {
+    path_clean(path, OsKind::Unix)
+}
+
 fn path_clean(path: &str, os: OsKind) -> String {
     let vol_len = os.volume_name_len(path);
     let vol = &path[..vol_len];
@@ -170,7 +176,7 @@ fn path_clean(path: &str, os: OsKind) -> String {
 
     let rooted = os.is_sep(body.as_bytes()[0]);
     let mut parts: Vec<&str> = Vec::new();
-    for seg in body.split(|c: char| os.is_sep(c as u8)) {
+    for seg in body.split(|c: char| c.is_ascii() && os.is_sep(c as u8)) {
         match seg {
             "" | "." => {}
             ".." => {
@@ -225,7 +231,7 @@ fn path_base(path: &str, os: OsKind) -> String {
     if path.is_empty() {
         return ".".to_string();
     }
-    let trimmed = path.trim_end_matches(|c: char| os.is_sep(c as u8));
+    let trimmed = path.trim_end_matches(|c: char| c.is_ascii() && os.is_sep(c as u8));
     if trimmed.is_empty() {
         return os.sep().to_string();
     }
@@ -234,7 +240,7 @@ fn path_base(path: &str, os: OsKind) -> String {
     if body.is_empty() {
         return os.sep().to_string();
     }
-    if let Some(pos) = body.rfind(|c: char| os.is_sep(c as u8)) {
+    if let Some(pos) = body.rfind(|c: char| c.is_ascii() && os.is_sep(c as u8)) {
         body[pos + 1..].to_string()
     } else {
         body.to_string()
@@ -245,7 +251,7 @@ fn path_dir(path: &str, os: OsKind) -> String {
     let vol_len = os.volume_name_len(path);
     let vol = &path[..vol_len];
     let body = &path[vol_len..];
-    let i = body.rfind(|c: char| os.is_sep(c as u8));
+    let i = body.rfind(|c: char| c.is_ascii() && os.is_sep(c as u8));
     let prefix = match i {
         Some(pos) => &body[..pos + 1],
         None => "",
@@ -354,11 +360,11 @@ fn rel(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
         ));
     }
     let base_segs: Vec<&str> = base_body
-        .split(|c: char| os.is_sep(c as u8))
+        .split(|c: char| c.is_ascii() && os.is_sep(c as u8))
         .filter(|s| !s.is_empty() && *s != ".")
         .collect();
     let targ_segs: Vec<&str> = targ_body
-        .split(|c: char| os.is_sep(c as u8))
+        .split(|c: char| c.is_ascii() && os.is_sep(c as u8))
         .filter(|s| !s.is_empty() && *s != ".")
         .collect();
 
@@ -452,8 +458,13 @@ fn path_match(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorErr
     Ok(MaterializedValue::bool(matched))
 }
 
+/// Match a slash-separated path using CUE's Unix `path.Match` semantics.
+pub fn match_unix(pattern: &str, name: &str) -> Result<bool, ValidatorError> {
+    filepath_match(pattern, name, OsKind::Unix)
+}
+
 fn filepath_match(mut pattern: &str, mut name: &str, os: OsKind) -> Result<bool, ValidatorError> {
-    while !pattern.is_empty() {
+    'pattern: while !pattern.is_empty() {
         let (star, chunk, rest) = scan_chunk(pattern, os)?;
         pattern = rest;
         if star && chunk.is_empty() {
@@ -473,8 +484,7 @@ fn filepath_match(mut pattern: &str, mut name: &str, os: OsKind) -> Result<bool,
                 let (t2, ok2) = match_chunk(chunk, &name[next_start..], os)?;
                 if ok2 && (!pattern.is_empty() || t2.is_empty()) {
                     name = t2;
-                    // Continue outer Pattern loop
-                    return filepath_match(pattern, name, os);
+                    continue 'pattern;
                 }
             }
         }
@@ -645,4 +655,28 @@ fn get_esc(mut chunk: &str, os: OsKind) -> Result<(char, &str), ValidatorError> 
         ));
     }
     Ok((ch, rest))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unicode_is_not_truncated_to_a_separator() {
+        // The low byte of U+012F equals b'/'.
+        assert_eq!(clean_unix("x/į.json"), "x/į.json");
+        assert_eq!(path_base("x/aįb", OsKind::Unix), "aįb");
+        assert_eq!(path_dir("x/aįb", OsKind::Unix), "x");
+    }
+
+    #[test]
+    fn unix_globs_match_escapes_and_unicode_without_recursing() {
+        assert!(match_unix(r"star/\**", "star/*.json").unwrap());
+        assert!(match_unix("?.[jt]*", "į.json").unwrap());
+        assert!(!match_unix("*.json", "nested/file.json").unwrap());
+        assert!(match_unix("x[", "").is_err());
+        let pattern = "*b".repeat(16_384);
+        let name = "ab".repeat(16_384);
+        assert!(match_unix(&pattern, &name).unwrap());
+    }
 }
