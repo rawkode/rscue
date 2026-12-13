@@ -43,11 +43,7 @@ pub enum CliError {
 
 pub(crate) fn display_path(path: &Path) -> Cow<'_, str> {
     let text = rawarg::decode(path.as_os_str());
-    if path == Path::new("-")
-        || path.is_absolute()
-        || path.starts_with("..")
-        || path.starts_with(".")
-    {
+    if path == Path::new("-") || path.is_absolute() || text.starts_with('.') {
         text
     } else {
         Cow::Owned(format!("./{text}"))
