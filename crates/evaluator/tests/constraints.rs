@@ -254,3 +254,24 @@ fn close_applies_per_alternative_and_respects_explicit_tails() {
         assert!(evaluate(&format!("x: {expr}")).has_errors(), "{expr}");
     }
 }
+
+#[test]
+fn a_deferred_computation_can_disambiguate_a_read_and_still_accept_input() {
+    assert_eq!(
+        export(
+            r#"
+        choice: {a: string, b: "\(a)"} | {a: null, b: ""}
+        selected: choice.b
+        supplied: choice & {a: "x"}
+        let fn = { in: value: string, out: "-\(in.value)-" } | {in: value: null, out: ""}
+        let outer = {inner: string | *null}
+        empty: (fn & {in: value: outer.inner}).out
+        nonempty: (fn & {in: value: "y"}).out
+        "#
+        ),
+        json!({"choice":{"a":null,"b":""}, "selected":"", "supplied":{"a":"x","b":"x"}, "empty":"", "nonempty":"-y-"})
+    );
+    let alternatives = evaluate("x: {a: string, b: a} | {a: null, b: 2}");
+    assert!(!alternatives.has_errors());
+    assert!(export_json(&alternatives.value).is_err());
+}

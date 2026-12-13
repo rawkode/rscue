@@ -1406,10 +1406,23 @@ impl CueDefaultResolver {
         if variants.len() == 1 {
             return arena.vertex(variants[0].vertex).value.clone();
         }
-        let mut defaults = variants.iter().filter(|v| v.is_default);
-        let first = defaults.next().map(|v| v.vertex);
-        let has_marked_default = first.is_some();
-        let default_vertex = first.filter(|_| defaults.next().is_none());
+        let has_marked_default = variants.iter().any(|v| v.is_default);
+        // An incomplete computation (such as interpolation) eliminates a
+        // branch for the current read. Retain its recipe and marked status
+        // so further unification can supply the missing input. A plain type
+        // like `string` is a viable schema, not a failed computation.
+        let mut viable = variants.iter().filter(|branch| {
+            let value = &arena.vertex(branch.vertex).value;
+            extract_first_bottom_inner::<true>(value, arena, &mut None, 0).is_none()
+        });
+        let mut defaults = viable.clone().filter(|v| v.is_default);
+        let default_vertex = if has_marked_default && let Some(first) = defaults.next() {
+            defaults.next().is_none().then_some(first.vertex)
+        } else {
+            viable
+                .next()
+                .and_then(|first| viable.next().is_none().then_some(first.vertex))
+        };
 
         VertexValue::disj_val(DisjunctionData {
             variants,
@@ -3423,7 +3436,7 @@ pub fn has_any_hard_or_immediate_bottom(val: &VertexValue, arena: &EvalArena) ->
 
 pub fn extract_first_hard_bottom(val: &VertexValue, arena: &EvalArena) -> Option<BottomPayload> {
     let mut visited: Option<FxHashSet<usize>> = None;
-    extract_first_hard_bottom_inner(val, arena, &mut visited, 0)
+    extract_first_bottom_inner::<false>(val, arena, &mut visited, 0)
 }
 
 #[derive(Clone)]
@@ -3581,14 +3594,14 @@ fn collect_struct_parent_groups(st: &StructData) -> SmallVec<[EnvId; 2]> {
     groups
 }
 
-fn extract_first_hard_bottom_inner(
+fn extract_first_bottom_inner<const INCLUDE_INCOMPLETE: bool>(
     val: &VertexValue,
     arena: &EvalArena,
     visited: &mut Option<FxHashSet<usize>>,
     depth: u8,
 ) -> Option<BottomPayload> {
     match val {
-        VertexValue::Bottom(b) if b.is_hard_error() => Some(b.clone()),
+        VertexValue::Bottom(b) if INCLUDE_INCOMPLETE || b.is_hard_error() => Some(b.clone()),
         VertexValue::Struct(st) => {
             if depth >= 6 {
                 let set = visited.get_or_insert_with(FxHashSet::default);
@@ -3598,7 +3611,7 @@ fn extract_first_hard_bottom_inner(
             }
             if let Some(sc) = &st.embedded_scalar
                 && let Some(b) =
-                    extract_first_hard_bottom_inner(sc, arena, visited, depth.saturating_add(1))
+                    extract_first_bottom_inner::<INCLUDE_INCOMPLETE>(sc, arena, visited, depth.saturating_add(1))
             {
                 return Some(b);
             }
@@ -3607,10 +3620,10 @@ fn extract_first_hard_bottom_inner(
                     continue;
                 }
                 let fv = arena.vertex(f.value);
-                if (fv.mat_flags & crate::graph::MAT_NO_HARD_BOTTOM) != 0 {
+                if !INCLUDE_INCOMPLETE && (fv.mat_flags & crate::graph::MAT_NO_HARD_BOTTOM) != 0 {
                     continue;
                 }
-                if let Some(b) = extract_first_hard_bottom_inner(
+                if let Some(b) = extract_first_bottom_inner::<INCLUDE_INCOMPLETE>(
                     &fv.value,
                     arena,
                     visited,
@@ -3630,10 +3643,10 @@ fn extract_first_hard_bottom_inner(
             }
             for &eid in &list.elems {
                 let ev = arena.vertex(eid);
-                if (ev.mat_flags & crate::graph::MAT_NO_HARD_BOTTOM) != 0 {
+                if !INCLUDE_INCOMPLETE && (ev.mat_flags & crate::graph::MAT_NO_HARD_BOTTOM) != 0 {
                     continue;
                 }
-                if let Some(b) = extract_first_hard_bottom_inner(
+                if let Some(b) = extract_first_bottom_inner::<INCLUDE_INCOMPLETE>(
                     &ev.value,
                     arena,
                     visited,
@@ -3647,10 +3660,10 @@ fn extract_first_hard_bottom_inner(
         VertexValue::Disjunction(disj) => {
             if let Some(dv) = disj.default_vertex {
                 let dvv = arena.vertex(dv);
-                if (dvv.mat_flags & crate::graph::MAT_NO_HARD_BOTTOM) != 0 {
+                if !INCLUDE_INCOMPLETE && (dvv.mat_flags & crate::graph::MAT_NO_HARD_BOTTOM) != 0 {
                     None
                 } else {
-                    extract_first_hard_bottom_inner(
+                    extract_first_bottom_inner::<INCLUDE_INCOMPLETE>(
                         &dvv.value,
                         arena,
                         visited,
