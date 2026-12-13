@@ -1440,3 +1440,57 @@ fn an_explicit_tail_on_a_spread_is_distinct_from_a_literal_tail() {
         assert!(evaluate(&direct).has_errors(), "{direct}");
     }
 }
+
+#[test]
+fn a_shared_list_tail_cannot_accumulate_fields_from_its_elements() {
+    let src = r#"
+        schema: {
+            #Step: {name?: string, value?: string}
+            #Job: {steps!: [#Step, ...#Step]}
+        }
+        #Task: {
+            schema.#Step
+            #key!: string
+            value: "item \(#key)"
+        }
+        #Build: schema.#Job & {steps: [
+            {name: "start"},
+            {name: "a", #Task & {#key: "a"}},
+            {name: "b", #Task & {#key: "b"}},
+        ]}
+        out: schema.#Job & #Build
+    "#;
+    assert_eq!(
+        export(src)["out"]["steps"],
+        json!([
+            {"name": "start"},
+            {"name": "a", "value": "item a"},
+            {"name": "b", "value": "item b"}
+        ])
+    );
+    // The items are independent, but two values for the same item still conflict.
+    let conflicting = format!("{src}\nout: steps: [_, {{value: \"wrong\"}}, _]\n");
+    assert!(evaluate(&conflicting).has_errors());
+}
+
+#[test]
+fn list_element_order_uses_the_alias_site_for_nested_fields() {
+    let data = export(
+        r#"
+        import "encoding/yaml"
+        schema: {
+            #Step: {params?: [string]: string}
+            #Job: {steps!: [#Step, ...#Step]}
+        }
+        #Build: schema.#Job & {
+            steps: [Base & {params: {third: "C", fourth: "D"}}]
+        }
+        out: yaml.Marshal(#Build)
+        let Base = {params: {first: "A", second: "B"}}
+        "#,
+    );
+    assert_eq!(
+        data["out"],
+        "steps:\n  - params:\n      first: A\n      second: B\n      third: C\n      fourth: D\n"
+    );
+}

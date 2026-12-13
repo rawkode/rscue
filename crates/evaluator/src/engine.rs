@@ -3334,16 +3334,11 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                     ) {
                         unwrapped_evaluated = true;
                     }
-                    let expr_span = state.hir.expr(*eid).span();
-                    let encloses = c.span.file == expr_span.file
-                        && c.span.start <= expr_span.start
-                        && c.span.end >= expr_span.end;
-                    if c.span != Span::dummy() && c.span != expr_span && !encloses {
-                        for r in &mut recipes[before_r..] {
-                            r.3 = c.span;
-                            r.5 = true;
-                        }
-                    }
+                    apply_reference_span(
+                        c.span,
+                        state.hir.expr(*eid).span(),
+                        &mut recipes[before_r..],
+                    );
                     if local_spread {
                         for r in &mut recipes[before_r..] {
                             r.2 = CloseMode::DefinitionPart {
@@ -4506,6 +4501,23 @@ fn is_spread(c: &Conjunct, hir: &HirArena) -> bool {
     matches!(c.source, ConjunctSource::Expr(id) if matches!(hir.expr(id), HirExpr::PostfixOpen { .. }))
 }
 
+/// A conjunct inherited from an alias can carry the location of its
+/// reference. Keep that site for field ordering even when the conjunct
+/// comes through a vertex link. A local field still uses its own literal.
+fn apply_reference_span(
+    site: Span,
+    expr: Span,
+    recipes: &mut [(HirStructId, EnvId, CloseMode, Span, bool, bool)],
+) {
+    let encloses = site.file == expr.file && site.start <= expr.start && site.end >= expr.end;
+    if site != Span::dummy() && !encloses {
+        for (_, _, _, span, _, force_ref) in recipes {
+            *span = site;
+            *force_ref = true;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn try_unwrap_vertex_recipes<R, B, C, CD, DR>(
     vid: VertexId,
@@ -4666,6 +4678,11 @@ where
                         recipe.2 = eff_cm;
                     }
                 }
+                apply_reference_span(
+                    c.span,
+                    state.hir.expr(*eid).span(),
+                    &mut recipes[before_r2..],
+                );
                 if span != Span::dummy() {
                     for r in &mut recipes[before_r2..] {
                         if r.3.file != span.file {
@@ -7257,22 +7274,29 @@ fn merge_struct_data_into_vertex<R, B, C, CD, DR>(
             state.arena.vertex_mut(combined_vid).is_required_field =
                 existing.constraint == FieldConstraint::Required;
         } else {
-            let isolated_vid = if other_groups.is_empty() {
-                // A projection may point back into the receiver, including
-                // a field being added by a comprehension. Keep that identity
-                // until the enclosing lookup completes.
-                if (!state.inline_selections.is_empty()
-                    || state.arena.vertex(f.value).state == EvalState::StructExpanding)
-                    && cycle_detector.is_evaluating(f.value)
+            let tagged = attach_parent_groups_to_vertex(f.value, &other_groups, state, span);
+            // An embedding can still append conjuncts to this field. A
+            // parent-group lookup may return the original scalar or a
+            // cached container shared by all elements of an open list.
+            let isolated_vid =
+                if tagged != f.value && state.arena.vertex(f.value).state != EvalState::Evaluated {
+                    // Tagging a pending field already made a private copy.
+                    tagged
+                } else if (!state.inline_selections.is_empty()
+                    || state.arena.vertex(tagged).state == EvalState::StructExpanding)
+                    && cycle_detector.is_evaluating(tagged)
                 {
-                    f.value
+                    // A projection can point back into the receiver. Preserve
+                    // that identity until the enclosing lookup completes.
+                    tagged
                 } else {
-                    let isolated_v = state.arena.vertex(f.value).clone();
-                    state.arena.alloc_vertex(isolated_v)
-                }
-            } else {
-                attach_parent_groups_to_vertex(f.value, &other_groups, state, span)
-            };
+                    let field = state.arena.vertex(tagged).clone();
+                    let id = state.arena.alloc_vertex(field);
+                    if let Some(groups) = state.vertex_parent_groups.get(&tagged).cloned() {
+                        state.vertex_parent_groups.insert(id, groups);
+                    }
+                    id
+                };
             let idx = st.ensure_field(f.label, f.constraint, || isolated_vid);
             for a in &f.attrs {
                 st.push_field_attr(idx, Arc::clone(a));
