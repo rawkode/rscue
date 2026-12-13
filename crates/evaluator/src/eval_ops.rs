@@ -505,7 +505,12 @@ where
                     cycle_detector,
                     default_resolver,
                 );
-                if cycle_detector.is_visiting_struct(vid) {
+                // A selector can read a sibling while a field of that
+                // sibling is being evaluated. Only a value that contains
+                // the disjunction creates a structural cycle here.
+                if cycle_detector.is_visiting_struct(vid)
+                    && scope_contains_vertex(env, vid, &state.arena)
+                {
                     let bot = state.arena.alloc_val(
                         VertexValue::bottom(
                             BottomKind::StructuralCycle,
@@ -4602,6 +4607,18 @@ fn materialize_regular_for_disjunction_inner<R, B, C, CD, DR>(
 // ============================================================================
 // Helper Functions
 // ============================================================================
+
+fn scope_contains_vertex(env: EnvId, vertex: VertexId, arena: &EvalArena) -> bool {
+    let mut current = Some(env);
+    while let Some(id) = current {
+        let frame = arena.env(id);
+        if frame.vertex == Some(vertex) {
+            return true;
+        }
+        current = frame.parent;
+    }
+    false
+}
 
 #[inline]
 pub(crate) fn walk_env_depth(mut env: EnvId, depth: u16, arena: &EvalArena) -> Option<EnvId> {

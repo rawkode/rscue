@@ -187,3 +187,16 @@ fn embeddings_distinguish_optional_constraints_from_a_struct_value() {
         assert!(result.has_errors(), "{expr}");
     }
 }
+
+#[test]
+fn a_selector_reading_an_active_sibling_does_not_discard_a_default() {
+    for helper in ["_helper", "helper"] {
+        let data = format!("{helper}: extra: out.one + 1");
+        let value =
+            format!("out: {{*{helper} | {{}}, one: 1, enable: *true | false, if enable {{}}}}");
+        for source in [format!("{data}\n{value}"), format!("{value}\n{data}")] {
+            let value = export(&source);
+            assert_eq!(value["out"]["extra"], 2, "{source}");
+        }
+    }
+}

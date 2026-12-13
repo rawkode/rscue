@@ -9,7 +9,7 @@ use rscue_core::{
     Spanned,
 };
 use rscue_hir::{
-    HirArena, HirBinaryOp, HirComprehensionId, HirExpr, HirExprId, HirPackageId, HirStructId,
+    HirArena, HirBinaryOp, HirClause, HirComprehensionId, HirExpr, HirExprId, HirPackageId, HirStructId,
     ResolvedRef, ScopeKind,
 };
 use rscue_stdlib::{DefaultStdlibRegistry, StdlibRegistry};
@@ -4201,6 +4201,60 @@ struct PendingComp {
     root_span: Option<Span>,
 }
 
+/// Iteration needs all keys, even those added by a later comprehension.
+/// For a local source like `a.items`, defer the reader until the remaining
+/// writers of that path have run. Inspect only declarations here so this
+/// check cannot force a cyclic value or consume a default.
+fn has_pending_source_writer(pending: &[PendingComp], done: &[bool], hir: &HirArena) -> bool {
+    if pending.len() <= 1 {
+        return false;
+    }
+    let comp = hir.comprehension(pending[0].comp_id);
+    let Some(&first) = hir.clause_list(comp.clauses).first() else {
+        return false;
+    };
+    let HirClause::For { mut source, .. } = *hir.clause(first) else {
+        return false;
+    };
+    let mut path = SmallVec::<[LabelId; 4]>::new();
+    while let HirExpr::Selector { base, label, .. } = *hir.expr(source) {
+        path.push(label);
+        source = base;
+    }
+    let HirExpr::Ref {
+        reference: ResolvedRef::Field { depth: 0, label },
+        ..
+    } = *hir.expr(source)
+    else {
+        return false;
+    };
+    path.push(label);
+    pending[1..].iter().zip(&done[1..]).any(|(other, done)| {
+        !done
+            && !other.has_bottom_test
+            && writes_path(hir.comprehension(other.comp_id).body, &path, hir)
+    })
+}
+
+fn writes_path(value: HirExprId, reversed: &[LabelId], hir: &HirArena) -> bool {
+    let Some((&label, rest)) = reversed.split_last() else {
+        return true;
+    };
+    let HirExpr::Struct { struct_id, .. } = hir.expr(value) else {
+        return false;
+    };
+    hir.field_list(hir.hir_struct(*struct_id).fields)
+        .iter()
+        .any(|&id| {
+            let field = hir.field(id);
+            field.label == label
+                && hir
+                    .field_conjuncts(field.conjuncts)
+                    .iter()
+                    .any(|c| writes_path(c.value, rest, hir))
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn eval_struct_recipes_with_policies<R, B, C, CD, DR>(
     target_vid: VertexId,
@@ -4978,7 +5032,14 @@ fn expand_struct<R, B, C, CD, DR>(
         let mut ran_non_bt = false;
         let pc_len_before = pending_comps.len();
         for idx in 0..pc_len_before {
-            if comp_done[idx] || pending_comps[idx].has_bottom_test {
+            if comp_done[idx]
+                || pending_comps[idx].has_bottom_test
+                || has_pending_source_writer(
+                    &pending_comps[idx..pc_len_before],
+                    &comp_done[idx..pc_len_before],
+                    state.hir,
+                )
+            {
                 continue;
             }
             let pc_comp = pending_comps[idx].comp_id;

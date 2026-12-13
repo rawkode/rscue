@@ -548,3 +548,20 @@ fn conditional_fields_are_specific_to_the_selected_disjunct() {
         );
     }
 }
+
+#[test]
+fn iteration_includes_later_comprehension_fields() {
+    for items in ["{}", "{existing: 3}"] {
+        for producer in [
+            "if a.ready {a: items: next: 5}",
+            "for k,v in {next: 5} {a: items: (k): v}",
+        ] {
+            let input = format!(
+                "a: {{ready: true, items: {items}, results: {{}}}}\nfor k,v in a.items {{a: results: (k): v}}\n{producer}"
+            );
+            let obj = &export(&input)["a"];
+            assert_eq!(obj["results"], obj["items"], "{input}");
+            assert_eq!(obj["results"]["next"], 5);
+        }
+    }
+}
