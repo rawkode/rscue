@@ -248,7 +248,9 @@ impl UniverseSymbol {
     #[inline]
     pub fn lookup(name: &str) -> Option<Self> {
         match name {
-            "_" => Some(Self::Top),
+            // Go's test sentinel disables structural sharing but has the
+            // value of top. It imposes no constraints on the CUE data.
+            "_" | "__no_sharing" => Some(Self::Top),
             "null" => Some(Self::Null),
             "true" => Some(Self::True),
             "false" => Some(Self::False),

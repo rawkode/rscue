@@ -175,3 +175,28 @@ d: #d
         json!({"d":{"ben":[{"pos":0}],"empty":[],"both":[{"pos":0},{"pos":1}]}})
     );
 }
+
+#[test]
+fn invalid_index_types_differ_from_unresolved_selections() {
+    for index in ["_", "bool", "float", "bytes", "null", "1.0"] {
+        for subject in ["[1]", "{}"] {
+            let src = format!("x: {subject}[{index}]");
+            assert!(evaluate(&src).has_errors(), "{src}");
+        }
+    }
+    for expr in ["[1][int]", "{}[string]", "[1][0|1]", "_[null]"] {
+        let result = evaluate(&format!("x: {expr}"));
+        assert!(!result.has_errors(), "{expr}");
+        assert!(export_json(&result.value).is_err());
+    }
+}
+
+#[test]
+fn builtin_package_names_are_checked_before_field_lookup() {
+    let bad = evaluate("import \"x/y\"\nx: [y]");
+    assert!(bad.has_errors());
+    let unresolved = evaluate("import \"list\"\nx: list.max");
+    assert!(!unresolved.has_errors());
+    assert!(export_json(&unresolved.value).is_err());
+    assert_eq!(export("x: 2 & __no_sharing"), json!({"x":2}));
+}

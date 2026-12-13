@@ -1262,11 +1262,10 @@ where
                     )
                 }
                 None => state.arena.alloc_val(
-                    VertexValue::bottom(
-                        BottomKind::EvalError,
-                        format!("undefined symbol '{sym_name}' in package '{import_path}'"),
+                    VertexValue::Bottom(BottomPayload::optional_miss(
+                        format!("undefined field '{sym_name}' in package '{import_path}'"),
                         span,
-                    ),
+                    )),
                     span,
                 ),
             }
@@ -1670,6 +1669,28 @@ where
     }
     if let VertexValue::Bottom(b) = ival {
         return state.arena.alloc_val(VertexValue::Bottom(b), span);
+    }
+
+    // An index that might become a string or integer remains deferred.
+    // A bare top or a known, incompatible type is an invalid index even
+    // in partial evaluation. An incomplete base must still defer first.
+    if matches!(bval, VertexValue::Struct(_) | VertexValue::List(_))
+        && matches!(
+            ival,
+            VertexValue::Top
+                | VertexValue::Bool(_)
+                | VertexValue::Bytes { .. }
+                | VertexValue::Float { .. }
+        )
+    {
+        return state.arena.alloc_val(
+            VertexValue::bottom(
+                BottomKind::EvalError,
+                format!("invalid index (invalid type {})", kind_label(&ival)),
+                span,
+            ),
+            span,
+        );
     }
 
     match bval {
@@ -4820,6 +4841,13 @@ fn eval_import<R: StdlibRegistry>(
             {
                 match entry {
                     crate::graph::ResolvedImportEntry::Stdlib(path) => {
+                        if !state.stdlib.has_package(path) {
+                            return VertexValue::bottom(
+                                BottomKind::EvalError,
+                                format!("builtin package {path:?} undefined"),
+                                imp.span,
+                            );
+                        }
                         return VertexValue::Builtin(BuiltinTarget::StdlibPkg {
                             import_path: path.clone(),
                         });
