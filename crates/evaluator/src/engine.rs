@@ -4046,6 +4046,9 @@ where
 // ============================================================================
 
 struct PendingEmb {
+    /// An ellipsis in this literal opens the shared pre-v0.18 boundary,
+    /// without affecting closed values in other conjuncts.
+    open_literal: bool,
     expr: HirExprId,
     env: EnvId,
     close_mode: CloseMode,
@@ -4309,6 +4312,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
         // 1. Expand pending embeddings
         while emb_idx < pending_embs.len() {
             let emb = PendingEmb {
+                open_literal: pending_embs[emb_idx].open_literal,
                 expr: pending_embs[emb_idx].expr,
                 env: pending_embs[emb_idx].env,
                 close_mode: pending_embs[emb_idx].close_mode,
@@ -4395,7 +4399,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                         // Its own set must not exclude fields introduced by another
                         // embedding or by a comprehension in the same literal.
                         (_, CloseMode::RecursiveClosed { .. } | CloseMode::InheritedClosed { .. })
-                            if allow_sib && emb.owner_cs.is_some() && !emb_is_and => (
+                            if allow_sib && (emb.owner_cs.is_some() || emb.open_literal) && !emb_is_and => (
                             CloseMode::InheritedChildren { allow_embedding_siblings: true },
                             state.arena.env(emb.env).closed_group.or(Some(emb.env)),
                         ),
@@ -5688,6 +5692,7 @@ fn install_hir_struct<R, B, C, CD, DR>(
 
     for &emb_expr in state.hir.expr_list(st_hir.embeddings) {
         embs_out.push(PendingEmb {
+            open_literal: st_hir.has_ellipsis,
             expr: emb_expr,
             env: struct_env,
             close_mode: child_cm,

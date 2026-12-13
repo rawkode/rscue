@@ -314,3 +314,30 @@ fn protobuf_conversion_checks_dependencies_before_writing() {
             .contains("count?: int32")
     );
 }
+
+#[test]
+fn legacy_embedding_opens_only_the_literal_with_an_ellipsis() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    std::fs::create_dir(cwd.join("cue.mod")).unwrap();
+    std::fs::write(
+        cwd.join("cue.mod/module.cue"),
+        "module: \"example.org/legacy\"\nlanguage: version: \"v0.15.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(cwd.join("data.json"), r#"{"kind":"test","extra":2}"#).unwrap();
+    let schema = cwd.join("defs.cue");
+    let vet = || run(cwd, &["vet", "-d", "#Object", "defs.cue", "data.json"]);
+    std::fs::write(&schema, "#Base: kind: string\n#Object: {#Base, ...}\n").unwrap();
+    success(vet());
+    std::fs::write(&schema, "#Base: kind: string\n#Object: {#Base} & {...}\n").unwrap();
+    assert!(!vet().status.success());
+    std::fs::write(&schema, "#Base: kind: string\n#Object: {#Base..., ...}\n").unwrap();
+    assert!(!vet().status.success());
+    std::fs::write(
+        &schema,
+        "@experiment(explicitopen)\n#Base: kind: string\n#Object: {#Base..., ...}\n",
+    )
+    .unwrap();
+    success(vet());
+}

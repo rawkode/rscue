@@ -393,7 +393,11 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
                 for exp in self.arena.str(attr.body).split(',').map(str::trim) {
                     match exp {
                         "openlists" => self.open_lists = true,
-                        "aliasv2" => self.config.allow_prefix_alias = false,
+                        "aliasv2" => {
+                            self.config.allow_prefix_alias = false;
+                            self.config.allow_postfix_alias = true;
+                        }
+                        "explicitopen" => self.config.allow_postfix_ellipsis = true,
                         _ => {}
                     }
                 }
@@ -881,7 +885,7 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
         if !self.config.allow_postfix_alias {
             self.error(
                 tilde.span,
-                "postfix alias syntax (~X) is disabled by parser configuration",
+                "postfix alias requires language version v0.18.0 or @experiment(aliasv2)",
             );
         }
 
@@ -1499,8 +1503,14 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
                 TokenKind::LParen => {
                     x = self.parse_call(x);
                 }
-                TokenKind::Ellipsis if self.config.allow_postfix_ellipsis => {
+                TokenKind::Ellipsis => {
                     let ell = self.bump();
+                    if !self.config.allow_postfix_ellipsis {
+                        self.error(
+                            ell.span,
+                            "postfix ... operator requires language version v0.18.0 or @experiment(explicitopen)",
+                        );
+                    }
                     let span = self.arena.expr(x).span().merge(ell.span);
                     x = self.arena.alloc_expr(Expr::Postfix {
                         op: PostfixOp::Ellipsis,

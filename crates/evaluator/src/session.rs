@@ -390,7 +390,18 @@ impl CueEvaluator {
                 &mut version_cache,
             );
             legacy.push(allow_legacy);
-            let config = ParserConfig { allow_prefix_alias: allow_legacy, ..ParserConfig::default() };
+            // For a library caller with no version policy the parser still
+            // accepts both generations of syntax. An explicit older version
+            // needs the file's experiment opt-in for postfix syntax.
+            let unrestricted = pkg.module_root.is_none()
+                && options.language_version_override.is_none()
+                && options.fallback_language_version.is_none();
+            let config = ParserConfig {
+                allow_prefix_alias: allow_legacy,
+                allow_postfix_alias: !allow_legacy || unrestricted,
+                allow_postfix_ellipsis: !allow_legacy || unrestricted,
+                ..ParserConfig::default()
+            };
             for lf in &pkg.files {
                 if seen_file_ids.insert(lf.file_id) {
                     unique_file_ids.push((lf.file_id, config));
