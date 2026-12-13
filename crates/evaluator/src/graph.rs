@@ -1323,7 +1323,7 @@ pub struct EvalArena {
     pub envs: VecArena<EnvId, EnvFrame>,
     pub regex_cache: RegexCache,
     /// Schema checks currently evaluating a subject, for cycle detection.
-    pub(crate) active_matches: SmallVec<[(crate::schema_match::Rule, VertexId); 4]>,
+    pub(crate) active_matches: SmallVec<[(crate::schema_match::Rule, Span, VertexId); 4]>,
 }
 
 impl Clone for EvalArena {

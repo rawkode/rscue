@@ -31,6 +31,7 @@ pub(crate) enum Rule {
 pub(crate) struct SchemaValidator {
     description: Box<str>,
     rule: Rule,
+    origin: Span,
 }
 
 impl ValidatorConstraint for SchemaValidator {
@@ -102,6 +103,7 @@ pub(crate) fn constraint(
     VertexValue::Validator(vec![Arc::new(SchemaValidator {
         description: source.unwrap_or(symbol.canonical_name()).into(),
         rule,
+        origin: span,
     })])
 }
 
@@ -146,6 +148,59 @@ pub(crate) fn pending_error(value: &VertexValue) -> Option<&BottomPayload> {
     })
 }
 
+// An inline schema can be instantiated again with fresh rule and vertex IDs.
+// Compare the input declarations and immediately available data. Inspecting
+// descendants would both force lazy fields and observe changes caused by the
+// probe itself. A recursive schema may visit distinct children of one shape.
+fn same_subject(old: &VertexValue, new: &VertexValue, arena: &EvalArena) -> bool {
+    let same_slot = |lhs: VertexId, rhs: VertexId| {
+        if lhs == rhs {
+            return true;
+        }
+        let (x, y) = (arena.vertex(lhs), arena.vertex(rhs));
+        x.span == y.span
+            && x.origin_structs == y.origin_structs
+            && match (&x.value, &y.value) {
+                (a, b) if a.is_concrete_scalar() || b.is_concrete_scalar() => {
+                    a.is_concrete_scalar()
+                        && b.is_concrete_scalar()
+                        && vertex_values_structurally_equal(a, b, arena, &CueNumericOps::default())
+                            == Some(true)
+                }
+                (VertexValue::List(a), VertexValue::List(b)) => a.elems.len() == b.elems.len(),
+                _ => std::mem::discriminant(&x.value) == std::mem::discriminant(&y.value),
+            }
+    };
+    match (old, new) {
+        (VertexValue::Struct(a), VertexValue::Struct(b)) => {
+            Arc::ptr_eq(a, b)
+                || (!a.origin_structs.is_empty()
+                    && a.origin_structs == b.origin_structs
+                    && a.fields.len() == b.fields.len()
+                    && a.fields.iter().all(|field| {
+                        b.get_field(field.label).is_some_and(|other| {
+                            field.constraint == other.constraint
+                                && same_slot(field.value, other.value)
+                        })
+                    }))
+        }
+        (VertexValue::List(a), VertexValue::List(b)) => {
+            Arc::ptr_eq(a, b)
+                || (a.is_open == b.is_open
+                    && a.open_elem == b.open_elem
+                    && a.elems.len() == b.elems.len()
+                    && a.elems
+                        .iter()
+                        .zip(&b.elems)
+                        .all(|(&lhs, &rhs)| same_slot(lhs, rhs)))
+        }
+        (x, y) if x.is_concrete_scalar() && y.is_concrete_scalar() => {
+            vertex_values_structurally_equal(x, y, arena, &CueNumericOps::default()) == Some(true)
+        }
+        _ => false,
+    }
+}
+
 impl SchemaValidator {
     pub(crate) fn check(
         &self,
@@ -155,20 +210,12 @@ impl SchemaValidator {
     ) -> Result<(), ValidatorError> {
         let arena = ctx.arena();
         let mut repeating = false;
-        for &(rule, subject) in &arena.active_matches {
-            if rule != self.rule {
+        for &(rule, origin, subject) in &arena.active_matches {
+            if rule != self.rule && (self.origin == Span::dummy() || origin != self.origin) {
                 continue;
             }
             let old = &arena.vertex(subject).value;
-            let same = match (old, value) {
-                (VertexValue::Struct(a), VertexValue::Struct(b)) => Arc::ptr_eq(a, b),
-                (VertexValue::List(a), VertexValue::List(b)) => Arc::ptr_eq(a, b),
-                _ => {
-                    vertex_values_structurally_equal(old, value, arena, &CueNumericOps::default())
-                        == Some(true)
-                }
-            };
-            if same {
+            if same_subject(old, value, arena) {
                 // For matchN, one nested evaluation can still make progress
                 // through non-recursive alternatives. A second re-entry on
                 // the same subject cannot establish a match by itself.
@@ -192,7 +239,9 @@ impl SchemaValidator {
             _ => {}
         }
         let subject = ctx.arena_mut().alloc_val(data, span);
-        ctx.arena_mut().active_matches.push((self.rule, subject));
+        ctx.arena_mut()
+            .active_matches
+            .push((self.rule, self.origin, subject));
         let result = self.probe(subject, span, ctx);
         ctx.arena_mut().active_matches.pop();
         result

@@ -283,3 +283,33 @@ fn deep_list_expressions_finish_on_the_evaluator_worker() {
     source.push_str("_step300: 0\n");
     assert_eq!(export(&source), json!({"out":300}));
 }
+
+#[test]
+fn recreating_a_validator_does_not_hide_a_recursive_subject() {
+    for validator in ["matchN(1, [_schema])", "matchIf(_, _schema, _)"] {
+        let result = evaluate(&format!("_schema: {{#x: {validator}, #x: {{}}}}\n_schema"));
+        let errors = result.value.collect_errors();
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message.contains("does not satisfy match")),
+            "{errors:?}"
+        );
+    }
+}
+
+#[test]
+fn validators_check_every_distinct_recursive_child() {
+    for schema in [
+        "matchN(1, [{next?: #Node, value?: int}])",
+        "matchIf(_, {next?: #Node, value?: int}, _)",
+    ] {
+        let source = format!("#Node: {schema}\nout: #Node & {{ next: next: next: value: 7 }}");
+        assert_eq!(
+            export(&source),
+            json!({"out":{"next":{"next":{"next":{"value":7}}}}})
+        );
+        let invalid = source.replace("value: 7", "value: false");
+        assert!(evaluate(&invalid).has_errors(), "{invalid}");
+    }
+}
