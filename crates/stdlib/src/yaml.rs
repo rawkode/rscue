@@ -368,7 +368,10 @@ impl<'a, R: Record> YamlParser<'a, R> {
                             }
                             self.pos += 1;
                         }
-                        tag = Some(self.src[start..self.pos].to_string());
+                        let Some(uri) = self.src[start + 1..self.pos].strip_suffix('>') else {
+                            return Err(self.err("unterminated tag URI"));
+                        };
+                        tag = Some(uri.to_owned());
                     } else {
                         while let Some(b) = self.peek() {
                             if matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b',' | b'[' | b']' | b'{' | b'}') {
@@ -418,6 +421,14 @@ impl<'a, R: Record> YamlParser<'a, R> {
         }
 
         self.records.value(self.src, self.pos);
+        // A quoted first key starts a mapping just as a plain key does.
+        // Check before consuming properties belonging to the key.
+        if ctx == NodeCtx::Block
+            && self.starts_quoted_or_tagged_key()
+            && self.line_is_block_mapping()
+        {
+            return self.parse_block_map(self.current_col());
+        }
         let (tag, anchor) = self.parse_properties()?;
 
         if ctx == NodeCtx::Block {
@@ -425,6 +436,20 @@ impl<'a, R: Record> YamlParser<'a, R> {
             if self.peek().is_some_and(|b| b == b'\r' || b == b'\n') && (tag.is_some() || anchor.is_some()) {
                 self.skip_newline();
                 self.skip_blank_and_comment_lines()?;
+                // Anchor/tag-only lines introduce the next indented node.
+                // A sibling at a lower indentation must stay with the caller.
+                if self.at_eof()
+                    || self.starts_doc_marker(b"---")
+                    || self.starts_doc_marker(b"...")
+                    || self.line_indent()? < min_indent
+                {
+                    let empty = apply_tag(tag.as_deref(), MaterializedValue::Null, false, self)?;
+                    if let Some(name) = anchor {
+                        self.anchors.insert(name, empty.clone());
+                    }
+                    return Ok(empty);
+                }
+                self.skip_spaces();
             }
         } else {
             self.skip_flow_ws();
@@ -450,6 +475,9 @@ impl<'a, R: Record> YamlParser<'a, R> {
         }
 
         let val = match self.peek() {
+            Some(b'"' | b'\'') if ctx == NodeCtx::Block && self.line_is_block_mapping() => {
+                self.parse_block_map(self.current_col())?
+            }
             Some(b'[') => self.parse_flow_seq()?,
             Some(b'{') => self.parse_flow_map()?,
             Some(b'"') => {
@@ -467,8 +495,7 @@ impl<'a, R: Record> YamlParser<'a, R> {
             _ => {
                 if ctx == NodeCtx::Flow {
                     let raw = self.parse_plain_scalar_flow()?;
-                    let base = interpret_plain_scalar(&raw)?;
-                    apply_tag(tag.as_deref(), base, false, self)?
+                    self.plain_value(tag.as_deref(), raw)?
                 } else {
                     self.parse_block_value(min_indent, tag.as_deref())?
                 }
@@ -508,8 +535,43 @@ impl<'a, R: Record> YamlParser<'a, R> {
 
         // Plain scalar (possibly multiline).
         let raw = self.parse_plain_scalar_block(min_indent)?;
-        let base = interpret_plain_scalar(&raw)?;
-        apply_tag(tag, base, false, self)
+        self.plain_value(tag, raw)
+    }
+
+    fn plain_value(
+        &self,
+        tag: Option<&str>,
+        raw: String,
+    ) -> Result<MaterializedValue, ValidatorError> {
+        // Apply explicit tags to the spelling. For example !!str 0123 is
+        // the four character string, even where plain 0123 is an octal.
+        if tag.is_none() || tag == Some("!") {
+            return interpret_plain_scalar(&raw);
+        }
+        apply_tag(tag, MaterializedValue::string(raw), false, self)
+    }
+
+    fn starts_quoted_or_tagged_key(&self) -> bool {
+        matches!(self.peek(), Some(b'"' | b'\''))
+            || self.src[self.pos..].starts_with("!!str ")
+            || self.src[self.pos..].starts_with("!!merge ")
+    }
+
+    fn mapping_key(&mut self, ctx: NodeCtx) -> Result<(String, bool), ValidatorError> {
+        let tag = if self.peek() == Some(b'!') {
+            self.parse_properties()?.0
+        }else{None};
+        let plain = self.peek()==Some(b'<');
+        let key=match ctx{
+            NodeCtx::Block=>self.parse_block_map_key()?,
+            NodeCtx::Flow=>self.parse_flow_map_key()?,
+        };
+        let merge = key=="<<" && match tag.as_deref(){
+            None=>plain,
+            Some("!!merge"|"tag:yaml.org,2002:merge")=>true,
+            _=>false,
+        };
+        Ok((key,merge))
     }
 
     fn is_seq_entry_start(&self) -> bool {
@@ -639,7 +701,7 @@ impl<'a, R: Record> YamlParser<'a, R> {
     }
 
     fn parse_block_map(&mut self, map_indent: usize) -> Result<MaterializedValue, ValidatorError> {
-        let mut st = MaterializedStruct::new();
+        let mut st = Mapping::default();
         let mut first = true;
         loop {
             if !first {
@@ -668,7 +730,7 @@ impl<'a, R: Record> YamlParser<'a, R> {
             }
 
             let start = self.pos;
-            let key = self.parse_block_map_key()?;
+            let (key, merge) = self.mapping_key(NodeCtx::Block)?;
             self.records.key(&key, start);
             self.skip_spaces();
             if self.peek() != Some(b':') {
@@ -708,13 +770,9 @@ impl<'a, R: Record> YamlParser<'a, R> {
             };
 
             self.records.end();
-            if key == "<<" {
-                apply_merge_key(&mut st, val)?;
-            } else {
-                insert_map_field(&mut st, key, val)?;
-            }
+            st.insert(key, val, merge)?;
         }
-        Ok(MaterializedValue::Struct(st))
+        Ok(MaterializedValue::Struct(st.value))
     }
 
     fn parse_block_map_key(&mut self) -> Result<String, ValidatorError> {
@@ -807,18 +865,18 @@ impl<'a, R: Record> YamlParser<'a, R> {
 
     fn parse_flow_map(&mut self) -> Result<MaterializedValue, ValidatorError> {
         self.pos += 1; // '{'
-        let mut st = MaterializedStruct::new();
+        let mut st = Mapping::default();
         loop {
             self.skip_flow_ws();
             if self.peek() == Some(b'}') {
                 self.pos += 1;
-                return Ok(MaterializedValue::Struct(st));
+                return Ok(MaterializedValue::Struct(st.value));
             }
             if self.at_eof() {
                 return Err(self.err("unterminated flow mapping '{'"));
             }
             let start = self.pos;
-            let key_val = self.parse_flow_map_key()?;
+            let (key_val, merge) = self.mapping_key(NodeCtx::Flow)?;
             self.records.key(&key_val, start);
             self.skip_flow_ws();
             let val = if self.peek() == Some(b':') {
@@ -833,17 +891,13 @@ impl<'a, R: Record> YamlParser<'a, R> {
                 MaterializedValue::Null
             };
             self.records.end();
-            if key_val == "<<" {
-                apply_merge_key(&mut st, val)?;
-            } else {
-                insert_map_field(&mut st, key_val, val)?;
-            }
+            st.insert(key_val, val, merge)?;
             self.skip_flow_ws();
             match self.peek() {
                 Some(b',') => self.pos += 1,
                 Some(b'}') => {
                     self.pos += 1;
-                    return Ok(MaterializedValue::Struct(st));
+                    return Ok(MaterializedValue::Struct(st.value));
                 }
                 _ => return Err(self.err("expected ',' or '}' in flow mapping")),
             }
@@ -1278,20 +1332,38 @@ fn value_to_map_key(v: &MaterializedValue) -> Result<String, ValidatorError> {
     }
 }
 
-fn insert_map_field(
-    st: &mut MaterializedStruct,
-    key: String,
-    val: MaterializedValue,
-) -> Result<(), ValidatorError> {
-    if let Some((_, existing)) = st.fields.get(&key) {
-        let unified = unify_values(existing, &val)?;
-        let info = rscue_core::value::FieldInfo::regular(key.clone());
-        st.fields.insert(key, (info, unified));
-    } else {
-        let info = rscue_core::value::FieldInfo::regular(key.clone());
-        st.fields.insert(key, (info, val));
+/// Ordinary duplicate keys unify as CUE declarations. Starting at a
+/// merge key, CUE applies entries in source order with replacement. A
+/// sequence forming a single merge uses the first mapping for each key.
+#[derive(Default)]
+struct Mapping {
+    value: MaterializedStruct,
+    merged: bool,
+}
+
+impl Mapping {
+    fn insert(
+        &mut self,
+        key: String,
+        mut val: MaterializedValue,
+        merge: bool,
+    ) -> Result<(), ValidatorError> {
+        if merge {
+            self.merged = true;
+            let mut inherited = MaterializedStruct::new();
+            apply_merge_key(&mut inherited, val)?;
+            self.value.fields.extend(inherited.fields);
+            return Ok(());
+        }
+        if !self.merged
+            && let Some((_, existing)) = self.value.fields.get(&key)
+        {
+            val = unify_values(existing, &val)?;
+        }
+        let info = rscue_core::FieldInfo::regular(key.clone());
+        self.value.fields.insert(key, (info, val));
+        Ok(())
     }
-    Ok(())
 }
 
 fn apply_merge_key(st: &mut MaterializedStruct, val: MaterializedValue) -> Result<(), ValidatorError> {
@@ -1334,15 +1406,10 @@ fn apply_tag(
             other => Ok(other),
         },
         "!!null" | "tag:yaml.org,2002:null" => Ok(MaterializedValue::Null),
-        "!!bool" | "tag:yaml.org,2002:bool" => match val {
-            MaterializedValue::Bool(_) => Ok(val),
-            MaterializedValue::String(Some(ref s)) => match s.as_str() {
-                "true" | "True" | "TRUE" => Ok(MaterializedValue::bool(true)),
-                "false" | "False" | "FALSE" => Ok(MaterializedValue::bool(false)),
-                _ => Err(parser.err(format!("invalid !!bool value {s:?}"))),
-            },
-            _ => Err(parser.err("invalid !!bool value")),
-        },
+        "!!bool" | "tag:yaml.org,2002:bool" => Ok(MaterializedValue::bool(matches!(
+            val.as_str(),
+            Some("true" | "True" | "TRUE")
+        ))),
         "!!int" | "tag:yaml.org,2002:int" => match val {
             MaterializedValue::Int(_) => Ok(val),
             MaterializedValue::String(Some(ref s)) => parse_yaml_int(s)
@@ -1354,14 +1421,16 @@ fn apply_tag(
             // CUE decodes !!float on an integer literal as "number & n".
             // This preserves its integer spelling and type, including YAML octals.
             MaterializedValue::Float(_) | MaterializedValue::Int(Some(_)) => Ok(val),
-            MaterializedValue::String(Some(ref s)) => parse_yaml_float(s)
-                .map(|f| MaterializedValue::Float(Some(f)))
+            MaterializedValue::String(Some(ref s)) => parse_yaml_int(s)
+                .map(|i| MaterializedValue::Int(Some(i)))
+                .or_else(|| parse_yaml_float(s).map(|f| MaterializedValue::Float(Some(f))))
                 .ok_or_else(|| parser.err(format!("invalid !!float value {s:?}"))),
             _ => Err(parser.err("invalid !!float value")),
         },
         "!!binary" | "tag:yaml.org,2002:binary" => {
             let s = match val {
                 MaterializedValue::String(Some(s)) => s,
+                MaterializedValue::Null => String::new(),
                 _ => return Err(parser.err("!!binary expects base64 string")),
             };
             let cleaned: String = s.chars().filter(|c| !c.is_whitespace()).collect();
@@ -1370,7 +1439,8 @@ fn apply_tag(
                 .map_err(|e| parser.err(format!("invalid !!binary base64: {e}")))?;
             Ok(MaterializedValue::bytes(decoded))
         }
-        _ => Ok(val),
+        "!" | "!!timestamp" | "tag:yaml.org,2002:timestamp" => Ok(val),
+        _ => Err(parser.err(format!("cannot unmarshal tag {tag:?}"))),
     }
 }
 
@@ -1492,7 +1562,9 @@ mod tests {
         );
         assert_eq!(
             marshal_yaml(&value).unwrap(),
-            format!("{medium_key}: 2025-05-01\n\"{long_key}\": \"on\"\nkey:part: \"a\\0\\x85\u{2028}\u{2029}z\"\n")
+            format!(
+                "{medium_key}: \"2025-05-01\"\n\"{long_key}\": \"on\"\nkey:part: \"a\\0\\x85\u{2028}\u{2029}z\"\n"
+            )
         );
     }
 }

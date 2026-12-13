@@ -2255,3 +2255,41 @@ quoted: 45 @yaml(,tag="!!str")
     let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(data["x"], "foo");
 }
+
+#[test]
+fn yaml_strings_resembling_timestamps_and_merge_keys_are_unambiguous() {
+    use rscue_core::{MaterializedStruct, MaterializedValue, ValueView};
+    use rscue_export::{Exporter, YamlExporter};
+    use rscue_stdlib::yaml::{marshal_yaml, unmarshal_yaml};
+
+    let value = MaterializedValue::Struct(
+        MaterializedStruct::new()
+            .with_field("<<", MaterializedValue::string("<<"))
+            .with_field("date", MaterializedValue::string("2025-05-01"))
+            .with_field("time", MaterializedValue::string("2026-12-13T12:34:56Z"))
+            .with_field("short", MaterializedValue::string("2026-1-2"))
+            .with_field("f", MaterializedValue::string("t")),
+    );
+    // CUE v0.18.0 keeps these values as strings for readers that
+    // support implicit merge keys, dates or YAML 1.1 booleans.
+    let expected = concat!(
+        "\"<<\": \"<<\"\n",
+        "date: \"2025-05-01\"\n",
+        "time: \"2026-12-13T12:34:56Z\"\n",
+        "short: \"2026-1-2\"\n",
+        "\"f\": \"t\"\n",
+    );
+    for encoded in [
+        YamlExporter::default().export_to_string(&value).unwrap(),
+        marshal_yaml(&value).unwrap(),
+    ] {
+        assert_eq!(encoded, expected);
+        let roundtrip = unmarshal_yaml(encoded.as_bytes()).unwrap();
+        for key in ["<<", "date", "time", "short", "f"] {
+            assert_eq!(
+                roundtrip.lookup_field(key).and_then(|v| v.as_str()),
+                value.lookup_field(key).unwrap().as_str()
+            );
+        }
+    }
+}

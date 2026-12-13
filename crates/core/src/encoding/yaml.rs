@@ -9,10 +9,10 @@ pub enum YamlScalarStyle {
 
 /// Returns whether YAML syntax or an implicitly typed keyword requires quoting.
 ///
-/// Both encoders check numbers lexically. The streaming exporter also
-/// checks timestamps and single-letter YAML 1.1 booleans.
+/// Both encoders guard against implicit numeric, date, boolean and
+/// merge-key interpretation by YAML readers.
 pub fn yaml_needs_quotes(s: &str, is_key: bool, style: YamlScalarStyle) -> bool {
-    if s.is_empty() {
+    if s.is_empty() || s == "<<" {
         return true;
     }
     let bytes = s.as_bytes();
@@ -28,7 +28,6 @@ pub fn yaml_needs_quotes(s: &str, is_key: bool, style: YamlScalarStyle) -> bool 
     match style {
         YamlScalarStyle::Export => {
             if s.len() > 512
-                || s == "<<"
                 || matches!(first, b' ' | b'\t')
                 || matches!(bytes[bytes.len() - 1], b' ' | b'\t')
             {
@@ -86,8 +85,8 @@ pub fn yaml_needs_quotes(s: &str, is_key: bool, style: YamlScalarStyle) -> bool 
                 spellings.contains(&s)
             }
         })
-        || (export && matches!(s, "f" | "t" | "F" | "T"))
-        || looks_like_yaml_number_or_timestamp(s, export)
+        || matches!(s, "f" | "t" | "F" | "T")
+        || looks_like_yaml_number_or_timestamp(s)
 }
 
 // The exporter quotes every case variant, while marshal uses YAML keyword spellings.
@@ -107,17 +106,18 @@ const TYPED_KEYWORDS: [[&str; 3]; 13] = [
     [".nan", ".NaN", ".NAN"],
 ];
 
-fn looks_like_yaml_number_or_timestamp(s: &str, timestamps: bool) -> bool {
+fn looks_like_yaml_number_or_timestamp(s: &str) -> bool {
     let bytes = s.as_bytes();
     if bytes.is_empty() {
         return false;
     }
 
-    // YAML timestamp prefix: YYYY-MM... (4 digits + '-')
-    if timestamps
-        && bytes.len() >= 5
-        && bytes[0..4].iter().all(u8::is_ascii_digit)
+    // Other YAML readers can turn a date-like string into a date or
+    // timestamp. Quote even short forms such as 2026-1-2 or 2026-01.
+    if bytes.len() >= 6
         && bytes[4] == b'-'
+        && bytes[5].is_ascii_digit()
+        && bytes[..4].iter().all(u8::is_ascii_digit)
     {
         return true;
     }

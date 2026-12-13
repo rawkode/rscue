@@ -1377,7 +1377,7 @@ fn open_list_and_yaml_plain_scalar_parity() {
              c: :foo\n\
              d: \"- bar\"\n\
              e: \"-\"\n\
-             f: \"-123\"\n\
+             \"f\": \"-123\"\n\
              g: \": bar\"\n\
              h: \"? bar\"\n"
         )
