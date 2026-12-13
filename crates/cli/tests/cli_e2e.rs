@@ -1149,3 +1149,36 @@ fn unresolved_struct_comprehensions_block_concrete_data_only() {
         serde_json::json!({"result":{"known":42}})
     );
 }
+
+#[test]
+fn command_diagnostics_use_relative_paths_and_expression_offsets() {
+    let dir = FixtureDir::new("diagnostic-locations");
+    dir.write(
+        "pkg/main.cue",
+        "package demo\na: 1\n_rscue_eval_expr_0: 5\n",
+    );
+    for (expr, line, column) in [
+        ("missing", 1, 1),
+        ("a + missing", 1, 5),
+        ("\"λ\" + missing", 1, 8),
+        ("a +\n  missing", 2, 3),
+    ] {
+        let out = run_rscue(dir.path(), &["-C", "pkg", "eval", "-e", expr, "main.cue"]);
+        assert!(!out.status.success(), "{expr}");
+        let text = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(
+            text,
+            format!("reference \"missing\" not found:\n    --expression:{line}:{column}\n")
+        );
+    }
+    dir.write(
+        "pkg/main.cue",
+        "package demo\nimport unused \"strings\"\na: 1\n",
+    );
+    let out = run_rscue(dir.path(), &["-C", "pkg", "export", "."]);
+    assert!(!out.status.success());
+    assert_eq!(
+        out.stderr,
+        b"imported and not used: \"strings\" as unused:\n    ./main.cue:2:8\n"
+    );
+}

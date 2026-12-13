@@ -1,5 +1,8 @@
 //! Rich source-snippet diagnostic rendering and value validation collectors.
 
+mod command;
+pub(crate) use command::CommandRenderer;
+
 use std::fmt;
 
 use rscue_core::{

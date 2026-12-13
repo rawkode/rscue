@@ -34,9 +34,6 @@ pub fn run_and_exit() -> ! {
 }
 
 fn run_process(mode: ExecutionMode) -> i32 {
-    let use_color =
-        std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
-    let renderer = RichDiagnosticRenderer::new().with_color(use_color);
     let mut stdout = StdoutSink::new();
     let mut stderr = StderrSink::new();
     let cwd = match std::env::current_dir() {
@@ -55,7 +52,7 @@ fn run_process(mode: ExecutionMode) -> i32 {
         true,
         &mut stdout,
         &mut stderr,
-        &renderer,
+        None,
     )
 }
 
@@ -79,7 +76,7 @@ where
         allow_set_cwd,
         stdout,
         stderr,
-        renderer,
+        Some(renderer),
     )
 }
 
@@ -90,7 +87,7 @@ fn dispatch<I, T>(
     allow_set_cwd: bool,
     stdout: &mut dyn OutputSink,
     stderr: &mut dyn OutputSink,
-    renderer: &dyn traits::DiagnosticRenderer,
+    renderer: Option<&dyn traits::DiagnosticRenderer>,
 ) -> i32
 where
     I: IntoIterator<Item = T>,
@@ -169,7 +166,9 @@ where
                 ),
             );
             let mut buf = String::new();
-            let _ = renderer.render(&diag, &empty_sm, &mut buf);
+            let _ = renderer
+                .unwrap_or(&RichDiagnosticRenderer::new())
+                .render(&diag, &empty_sm, &mut buf);
             let _ = stderr.write_str(&buf);
             let _ = stderr.flush();
             return 1;
@@ -180,7 +179,19 @@ where
     };
 
     let cmd = build_command(cli);
-    let mut ctx = CliContext::new(effective_dir, stdout, stderr, renderer);
+    let terminal = renderer.is_none() && std::io::stderr().is_terminal();
+    let process_renderer = diag::CommandRenderer {
+        cwd: &effective_dir,
+        terminal,
+        rich: RichDiagnosticRenderer::new()
+            .with_color(terminal && std::env::var_os("NO_COLOR").is_none()),
+    };
+    let mut ctx = CliContext::new(
+        effective_dir.clone(),
+        stdout,
+        stderr,
+        renderer.unwrap_or(&process_renderer),
+    );
 
     match cmd.execute_with_mode(&mut ctx, mode) {
         Ok(code) => code,

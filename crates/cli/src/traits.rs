@@ -5,7 +5,6 @@ use std::path::PathBuf;
 
 use rscue_core::{Diagnostic, DynSourceMap, rawarg};
 use rscue_export::{ExportError, FormatWriter};
-use rscue_loader::import_path::relative_path;
 
 use crate::error::CliError;
 
@@ -102,32 +101,7 @@ impl<'a> CliContext<'a> {
             return Ok(());
         }
         let mut buf = String::new();
-        for diag in diags {
-            if diag.message == "expected 'EOF', found '}'"
-                && let Some(file) = source_map.dyn_file(diag.span.file)
-            {
-                let path = rawarg::path(file.path());
-                let path = path.as_ref();
-                let relative = relative_path(&self.work_dir, path);
-                let path = relative.as_deref().unwrap_or(path);
-                let prefix = if path.is_absolute() || path.starts_with("..") {
-                    ""
-                } else {
-                    "./"
-                };
-                let pos = file.line_col(diag.span.start);
-                let _ = writeln!(
-                    &mut buf as &mut dyn fmt::Write,
-                    "{}:\n    {prefix}{}:{}:{}",
-                    diag.message,
-                    rawarg::decode(path.as_os_str()),
-                    pos.line,
-                    pos.col
-                );
-            } else if self.diag_renderer.render(diag, source_map, &mut buf).is_err() {
-                break;
-            }
-        }
+        let _ = self.diag_renderer.render_all(diags, source_map, &mut buf);
         if !buf.is_empty() {
             self.stderr.write_str(&buf)?;
             self.stderr.flush()?;
