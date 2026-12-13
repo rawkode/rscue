@@ -1050,6 +1050,11 @@ impl AstArena {
         self.attrs.get(id)
     }
 
+    /// Parsed attributes in allocation order.
+    pub fn attrs(&self) -> &[Attr] {
+        self.attrs.as_slice()
+    }
+
     #[inline]
     pub fn alloc_import_spec(&mut self, spec: ImportSpec) -> ImportSpecId {
         self.import_specs.alloc(spec)

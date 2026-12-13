@@ -77,6 +77,7 @@ sha2 = "0.11"
 md-5 = "0.11"
 uuid = { version = "1", features = ["v3", "v4", "v5"] }
 chrono = "0.4"
+getrandom = "0.4"
 csv = "1"
 criterion = "0.8"
 tempfile = "3"

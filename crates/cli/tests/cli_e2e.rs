@@ -1696,3 +1696,176 @@ fn selected_schema_keeps_records_independent_and_reports_the_input_key() {
         );
     }
 }
+
+#[test]
+fn rejects_invalid_tag_sites_before_pruning_selectors() {
+    let dir = FixtureDir::new("tag-sites");
+    dir.write(
+        "main.cue",
+        r#"package app
+good: 1
+opt?: {build: string @tag(env)}
+req!: string @tag(env)
+pattern: [string]: my: string @tag(env)
+list: [{x: string @tag(env)}]
+if true {name: string @tag(env)}
+("dynamic"): string @tag(env)
+"#,
+    );
+    let out = run_rscue(dir.path(), &["eval", "-e", "good", "main.cue"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(
+        stderr
+            .matches("@tag not allowed within field constraint")
+            .count(),
+        4,
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("@tag not allowed within lists:"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("@tag not allowed within comprehension:"),
+        "{stderr}"
+    );
+    assert_eq!(stderr.matches("./main.cue:").count(), 6);
+    dir.write(
+        "main.cue",
+        "a: string @tag(no-key)\nb: string @tag(b,type=bytes)\nc: string @tag(c,short=abc=def)\n",
+    );
+    let out = run_rscue(dir.path(), &["vet", "main.cue"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    for issue in [
+        r#"invalid identifier "no-key""#,
+        r#"invalid type "bytes""#,
+        r#"invalid shorthand "abc=def""#,
+    ] {
+        assert!(stderr.contains(issue), "{stderr}");
+    }
+}
+
+#[test]
+fn tag_variables_are_typed_shared_and_overridable() {
+    let dir = FixtureDir::new("tag-variables");
+    dir.write(
+        "vars.cue",
+        r#"package app
+now: string @tag(first,var=now)
+also: string @tag(other,var=now)
+number: int @tag(n,var=rand)
+again: int @tag(again,var=rand)
+arch: string @tag(cpu,var=arch)
+env: string @tag("env",var=unknown)
+result: [now==also, number==again, number>=0, env, arch]
+"#,
+    );
+    let out = run_rscue(dir.path(), &["eval", "-T", "-e", "result", "vars.cue"]);
+    assert!(!out.status.success());
+    assert_eq!(out.stderr, b"tag variable 'unknown' not found\n");
+    let out = run_rscue(
+        dir.path(),
+        &[
+            "export",
+            "-T",
+            "-t",
+            "env=local",
+            "-e",
+            "result",
+            "vars.cue",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value[0], true);
+    assert_eq!(value[1], true);
+    assert_eq!(value[2], true);
+    assert_eq!(value[3], "local");
+    if cfg!(target_arch = "x86_64") {
+        assert_eq!(value[4], "amd64");
+    }
+}
+
+#[test]
+fn tag_types_are_checked_before_selection_and_repeated_assignments_unify() {
+    let dir = FixtureDir::new("typed-tags");
+    dir.write(
+        "flags.cue",
+        "ok: 1\nflag: bool @tag(debug,type=bool)\ncount: int @tag(n,type=int)\n",
+    );
+    for (tag, expected) in [
+        (
+            "debug=perhaps",
+            r#"invalid boolean "perhaps" for injection tag "debug""#,
+        ),
+        (
+            "n=003",
+            r#"invalid number for injection tag "n": illegal integer number "003""#,
+        ),
+        ("n=1.0", r#"invalid int "1.0" for injection tag "n""#),
+    ] {
+        let out = run_rscue(dir.path(), &["eval", "-t", tag, "-e", "ok", "flags.cue"]);
+        assert!(!out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stderr).trim_end(), expected);
+    }
+    for (other, ok) in [("debug=1", true), ("debug=0", false)] {
+        let out = run_rscue(
+            dir.path(),
+            &[
+                "export",
+                "-t",
+                "debug=true",
+                "-t",
+                other,
+                "-e",
+                "flag",
+                "flags.cue",
+            ],
+        );
+        assert_eq!(out.status.success(), ok, "{out:?}");
+        if ok {
+            assert_eq!(out.stdout, b"true\n");
+        } else {
+            assert!(String::from_utf8_lossy(&out.stderr).contains("conflicting values"));
+        }
+    }
+}
+
+#[test]
+fn tag_variables_are_sampled_once_per_program() {
+    let dir = FixtureDir::new("tag-program");
+    let assert_shared = |args: &[&str], expected: usize| {
+        let out = run_rscue(dir.path(), args);
+        assert!(out.status.success(), "{out:?}");
+        let json = std::str::from_utf8(&out.stdout).unwrap();
+        let samples: Vec<u128> = json
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("\"r\": "))
+            .map(|n| n.parse().unwrap())
+            .collect();
+        assert_eq!(samples.len(), expected, "{json}");
+        assert!(samples.iter().all(|&n| n == samples[0]), "{json}");
+    };
+    for n in 1..=6 {
+        dir.write(
+            &format!("tree/p{n}/file.cue"),
+            "package p\nr: int @tag(random,var=rand)\n",
+        );
+    }
+    assert_shared(&["export", "-T", "./tree/..."], 6);
+    dir.write(
+        "schema.cue",
+        "#Row: {x: int, r: int @tag(random,var=rand)}\n",
+    );
+    dir.write("rows.jsonl", "{\"x\":1}\n{\"x\":2}\n");
+    assert_shared(
+        &["export", "-T", "-d", "#Row", "schema.cue", "rows.jsonl"],
+        2,
+    );
+}

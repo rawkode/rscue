@@ -107,10 +107,11 @@ impl SchemaSession<'_, '_> {
         let mut engine = CueEvalEngine::new(
             &mut self.hir,
             schema.stdlib,
-            schema.options.tags.clone(),
-            schema.options.inject_vars,
+            Vec::new(),
+            false,
             schema.options.promote_float_bounds,
         );
+        engine.state.prepared_tags = Some(&schema.program.tags);
         register_packages_with_targets(
             &mut engine,
             &schema.loaded,

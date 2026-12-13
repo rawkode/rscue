@@ -21,7 +21,7 @@ use crate::error::BottomPayload;
 use crate::eval_ops::{
     CompYield, InlineSelection, comprehension_tests_bottom, current_allow_siblings, eval_expr_with_policies,
     eval_universe, expand_comprehension_raw, expand_comprehension_with_policies, lookup_let_slot,
-    materialize_regular_for_disjunction, materialize_vertex_with_policies, resolve_tag_attr_value,
+    materialize_regular_for_disjunction, materialize_vertex_with_policies,
     walk_env_depth,
 };
 use crate::graph::{
@@ -92,6 +92,7 @@ pub(crate) struct EngineSnapshot {
 pub struct EngineState<'hir, R> {
     pub hir: &'hir mut HirArena,
     pub(crate) sources: Option<&'hir dyn rscue_core::DynSourceMap>,
+    pub(crate) prepared_tags: Option<&'hir crate::tags::Bindings>,
     pub arena: EvalArena,
     pub stdlib: &'hir R,
     pub packages: Vec<EvalPackageEntry>,
@@ -220,6 +221,7 @@ impl<'hir, R: StdlibRegistry>
             state: EngineState {
                 hir,
                 sources: None,
+                prepared_tags: None,
                 arena,
                 stdlib,
                 packages: Vec::new(),
@@ -289,6 +291,7 @@ impl<'hir, R: StdlibRegistry>
             state: EngineState {
                 hir,
                 sources: None,
+                prepared_tags: None,
                 arena: snapshot.arena.clone(),
                 stdlib,
                 packages: snapshot.packages.clone(),
@@ -6384,22 +6387,25 @@ fn install_hir_struct<R: StdlibRegistry>(
         for a_idx in 0..attr_count {
             let aid = state.hir.attr_list(hf_attrs)[a_idx];
             let core_attr = Arc::new(state.hir.attr(aid).to_core_attr(state.hir));
-            if core_attr.name == "tag"
-                && eff_constraint != FieldConstraint::Optional
-                && let Some(tag_val) = resolve_tag_attr_value(
-                    &core_attr.body,
-                    &state.tags,
-                    state.inject_vars,
-                    core_attr.span,
-                )
-            {
-                state.arena.vertex_mut(child_vid).push_conjunct(Conjunct {
-                    env: struct_env,
-                    source: ConjunctSource::Value(Arc::new(tag_val)),
-                    close_mode: CloseMode::Open,
-                    span: core_attr.span,
-                    caller_env: None,
-                });
+            if core_attr.name == "tag" && eff_constraint == FieldConstraint::None {
+                let values = match state.prepared_tags {
+                    Some(tags) => tags.get(&core_attr.span).cloned().unwrap_or_default(),
+                    None => crate::tags::resolve_attribute(
+                        &core_attr.body,
+                        &state.tags,
+                        state.inject_vars,
+                        core_attr.span,
+                    ),
+                };
+                for value in values {
+                    state.arena.vertex_mut(child_vid).push_conjunct(Conjunct {
+                        env: struct_env,
+                        source: ConjunctSource::Value(value),
+                        close_mode: CloseMode::Open,
+                        span: core_attr.span,
+                        caller_env: None,
+                    });
+                }
             }
             st_data.push_field_attr(slot_idx, core_attr);
         }

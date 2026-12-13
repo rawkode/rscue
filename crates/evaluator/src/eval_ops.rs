@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use rscue_core::{
     BottomKind, BoundOp, CueFloat, CueInt, CueNumber, CueNumericOps, Interner, LabelId,
-    LabelKind, NumericOps, Span, Spanned, parse_cue_float, parse_cue_int, parse_cue_number,
+    LabelKind, NumericOps, Span, Spanned, parse_cue_float, parse_cue_int,
 };
 use rscue_hir::{
     HirArena, HirBinaryOp, HirClause, HirComprehensionId, HirExpr, HirExprId, HirInterpPart,
@@ -20,7 +20,7 @@ use rscue_parser::FieldConstraint;
 use smallvec::SmallVec;
 
 use crate::engine::{
-    EngineState, TagBinding, call_unifier, compute_conjunct_key, compute_recipes_conjunct_key,
+    EngineState, call_unifier, compute_conjunct_key, compute_recipes_conjunct_key,
     eval_struct_recipes_with_policies, eval_vertex_with_policies, try_fast_reuse_pure_def,
     try_unwrap_vertex_recipes, unify_vertices_with_policies,
 };
@@ -5346,134 +5346,6 @@ fn expr_has_bottom_test(expr_id: HirExprId, hir: &HirArena) -> bool {
         }
         HirExpr::Unary { expr, .. } => expr_has_bottom_test(*expr, hir),
         _ => false,
-    }
-}
-
-pub(crate) struct TagSpec<'a> {
-    pub name: &'a str,
-    pub ty: &'a str,
-    short: &'a str,
-    var_name: Option<&'a str>,
-}
-
-impl<'a> TagSpec<'a> {
-    pub fn parse(body: &'a str) -> Option<Self> {
-        let mut parts = body.split(',').map(str::trim);
-        let name = parts.next().filter(|s| !s.is_empty())?;
-        let mut tag = Self { name, ty: "string", short: "", var_name: None };
-        for option in parts {
-            let Some((key, value)) = option.split_once('=') else { continue };
-            match key.trim() {
-                "type" => tag.ty = value.trim(),
-                "short" => tag.short = value.trim(),
-                "var" => tag.var_name = Some(value.trim()),
-                _ => {}
-            }
-        }
-        Some(tag)
-    }
-
-    pub fn shorts(&self) -> impl Iterator<Item = &'a str> {
-        self.short.split('|').map(str::trim).filter(|x| !x.is_empty())
-    }
-}
-
-pub(crate) fn resolve_tag_attr_value(
-    body: &str,
-    tags: &[TagBinding],
-    inject_vars: bool,
-    span: Span,
-) -> Option<VertexValue> {
-    let spec = TagSpec::parse(body)?;
-    let tag_name = spec.name;
-    let ty = spec.ty;
-    let var_name = spec.var_name;
-    let mut matched_raw: Option<String> = None;
-    let mut is_bool_flag = false;
-
-    for t in tags {
-        match t {
-            TagBinding::KeyValue { key, value } if key == tag_name => {
-                matched_raw = Some(value.clone());
-                break;
-            }
-            TagBinding::Flag { key } if key == tag_name && ty == "bool" => {
-                is_bool_flag = true;
-            }
-            TagBinding::Flag { key } if spec.shorts().any(|s| s == key) => {
-                matched_raw = Some(key.clone());
-            }
-            _ => {}
-        }
-    }
-
-    if is_bool_flag {
-        return Some(VertexValue::Bool(Some(true)));
-    }
-
-    if matched_raw.is_none()
-        && inject_vars
-        && let Some(vn) = var_name
-    {
-        matched_raw = resolve_builtin_tag_var(vn);
-    }
-
-    let raw_val = matched_raw?;
-    let parsed = match ty {
-        "bool" => match raw_val.as_str() {
-            "true" | "" => VertexValue::Bool(Some(true)),
-            "false" => VertexValue::Bool(Some(false)),
-            _ => VertexValue::bottom(
-                BottomKind::EvalError,
-                format!("invalid bool tag value '{raw_val}' for '@tag({tag_name})'"),
-                span,
-            ),
-        },
-        "int" => match parse_cue_int(&raw_val) {
-            Ok(i) => VertexValue::int(i),
-            Err(e) => VertexValue::bottom(
-                BottomKind::EvalError,
-                format!("invalid int tag value '{raw_val}': {e}"),
-                span,
-            ),
-        },
-        "float" => match parse_cue_float(&raw_val) {
-            Ok(f) => VertexValue::float(f),
-            Err(e) => VertexValue::bottom(
-                BottomKind::EvalError,
-                format!("invalid float tag value '{raw_val}': {e}"),
-                span,
-            ),
-        },
-        "number" => match parse_cue_number(&raw_val) {
-            Ok(CueNumber::Int(i)) => VertexValue::int(i),
-            Ok(CueNumber::Float(f)) => VertexValue::float(f),
-            Err(e) => VertexValue::bottom(
-                BottomKind::EvalError,
-                format!("invalid number tag value '{raw_val}': {e}"),
-                span,
-            ),
-        },
-        _ => VertexValue::string(match rscue_core::rawarg::lossy(&raw_val) {
-            std::borrow::Cow::Owned(value) => value,
-            std::borrow::Cow::Borrowed(_) => raw_val,
-        }),
-    };
-    Some(parsed)
-}
-
-fn resolve_builtin_tag_var(var: &str) -> Option<String> {
-    match var {
-        "os" => Some(std::env::consts::OS.to_string()),
-        "arch" => Some(std::env::consts::ARCH.to_string()),
-        "cwd" => std::env::current_dir()
-            .ok()
-            .map(|p| p.to_string_lossy().into_owned()),
-        "username" => std::env::var("USER")
-            .or_else(|_| std::env::var("USERNAME"))
-            .ok(),
-        "hostname" => std::env::var("HOSTNAME").ok(),
-        _ => None,
     }
 }
 

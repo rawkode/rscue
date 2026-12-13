@@ -21,6 +21,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::engine::{CueEvalEngine, EngineSnapshot, TagBinding};
 use crate::error::EvalError;
 use crate::graph::{ResolvedImportEntry, VertexValue};
+use crate::tags;
 use crate::traits::Evaluator;
 use crate::value_view::{EvalNode, EvaluatedValue, freeze_evaluated};
 
@@ -566,7 +567,13 @@ impl CueEvaluator {
             }
         }
 
-        tags::validate(&options.tags, loaded, &parsed_files_by_id)?;
+        let tags = tags::prepare(
+            &options.tags,
+            options.inject_vars,
+            loaded,
+            &parsed_files_by_id,
+            diags,
+        )?;
 
         let mut docs = docs::SourceDocs::default();
         if options.retain_field_docs {
@@ -628,6 +635,7 @@ impl CueEvaluator {
             hir,
             packages: compiled_pkgs,
             docs,
+            tags,
             selectors,
         }))
     }
@@ -656,6 +664,7 @@ impl CueEvaluator {
             mut hir,
             packages: compiled_pkgs,
             docs,
+            tags,
             selectors,
         } = program;
         let total_source_bytes: usize = loaded
@@ -679,8 +688,11 @@ impl CueEvaluator {
                 &compiled_pkgs,
                 options,
                 &all_diags,
-                &source_map,
-                &docs,
+                EvalInputs {
+                    sources: &source_map,
+                    docs: &docs,
+                    tags: &tags,
+                },
                 workers,
             )?;
             if options.skip_teardown {
@@ -699,12 +711,13 @@ impl CueEvaluator {
             let mut engine = CueEvalEngine::new(
                 &mut hir,
                 self.stdlib,
-                options.tags.clone(),
-                options.inject_vars,
+                Vec::new(),
+                false,
                 options.promote_float_bounds,
             );
 
             engine.state.sources = Some(&source_map);
+            engine.state.prepared_tags = Some(&tags);
             register_packages(&mut engine, self.stdlib, loaded, &compiled_pkgs);
 
             let all_diags = diags.into_diagnostics();
@@ -821,8 +834,7 @@ impl CueEvaluator {
         compiled_pkgs: &[CompiledPkg],
         options: &EvalOptions,
         all_diags: &[Diagnostic],
-        sources: &InMemorySourceMap,
-        docs: &FieldDocs,
+        inputs: EvalInputs<'_>,
         workers: usize,
     ) -> Result<Vec<(String, EvaluatedValue)>, EvalError> {
         let n = loaded.roots.len();
@@ -836,7 +848,7 @@ impl CueEvaluator {
             hir,
             compiled_pkgs,
             &import_targets_by_pkg,
-            sources,
+            inputs,
             options,
         )?;
         let shared_hir: &HirArena = &*hir;
@@ -848,16 +860,16 @@ impl CueEvaluator {
                     &mut local_hir,
                     self.stdlib,
                     snap,
-                    options.tags.clone(),
-                    options.inject_vars,
+                    Vec::new(),
+                    false,
                     options.promote_float_bounds,
                 ),
                 None => {
                     let mut e = CueEvalEngine::new(
                         &mut local_hir,
                         self.stdlib,
-                        options.tags.clone(),
-                        options.inject_vars,
+                        Vec::new(),
+                        false,
                         options.promote_float_bounds,
                     );
                     register_packages_with_targets(
@@ -869,7 +881,8 @@ impl CueEvaluator {
                     e
                 }
             };
-            engine.state.sources = Some(sources);
+            engine.state.sources = Some(inputs.sources);
+            engine.state.prepared_tags = Some(inputs.tags);
             let mut memo: FxHashMap<_, Arc<EvalNode>> = FxHashMap::default();
             loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
@@ -883,7 +896,7 @@ impl CueEvaluator {
                     &engine.state,
                     &mut memo,
                     options.export_data_only,
-                    docs,
+                    inputs.docs,
                 );
                 let item = (
                     loaded.packages[ridx].import_path.clone(),
@@ -929,13 +942,20 @@ mod docs;
 pub(crate) use docs::FieldDocs;
 mod schema;
 mod selection;
-mod tags;
 mod builtins;
 pub use schema::{CompiledSchema, SchemaSession};
+
+#[derive(Clone, Copy)]
+struct EvalInputs<'a> {
+    sources: &'a InMemorySourceMap,
+    docs: &'a FieldDocs,
+    tags: &'a tags::Bindings,
+}
 
 struct Program {
     hir: HirArena,
     docs: FieldDocs,
+    tags: tags::Bindings,
     packages: Vec<CompiledPkg>,
     selectors: Vec<String>,
 }
@@ -1010,7 +1030,7 @@ fn preevaluate_shared_deps(
     hir: &mut HirArena,
     compiled_pkgs: &[CompiledPkg],
     import_targets_by_pkg: &[FxHashMap<String, ResolvedImportEntry>],
-    sources: &InMemorySourceMap,
+    inputs: EvalInputs<'_>,
     options: &EvalOptions,
 ) -> Result<Option<EngineSnapshot>, EvalError> {
     let root_set: FxHashSet<usize> = loaded.roots.iter().copied().collect();
@@ -1064,11 +1084,12 @@ fn preevaluate_shared_deps(
                 let mut base_engine = CueEvalEngine::new(
                     hir,
                     stdlib,
-                    options.tags.clone(),
-                    options.inject_vars,
+                    Vec::new(),
+                    false,
                     options.promote_float_bounds,
                 );
-                base_engine.state.sources = Some(sources);
+                base_engine.state.sources = Some(inputs.sources);
+                base_engine.state.prepared_tags = Some(inputs.tags);
                 register_packages_with_targets(
                     &mut base_engine,
                     loaded,

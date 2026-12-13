@@ -1513,6 +1513,8 @@ name = "rscue-evaluator"
 version = "0.18.1"
 dependencies = [
  "bigdecimal",
+ "chrono",
+ "getrandom 0.4.4",
  "num-bigint",
  "rayon",
  "regex",

@@ -12,6 +12,8 @@ categories.workspace = true
 
 [dependencies]
 bigdecimal.workspace = true
+chrono.workspace = true
+getrandom.workspace = true
 num-bigint.workspace = true
 rayon.workspace = true
 regex.workspace = true
