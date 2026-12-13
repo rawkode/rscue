@@ -148,7 +148,7 @@ impl BoundChecker for CueBoundChecker {
                         } else {
                             Err(BottomPayload::new(
                                 BottomKind::Conflict,
-                                format!("invalid value {s:?} (does not match {}{pat:?})", bound.op),
+                                format!("invalid value {s:?} (out of bound {}{pat:?})", bound.op),
                                 span,
                             ))
                         }
@@ -1945,7 +1945,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> Unifier for CueUn
                     } else {
                         VertexValue::bottom(
                             BottomKind::Conflict,
-                            format!("conflicting values {x} and {y}"),
+                            format!("conflicting values {y} and {x}"),
                             span,
                         )
                     }
@@ -2154,7 +2154,9 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> Unifier for CueUn
                 VertexValue::bottom(
                     BottomKind::Conflict,
                     format!(
-                        "conflicting values {} and {} (mismatched types)",
+                        "conflicting values {} and {} (mismatched types {} and {})",
+                        diagnostic_value(lhs),
+                        diagnostic_value(rhs),
                         kind_label(lhs),
                         kind_label(rhs)
                     ),
@@ -2301,7 +2303,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                 } else {
                     return VertexValue::bottom(
                         BottomKind::Conflict,
-                        format!("conflicting values {a} and {b}"),
+                        format!("conflicting values {b} and {a}"),
                         span,
                     );
                 }
@@ -2374,7 +2376,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                 } else {
                     return VertexValue::bottom(
                         BottomKind::Conflict,
-                        format!("conflicting values {a} and {b}"),
+                        format!("conflicting values {b} and {a}"),
                         span,
                     );
                 }
@@ -2440,7 +2442,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                 } else {
                     return VertexValue::bottom(
                         BottomKind::Conflict,
-                        format!("conflicting values {a:?} and {b:?}"),
+                        format!("conflicting values {b:?} and {a:?}"),
                         span,
                     );
                 }
@@ -2503,7 +2505,11 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                 } else {
                     return VertexValue::bottom(
                         BottomKind::Conflict,
-                        "conflicting bytes values",
+                        format!(
+                            "conflicting values {} and {}",
+                            bytes_literal(b),
+                            bytes_literal(a)
+                        ),
                         span,
                     );
                 }
@@ -3775,6 +3781,41 @@ impl BottomFilter {
             }
             _ => None,
         }
+    }
+}
+
+fn bytes_literal(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len() + 2);
+    text.push('\'');
+    for &byte in bytes {
+        if byte == b'"' {
+            text.push('"');
+        } else {
+            text.extend(byte.escape_ascii().map(char::from));
+        }
+    }
+    text.push('\'');
+    text
+}
+
+/// Display concrete operands in errors without forcing lazy fields or references.
+pub(crate) fn diagnostic_value(value: &VertexValue) -> String {
+    match value {
+        VertexValue::Int {
+            concrete: Some(n), ..
+        } => n.to_string(),
+        VertexValue::Float {
+            concrete: Some(n), ..
+        } => crate::value_view::format_float_cue(n),
+        VertexValue::Bool(Some(b)) => b.to_string(),
+        VertexValue::String {
+            concrete: Some(s), ..
+        } => format!("{s:?}"),
+        VertexValue::Bytes {
+            concrete: Some(bytes),
+            ..
+        } => bytes_literal(bytes),
+        other => kind_label(other).to_owned(),
     }
 }
 

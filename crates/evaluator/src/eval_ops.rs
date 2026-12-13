@@ -1906,7 +1906,10 @@ where
             state.arena.alloc_val(
                 VertexValue::bottom(
                     BottomKind::EvalError,
-                    format!("index {uidx} out of range [0..{})", list.elems.len()),
+                    format!(
+                        "index out of range [{uidx}] with length {}",
+                        list.elems.len()
+                    ),
                     span,
                 ),
                 span,
@@ -3135,11 +3138,26 @@ where
     let lval = operand_value(lv, &state.arena).clone();
     let rval = operand_value(rv, &state.arena).clone();
 
+    // A reference cycle may reach the same value through several
+    // operands. Label the edge read here without changing the shared node.
+    let at_operand = |mut bottom: BottomPayload, expr| {
+        if bottom.kind == BottomKind::Cycle
+            && let HirExpr::Ref {
+                reference: ResolvedRef::Field { label, .. },
+                ..
+            }
+            | HirExpr::Selector { label, .. } = state.hir.expr(expr)
+        {
+            bottom.message = format!("cycle with field: {}", state.hir.label(*label));
+            bottom.span = state.hir.expr(expr).span();
+        }
+        VertexValue::Bottom(bottom)
+    };
     if let VertexValue::Bottom(b) = lval {
-        return state.arena.alloc_val(VertexValue::Bottom(b), span);
+        return state.arena.alloc_val(at_operand(b, lhs), span);
     }
     if let VertexValue::Bottom(b) = rval {
-        return state.arena.alloc_val(VertexValue::Bottom(b), span);
+        return state.arena.alloc_val(at_operand(b, rhs), span);
     }
 
     // List literals contain lazy element vertices. Force them before
@@ -3219,11 +3237,18 @@ where
             let rf = operand_value(rv, &state.arena);
             match vertex_values_structurally_equal(lf, rf, &state.arena, &ops) {
                 Some(eq) => VertexValue::Bool(Some(if op == HirBinaryOp::Eq { eq } else { !eq })),
-                None => VertexValue::bottom(
-                    BottomKind::Incomplete,
-                    "comparison requires concrete operands",
-                    span,
-                ),
+                None => {
+                    let operand = if is_incomplete_value(lf) { lf } else { rf };
+                    let operator = if op == HirBinaryOp::Eq { "==" } else { "!=" };
+                    VertexValue::bottom(
+                        BottomKind::Incomplete,
+                        format!(
+                            "non-concrete value {} in operand to {operator}",
+                            kind_label(operand)
+                        ),
+                        span,
+                    )
+                }
             }
         }
         HirBinaryOp::Lt | HirBinaryOp::Le | HirBinaryOp::Gt | HirBinaryOp::Ge => {

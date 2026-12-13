@@ -11,6 +11,8 @@ use crate::format::Exporter;
 use crate::options::CueOptions;
 use crate::writer::FormatWriter;
 
+mod inline;
+
 const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
 
 /// Canonical CUE exporter (`cue eval` / `--out cue`) supporting concrete data as well as
@@ -19,6 +21,7 @@ const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
 pub struct CueExporter {
     options: CueOptions,
     cli_layout: bool,
+    inline_errors: bool,
 }
 
 impl CueExporter {
@@ -28,6 +31,7 @@ impl CueExporter {
         Self {
             options,
             cli_layout: false,
+            inline_errors: false,
         }
     }
 
@@ -88,6 +92,13 @@ impl CueExporter {
         V: ValueView + ?Sized,
         W: FormatWriter + ?Sized,
     {
+        if self.inline_errors && self.invalid_leaf(value) {
+            w.write_str("_|_")?;
+            if allow_trailing_comment && self.options.show_bottom_comments {
+                self.write_error_comment(value, w, path)?;
+            }
+            return Ok(());
+        }
         match value.kind() {
             ValueKind::Top => {
                 if self.options.concrete_only {
@@ -171,7 +182,7 @@ impl CueExporter {
             ValueKind::Disjunction => {
                 if self.options.concrete_only || self.options.resolve_defaults {
                     if let Some(def) = value.default_view() {
-                        let resolved = if self.options.concrete_only {
+                        let resolved = if self.options.concrete_only && !self.inline_errors {
                             resolve_concrete_view(def, path)?
                         } else {
                             def
@@ -245,12 +256,12 @@ impl CueExporter {
             };
             let field_path = PathNode::field(path, &info.label);
             if !self.should_include_field(&info) {
-                if self.options.concrete_only && !info.is_optional {
+                if self.options.concrete_only && !self.inline_errors && !info.is_optional {
                     check_non_optional_bottoms(child, Some(&field_path))?;
                 }
                 continue;
             }
-            if self.options.concrete_only && info.is_required {
+            if self.options.concrete_only && !self.inline_errors && info.is_required {
                 return Err(ExportError::RequiredField {
                     path: format_path(Some(&field_path)),
                 });
@@ -270,10 +281,17 @@ impl CueExporter {
             value.pattern_constraint_len()
         };
 
+        let pending = if self.inline_errors && self.options.concrete_only {
+            value.pending_fields()
+        } else {
+            None
+        };
         let total_items = visible_attrs.len() + visible_fields + visible_patterns;
 
-        if total_items == 0 {
-            return if emit_close {
+        if total_items == 0 && pending.is_none() {
+            return if is_root && self.cli_layout && !self.options.top_level_braces {
+                Ok(())
+            } else if emit_close {
                 w.write_str("close({})")
             } else {
                 w.write_str("{}")
@@ -302,6 +320,15 @@ impl CueExporter {
         }
 
         let mut need_newline = false;
+
+        if let Some(error) = pending {
+            self.write_indent(w, inner_depth)?;
+            w.write_str("_|_")?;
+            if self.options.show_bottom_comments {
+                inline::write_bottom_comment(w, path, &error)?;
+            }
+            need_newline = true;
+        }
 
         // 1. Struct-level attributes
         for attr in &visible_attrs {
@@ -372,6 +399,9 @@ impl CueExporter {
         &'a dyn ValueView,
     )> {
         if value.kind() != ValueKind::Struct
+            || (self.inline_errors
+                && self.options.concrete_only
+                && value.pending_fields().is_some())
             || (self.options.include_attributes && !value.struct_attrs().is_empty())
             || (!self.cli_layout
                 && !self.options.concrete_only
@@ -390,6 +420,7 @@ impl CueExporter {
                 }
                 field = Some((info, child));
             } else if self.options.concrete_only
+                && !self.inline_errors
                 && !info.is_optional
                 && check_non_optional_bottoms(child, None).is_err()
             {
@@ -458,6 +489,14 @@ impl CueExporter {
         w.write_str(": ")?;
         let field_path = PathNode::field(path, &info.label);
         let has_attrs = self.options.include_attributes && !info.attrs.is_empty();
+        if self.inline_errors && self.options.concrete_only && info.is_required {
+            w.write_spaces(padding)?;
+            w.write_str("_|_")?;
+            if self.options.show_bottom_comments {
+                inline::write_comment(w, Some(&field_path), "field is required but not present")?;
+            }
+            return Ok(());
+        }
         if self.cli_layout
             && !has_attrs
             && let Some((nested, value)) = self.singleton(child)
@@ -492,6 +531,10 @@ impl CueExporter {
             .then(|| value.list_open_elem())
             .flatten();
         for elem in elements.chain(tail) {
+            if self.inline_errors && self.needs_error_line(elem) {
+                expand = true;
+                structs_only &= elem.kind() == ValueKind::Struct;
+            }
             if self.cli_layout {
                 if elem.kind() != ValueKind::Struct {
                     structs_only = false;
@@ -535,13 +578,17 @@ impl CueExporter {
         w.write_byte(b'[')?;
         let inner_depth = depth + 1;
         let mut wrote_any = false;
+        let mut wrote_comma = false;
 
         for i in 0..len {
             let Some(elem) = value.list_elem(i) else {
                 continue;
             };
             if wrote_any {
-                w.write_byte(b',')?;
+                if !wrote_comma {
+                    w.write_byte(b',')?;
+                }
+                wrote_comma = false;
                 if multiline {
                     w.write_byte(b'\n')?;
                     self.write_indent(w, inner_depth)?;
@@ -557,6 +604,14 @@ impl CueExporter {
             }
 
             let elem_path = PathNode::index(path, i);
+            if self.inline_errors && self.invalid_leaf(elem) {
+                w.write_str("_|_,")?;
+                wrote_comma = true;
+                if self.options.show_bottom_comments {
+                    self.write_error_comment(elem, w, Some(&elem_path))?;
+                }
+                continue;
+            }
             if layout == ListLayout::Braced {
                 self.write_struct(elem, w, depth, Some(&elem_path), false, false, false)?;
                 continue;
@@ -575,7 +630,10 @@ impl CueExporter {
 
         if has_open_tail {
             if wrote_any {
-                w.write_byte(b',')?;
+                if !wrote_comma {
+                    w.write_byte(b',')?;
+                }
+                wrote_comma = false;
                 if multiline {
                     w.write_byte(b'\n')?;
                     self.write_indent(w, inner_depth)?;
@@ -605,7 +663,7 @@ impl CueExporter {
         }
 
         if multiline {
-            w.write_str(",\n")?;
+            w.write_str(if wrote_comma { "\n" } else { ",\n" })?;
             self.write_indent(w, depth)?;
         }
         w.write_byte(b']')

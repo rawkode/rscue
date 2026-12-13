@@ -180,7 +180,12 @@ fn render_item(
     plan: &BatchRenderPlan<'_>,
     all_errors: bool,
 ) -> RenderedItem {
-    let collected = collect_value_diagnostics(value, all_errors);
+    let collected = if matches!(&plan.exporter, AnyExporter::Cue(cue) if cue.inline_errors()) {
+        // Parsing, loading and compilation errors remain in batch.diagnostics.
+        CollectedValidation::default()
+    } else {
+        collect_value_diagnostics(value, all_errors)
+    };
     let mut bytes = Vec::new();
     let exported = plan.exporter.export_to(value, &mut bytes).map(|()| bytes);
     RenderedItem {

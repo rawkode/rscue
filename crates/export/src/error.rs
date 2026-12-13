@@ -149,6 +149,10 @@ impl<'a> PathNode<'a> {
 
 /// Materializes a [`PathNode`] chain into a human-readable CUE path string (only called on error paths).
 pub(crate) fn format_path(node: Option<&PathNode<'_>>) -> String {
+    format_path_indices(node, false)
+}
+
+pub(crate) fn format_path_indices(node: Option<&PathNode<'_>>, dotted: bool) -> String {
     let Some(mut cur) = node else {
         return String::new();
     };
@@ -166,6 +170,12 @@ pub(crate) fn format_path(node: Option<&PathNode<'_>>) -> String {
     for seg in segments {
         match seg {
             PathSegment::Field(name) => rscue_core::diag::push_field(&mut out, name),
+            PathSegment::Index(idx) if dotted => {
+                if !out.is_empty() {
+                    out.push('.');
+                }
+                let _ = fmt::Write::write_fmt(&mut out, format_args!("{idx}"));
+            }
             PathSegment::Index(idx) => {
                 let _ = fmt::Write::write_fmt(&mut out, format_args!("[{idx}]"));
             }

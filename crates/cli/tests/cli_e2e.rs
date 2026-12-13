@@ -1205,3 +1205,40 @@ fn command_diagnostics_use_relative_paths_and_expression_offsets() {
         b"imported and not used: \"strings\" as unused:\n    ./main.cue:2:8\n"
     );
 }
+
+#[test]
+fn eval_ignore_keeps_errors_in_cue_only() {
+    let dir = FixtureDir::new("eval-ignore");
+    dir.write("bad.cue", "x: 2 & 3\ny: [1, 2 & 4, 5]\nz: true\n");
+    let out = run_rscue(dir.path(), &["eval", "--ignore", "bad.cue"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stderr.is_empty());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("x: _|_ // x: conflicting values 3 and 2"),
+        "{text}"
+    );
+    assert!(
+        text.contains("_|_, // y.1: conflicting values 4 and 2\n    5,"),
+        "{text}"
+    );
+    assert!(text.ends_with("z: true\n"));
+
+    dir.write("invalid.cue", "x: unknownName\n");
+    for args in [
+        &["eval", "bad.cue"][..],
+        &["eval", "-i", "--out", "json", "bad.cue"],
+        &["eval", "-i", "--out", "yaml", "bad.cue"],
+        &["eval", "-i", "invalid.cue"],
+    ] {
+        let out = run_rscue(dir.path(), args);
+        assert!(!out.status.success(), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        assert!(!out.stderr.is_empty(), "{args:?}");
+    }
+    dir.write("in.cue", "empty: {}\nnested: {other: {}}\n");
+    let out = run_rscue(dir.path(), &["eval", "-e", "empty", "in.cue"]);
+    assert_eq!(out.stdout, b"\n");
+    let out = run_rscue(dir.path(), &["eval", "-e", "nested", "in.cue"]);
+    assert_eq!(out.stdout, b"other: {}\n");
+}

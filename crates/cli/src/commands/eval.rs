@@ -91,7 +91,9 @@ impl CliCommand for EvalCommand {
             }
             .with_attributes(self.args.show_attributes);
             plan.exporter = AnyExporter::Cue(
-                CueExporter::new(options.with_resolve_defaults(true)).with_cli_layout(true),
+                CueExporter::new(options.with_resolve_defaults(true))
+                    .with_cli_layout(true)
+                    .with_inline_errors(self.args.ignore),
             );
             plan.package_header = self.args.package.as_deref().filter(|pkg| !pkg.is_empty());
             plan.expression_headers = self.args.expressions.len() > 1;

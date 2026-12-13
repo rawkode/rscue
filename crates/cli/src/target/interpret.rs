@@ -264,7 +264,10 @@ pub(super) fn report_selected_conflict(
     let Some(expected) = first
         .message
         .strip_prefix("conflicting values ")
-        .and_then(|s| s.strip_suffix(&format!(" and {actual}")))
+        .and_then(|s| {
+            s.strip_prefix(&format!("{actual} and "))
+                .or_else(|| s.strip_suffix(&format!(" and {actual}")))
+        })
     else {
         return Ok(());
     };
@@ -299,8 +302,8 @@ pub(super) fn report_selected_conflict(
         // Go sorts the source filenames before adding the display prefix.
         locations.sort_by(|a, b| a.trim_start_matches("./").cmp(b.trim_start_matches("./")));
         return Err(CliError::Plain(format!(
-            "{}:\n    {}\n    {}",
-            first.message, locations[0], locations[1]
+            "conflicting values {expected} and {actual}:\n    {}\n    {}",
+            locations[0], locations[1]
         )));
     }
     Ok(())

@@ -830,6 +830,7 @@ fn evaluate_inputs<F: FileSystem>(
 
     // Merge all data documents into the primary root package.
     let mut merged_loaded = base_loaded;
+    let schema_files = merged_loaded.packages[primary_idx].files.len();
     let mut schema_input = None;
     for entry in documents {
         let doc = entry?;
@@ -845,6 +846,12 @@ fn evaluate_inputs<F: FileSystem>(
         }
     }
 
+    // When combining data and CUE, the data is the initial value and
+    // the package supplies the constraints. Keep each group in its own
+    // order so streamed document order and field ordering are stable.
+    merged_loaded.packages[primary_idx]
+        .files
+        .rotate_left(schema_files);
     let batch = eval_loaded_cue_only(
         fs,
         ctx,

@@ -681,6 +681,10 @@ impl std::fmt::Debug for LoginArgs {
 pub struct EvalArgs {
     #[command(flatten)]
     pub placement: PlacementArgs,
+    /// Show evaluation errors inline as commented bottom values in CUE output.
+    #[arg(short = 'i', long = "ignore")]
+    pub ignore: bool,
+
     /// Fallback language version for files outside modules.
     #[arg(long)]
     pub language_version: Option<String>,
