@@ -1857,114 +1857,120 @@ where
         cycle_detector,
         default_resolver,
     );
-    let bval = unwrap_default_val(&state.arena.vertex(base_vid).value, &state.arena).clone();
-    let VertexValue::List(list) = bval else {
-        return state.arena.alloc_val(
-            VertexValue::bottom(BottomKind::EvalError, "slice requires list operand", span),
-            span,
-        );
-    };
-
-    let lo = match low {
-        Some(le) => {
-            let lv = eval_expr_with_policies(
-                le,
-                env,
-                CloseMode::Open,
-                state,
-                unifier,
-                bound_checker,
-                closedness,
-                cycle_detector,
-                default_resolver,
+    let base = operand_value(base_vid, &state.arena);
+    let len = match base {
+        VertexValue::List(list) => list.elems.len(),
+        VertexValue::Bytes {
+            concrete: Some(bytes),
+            ..
+        } => bytes.len(),
+        VertexValue::Bottom(_) => return base_vid,
+        VertexValue::Disjunction(_) => {
+            return state.arena.alloc_val(
+                VertexValue::bottom(BottomKind::Incomplete, "non-concrete slice subject", span),
+                span,
             );
-            match operand_value(lv, &state.arena) {
-                VertexValue::Int {
-                    concrete: Some(i), ..
-                } => i.to_i64().unwrap_or(-1),
-                VertexValue::Bottom(b)
-                    if matches!(
-                        b.kind,
-                        BottomKind::Cycle | BottomKind::Incomplete | BottomKind::StructuralCycle
-                    ) =>
-                {
-                    return state.arena.alloc_val(VertexValue::Bottom(b.clone()), span);
-                }
-                _ => {
-                    return state.arena.alloc_val(
-                        VertexValue::bottom(BottomKind::EvalError, "invalid slice low bound", span),
-                        span,
-                    );
-                }
-            }
         }
-        None => 0,
-    };
-
-    let hi = match high {
-        Some(he) => {
-            let hv = eval_expr_with_policies(
-                he,
-                env,
-                CloseMode::Open,
-                state,
-                unifier,
-                bound_checker,
-                closedness,
-                cycle_detector,
-                default_resolver,
+        value => {
+            return state.arena.alloc_val(
+                VertexValue::bottom(
+                    BottomKind::EvalError,
+                    format!("cannot slice value of type {}", kind_label(value)),
+                    span,
+                ),
+                span,
             );
-            match unwrap_default_val(&state.arena.vertex(hv).value, &state.arena) {
-                VertexValue::Int {
-                    concrete: Some(i), ..
-                } => i.to_i64().unwrap_or(-1),
-                VertexValue::Bottom(b)
-                    if matches!(
-                        b.kind,
-                        BottomKind::Cycle | BottomKind::Incomplete | BottomKind::StructuralCycle
-                    ) =>
-                {
-                    return state.arena.alloc_val(VertexValue::Bottom(b.clone()), span);
-                }
-                _ => {
+        }
+    };
+    let mut limits = [0, len];
+    for (expr, limit) in [low, high].into_iter().zip(&mut limits) {
+        let Some(expr) = expr else { continue };
+        let index = eval_expr_with_policies(
+            expr,
+            env,
+            CloseMode::Open,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
+        let operand = operand_value(index, &state.arena);
+        match operand {
+            VertexValue::Int {
+                concrete: Some(n), ..
+            } => {
+                let Some(value) = n.to_i64().and_then(|v| usize::try_from(v).ok()) else {
                     return state.arena.alloc_val(
                         VertexValue::bottom(
                             BottomKind::EvalError,
-                            "invalid slice high bound",
+                            format!("index {n} out of range"),
                             span,
                         ),
                         span,
                     );
-                }
+                };
+                *limit = value;
+            }
+            VertexValue::Bottom(_) => return index,
+            VertexValue::Int { .. }
+            | VertexValue::Top
+            | VertexValue::Number { .. }
+            | VertexValue::Bound(_)
+            | VertexValue::Disjunction(_) => {
+                return state.arena.alloc_val(
+                    VertexValue::bottom(BottomKind::Incomplete, "non-concrete slice index", span),
+                    span,
+                );
+            }
+            other => {
+                return state.arena.alloc_val(
+                    VertexValue::bottom(
+                        BottomKind::EvalError,
+                        format!(
+                            "cannot use {} as type int in slice index",
+                            kind_label(other)
+                        ),
+                        span,
+                    ),
+                    span,
+                );
             }
         }
-        None => {
-            list.elems.len() as i64
+    }
+    let [lo, hi] = limits;
+    let result = if lo > hi {
+        VertexValue::bottom(
+            BottomKind::EvalError,
+            format!("invalid slice index: {lo} > {hi}"),
+            span,
+        )
+    } else if hi > len {
+        VertexValue::bottom(
+            BottomKind::EvalError,
+            format!("index {hi} out of range"),
+            span,
+        )
+    } else {
+        // Look up the operand after evaluating the indices. This keeps byte
+        // slices to a single copy, including when the input is a large file.
+        match operand_value(base_vid, &state.arena) {
+            VertexValue::List(list) if hi <= list.elems.len() => VertexValue::list_val(ListData {
+                elems: list.elems[lo..hi].to_vec(),
+                is_open: open_by_default,
+                can_reopen: open_by_default,
+                open_elem: None,
+                validators: SmallVec::new(),
+            }),
+            VertexValue::Bytes {concrete: Some(b), ..} if hi <= b.len() => {
+                VertexValue::bytes(&b[lo..hi])
+            }
+            VertexValue::Bottom(b) => VertexValue::Bottom(b.clone()),
+            _ => VertexValue::bottom(BottomKind::Incomplete, "non-concrete slice subject", span),
         }
     };
-
-    if lo < 0 || hi < lo || (hi as usize) > list.elems.len() {
-        return state.arena.alloc_val(
-            VertexValue::bottom(
-                BottomKind::EvalError,
-                format!("slice bounds [{lo}:{hi}] out of range"),
-                span,
-            ),
-            span,
-        );
-    }
-
-    let sliced = list.elems[lo as usize..hi as usize].to_vec();
-    state.arena.alloc_val(
-        VertexValue::list_val(ListData {
-            elems: sliced,
-            is_open: open_by_default,
-            can_reopen: open_by_default,
-            open_elem: None,
-            validators: SmallVec::new(),
-        }),
-        span,
-    )
+    state.arena.alloc_val(result, span)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4864,8 +4870,9 @@ fn int_range_type(lo: &str, hi: &str, span: Span) -> VertexValue {
 fn float_range_type(lo: &str, hi: &str, span: Span) -> VertexValue {
     let lo_f = parse_cue_float(lo).unwrap_or_else(|_| CueFloat::from_cue_int(&CueInt::zero()));
     let hi_f = parse_cue_float(hi).unwrap_or_else(|_| CueFloat::from_cue_int(&CueInt::zero()));
-    VertexValue::Float {
-        concrete: None,
+    // Predeclared float32 and float64 are bounded numbers: both
+    // integral and floating-point values within the range are valid.
+    VertexValue::Number {
         bounds: vec![
             BoundConstraint {
                 op: BoundOp::Ge,
