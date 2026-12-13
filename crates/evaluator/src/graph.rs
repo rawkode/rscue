@@ -646,6 +646,39 @@ impl StructData {
             return Vec::new();
         }
 
+        // Two complete declarations in different files contribute independent
+        // paths. Equal paths already have insertion order. Opposite paths
+        // form one strongly connected component, ordered by field name.
+        if let [a, b] = self.field_chains.as_slice()
+            && a.file != b.file
+            && !a.is_comp
+            && !b.is_comp
+            && !a.is_for
+            && !b.is_for
+            && a.labels.len() == n
+            && b.labels.len() == n
+            && a.labels
+                .iter()
+                .copied()
+                .eq(self.fields.iter().map(|f| f.label))
+        {
+            if a.labels == b.labels {
+                return Vec::new();
+            }
+            if a.labels.iter().eq(b.labels.iter().rev()) {
+                let name = |i: usize| interner.resolve(self.fields[i].label);
+                if (1..n).all(|i| name(i - 1) < name(i)) {
+                    return Vec::new();
+                }
+                let mut indices: Vec<_> = (0..n).collect();
+                indices.sort_unstable_by_key(|&i| name(i));
+                // Preserve the graph traversal's tie-break for scoped labels.
+                if indices.windows(2).all(|w| name(w[0]) != name(w[1])) {
+                    return indices;
+                }
+            }
+        }
+
         let fallback;
         let lbl_to_idx = match &self.field_index {
             Some(index) => index.as_ref(),
@@ -1348,4 +1381,30 @@ impl EvalArena {
     pub fn env_mut(&mut self, id: EnvId) -> &mut EnvFrame {
         self.envs.get_mut(id)
     }
+}
+
+#[test]
+fn complete_cross_file_chains_preserve_source_or_sort_a_cycle() {
+    use rscue_core::{FileId, FxInterner, Interner, LabelKind};
+    let mut names = FxInterner::default();
+    let labels = ["z", "a", "m"].map(|s| names.intern_label(s, LabelKind::Regular, None));
+    let mut st = StructData::default();
+    for label in labels {
+        st.ensure_field(label, FieldConstraint::None, || VertexId::from_raw(0));
+    }
+    for file in [1, 2] {
+        st.field_chains.push(FieldChain {
+            file: FileId::new(file),
+            pos: 0,
+            is_explicit: false,
+            is_comp: false,
+            is_for: false,
+            labels: labels.into_iter().collect(),
+        });
+    }
+    assert!(st.compute_export_order(&names).is_empty());
+    st.field_chains[1].labels.reverse();
+    assert_eq!(st.compute_export_order(&names), [1, 2, 0]);
+    st.field_chains[1].labels.pop();
+    assert!(st.compute_export_order(&names).is_empty());
 }
