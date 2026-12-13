@@ -586,7 +586,9 @@ fn match_n_preserves_values_and_counts_every_schema() {
         serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
         serde_json::json!({"result": {
             "ports": [8080, "http"], "choice": {"http": 80}, "overlap": 42,
-            "flag": true, "negative": -1, "nested": ["x"], "untouched": {}
+            "flag": true, "negative": -1, "nested": ["x"], "untouched": {},
+            "optional": {}, "nestedObject": {"child": {}}, "defaults": {"x": 1},
+            "element": [{"x": 1}], "list": [[{}]]
         }})
     );
 
