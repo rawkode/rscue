@@ -19,70 +19,6 @@ use rscue_loader::testing::{MockRegistry, TokenCredential};
 use rscue_loader::{CueRegistryConfig, UreqOciRegistryClient, module, modzip, publish};
 
 const LANGUAGE_VERSION: &str = "v0.18.0";
-const EVAL_FIELD_ALIGNMENT: &str =
-    "eval uses one space after each colon, while Go aligns values across fields";
-const EVAL_EMBEDDED_FIELDS: &str =
-    "eval emits the embedded import fields in a different order and without Go's column alignment";
-
-/// Script steps that check loader and eval/export parity gaps or later mod commands.
-/// `(script, line, reason)`. Each must still fail, so a fixed gap is noticed and removed.
-const KNOWN_GAPS: &[(&str, usize, &str)] = &[
-    (
-        "inside_cuemod",
-        11,
-        "loader: reports a cue.mod directory error for an argument Go treats as an unknown file type",
-    ),
-    (
-        "inside_cuemod",
-        13,
-        "loader: rejects explicitly named cue.mod/module.cue outside cue.mod",
-    ),
-    (
-        "inside_cuemod",
-        14,
-        "loader: rejects explicitly named cue.mod/module.cue outside cue.mod",
-    ),
-    (
-        "modload_unreadable_file",
-        13,
-        "loader: unreadable dependency errors lack import context",
-    ),
-    (
-        "modtidy_with_build_attrs",
-        20,
-        "eval prints single-field structs with braces, not Go's `x: self: ...`",
-    ),
-    (
-        "modtidy_with_build_attrs",
-        22,
-        "eval prints single-field structs with braces, not Go's `x: self: ...`",
-    ),
-    (
-        "modtidy_with_generated_code",
-        11,
-        "export orders an embedded package's fields after local fields",
-    ),
-    (
-        "pkg_resolution_multiple_packages_no_matching_path_element",
-        11,
-        "the relative directory's multiple-package diagnostic uses L006 and an absolute path",
-    ),
-    (
-        "pkg_resolution_multiple_packages_no_matching_path_element",
-        14,
-        "the relative directory's multiple-package diagnostic uses L006 and an absolute path",
-    ),
-    ("registry_mux", 4, EVAL_FIELD_ALIGNMENT),
-    ("registry_mux", 9, EVAL_FIELD_ALIGNMENT),
-    ("registry_mux", 15, EVAL_FIELD_ALIGNMENT),
-    ("registry_mux", 20, EVAL_FIELD_ALIGNMENT),
-    ("registry_mux_auth", 8, EVAL_FIELD_ALIGNMENT),
-    ("registry_publish", 10, EVAL_FIELD_ALIGNMENT),
-    ("registry_publish_auth", 14, EVAL_FIELD_ALIGNMENT),
-    ("registry_publish_with_git", 53, EVAL_EMBEDDED_FIELDS),
-    ("registry_publish_with_git", 85, EVAL_EMBEDDED_FIELDS),
-    ("registry_simple", 2, EVAL_FIELD_ALIGNMENT),
-];
 
 #[test]
 fn go_mod_scripts() {
@@ -253,19 +189,7 @@ impl Script {
             if line.starts_with("skip ") {
                 return Ok(());
             }
-            let result = script.command(line);
-            let known_gap = KNOWN_GAPS
-                .iter()
-                .any(|&(script, gap, _)| script == name && gap == number);
-            match (result, known_gap) {
-                (Err(err), false) => return Err(format!("line {number}: {line}\n{err}")),
-                (Ok(()), true) => {
-                    return Err(format!(
-                        "line {number}: {line}\nnow passes; remove it from KNOWN_GAPS"
-                    ));
-                }
-                _ => {}
-            }
+            script.command(line).map_err(|err| format!("line {number}: {line}\n{err}"))?;
         }
         Ok(())
     }

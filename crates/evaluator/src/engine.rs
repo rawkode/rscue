@@ -4227,11 +4227,6 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
         } else {
             None
         };
-        let chain_span = if recipes.len() > 1 {
-            eff_ref_span.unwrap_or(st_span)
-        } else {
-            st_span
-        };
         install_hir_struct(
             target_vid,
             sid,
@@ -4241,7 +4236,6 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
             None,
             cg,
             embedding_host,
-            chain_span,
             target_is_explicit && !is_emb,
             false,
             eff_ref_span,
@@ -4420,7 +4414,6 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                         emb.owner_cs,
                         emb_cg,
                         Some(emb.env),
-                        eff_ref_span.unwrap_or(st_span),
                         emb_is_and,
                         false,
                         eff_ref_span,
@@ -4569,6 +4562,9 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                         .collect();
                     let added_pats: SmallVec<[VertexId; 2]> =
                         sdata.patterns.iter().map(|p| p.pattern).collect();
+                    let import_site = matches!(state.hir.expr(emb.expr),
+                        HirExpr::Ref { reference: ResolvedRef::Import { .. }, .. }
+                    ).then_some(emb.span);
                     merge_struct_data_into_vertex(
                         target_vid,
                         &sdata,
@@ -4587,6 +4583,16 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                         state.arena.vertex_mut(target_vid).value
                     {
                         let s = Arc::make_mut(s_arc);
+                        // Anchor the package's primary field chain at the
+                        // embedding. Independent files keep their own positions,
+                        // so they do not force edges to neighboring embeddings.
+                        if let Some(site) = import_site {
+                            let start = s.field_chains.len() - sdata.field_chains.len();
+                            if let Some(chain) = s.field_chains[start..].iter_mut().find(|c| !c.is_comp) {
+                                chain.file = site.file;
+                                chain.pos = site.start;
+                            }
+                        }
                         if s.closed_sets.len() > cs_parent.len() {
                             cs_parent.resize(s.closed_sets.len(), emb.owner_cs);
                         }
@@ -5314,7 +5320,6 @@ fn install_hir_struct<R, B, C, CD, DR>(
     inherited_owner_cs: Option<usize>,
     override_closed_group: Option<EnvId>,
     embedding_host: Option<EnvId>,
-    chain_span: Span,
     is_explicit: bool,
     is_comp: bool,
     child_ref_span: Option<Span>,
@@ -5461,7 +5466,7 @@ fn install_hir_struct<R, B, C, CD, DR>(
     };
 
     let mut local_regular_labels: SmallVec<[LabelId; 8]> = SmallVec::new();
-    let mut last_reg_pos: Option<u32> = None;
+    let first_chain = st_data.field_chains.len();
     let field_count = state.hir.field_list(st_hir.fields).len();
     for f_idx in 0..field_count {
         let fid = state.hir.field_list(st_hir.fields)[f_idx];
@@ -5471,7 +5476,26 @@ fn install_hir_struct<R, B, C, CD, DR>(
         };
         if hf_label.is_regular() {
             local_regular_labels.push(hf_label);
-            last_reg_pos = Some(hf_span.start);
+            // The HIR merges a package into one struct. A declaration in
+            // another file starts a separate chain, with no ordering edge
+            // between the last label in one file and the first in the next.
+            let site = child_ref_span.unwrap_or(hf_span);
+            if st_data.field_chains.len() > first_chain
+                && let Some(chain) = st_data.field_chains.last_mut()
+                && chain.file == site.file
+            {
+                chain.labels.push(hf_label);
+                chain.pos = site.start;
+            } else {
+                st_data.field_chains.push(crate::graph::FieldChain {
+                    file: site.file,
+                    pos: site.start,
+                    is_explicit,
+                    is_comp,
+                    is_for: false,
+                    labels: smallvec::smallvec![hf_label],
+                });
+            }
         }
         let mut has_none = false;
         let mut has_req = false;
@@ -5634,21 +5658,6 @@ fn install_hir_struct<R, B, C, CD, DR>(
     }
 
     let sibling_labels = local_regular_labels.clone();
-    if !local_regular_labels.is_empty() {
-        let chain_pos = if child_ref_span.is_some() {
-            chain_span.start
-        } else {
-            last_reg_pos.unwrap_or(chain_span.start)
-        };
-        st_data.field_chains.push(crate::graph::FieldChain {
-            file: chain_span.file,
-            pos: chain_pos,
-            is_explicit,
-            is_comp,
-            is_for: false,
-            labels: local_regular_labels.clone(),
-        });
-    }
     let is_inh = cm.is_inherited_closed() && !st_hir.closed_hash;
     let definition = match cm {
         CloseMode::DefinitionPart { definition, .. } if !st_hir.closed_hash => Some(definition),
@@ -5998,7 +6007,6 @@ fn absorb_comprehension_yields<R, B, C, CD, DR>(
                     },
                     other => other,
                 };
-                let comp_st_span = state.hir.hir_struct(struct_id).span;
                 install_hir_struct(
                     target_vid,
                     struct_id,
@@ -6008,7 +6016,6 @@ fn absorb_comprehension_yields<R, B, C, CD, DR>(
                     owner_cs,
                     None,
                     None,
-                    comp_st_span,
                     false,
                     true,
                     None,
