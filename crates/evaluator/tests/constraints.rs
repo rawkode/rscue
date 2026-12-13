@@ -437,3 +437,50 @@ fn regular_field_references_drop_only_inherited_closedness() {
         assert!(evaluate(&source).has_errors(), "{source}");
     }
 }
+
+#[test]
+fn list_definitions_close_prefix_and_tail_elements_together() {
+    for list in [
+        "[{a?: int}]",
+        "[...{a?: int}]",
+        "[{a?: int}] & [{}]",
+        "[{a?: int} & {}]",
+        "[if true {{a?: int}}]",
+        "[{a?: int} | {other?: string}]",
+    ] {
+        let schema = format!("#L: {list}\n");
+        assert_eq!(
+            export(&format!("{schema}v: #L & [{{a: 1}}]")),
+            json!({"v":[{"a":1}]})
+        );
+        let invalid = format!("{schema}v: #L & [{{b: 2}}]");
+        assert!(evaluate(&invalid).has_errors(), "{invalid}");
+    }
+    for list in [
+        "[{a?: int, ...}]",
+        "[...{a?: int, ...}]",
+        "[{a?: int}]\n#L: [{b?: int}]",
+    ] {
+        assert_eq!(
+            export(&format!("#L: {list}\nv: #L & [{{b: 2}}]")),
+            json!({"v":[{"b":2}]})
+        );
+    }
+    let bad = evaluate("#L: [{a: 1}]\nfor item in #L {v: item.missing}");
+    assert!(bad.has_errors());
+}
+
+#[test]
+fn close_contributes_labels_without_permitting_additions() {
+    for schema in [
+        "close({a?: int}) & {b?: int}",
+        "{b?: int} & close({a?: int})",
+    ] {
+        let source = format!("#C: {schema}");
+        assert_eq!(
+            export(&format!("{source}\nout: #C & {{a: 1}}")),
+            json!({"out":{"a":1}})
+        );
+        assert!(evaluate(&format!("{source}\nout: #C & {{b: 1}}")).has_errors());
+    }
+}

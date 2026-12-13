@@ -2068,6 +2068,7 @@ where
         VertexValue::Builtin(BuiltinTarget::UniverseFn(sym)) => eval_universe_call(
             sym,
             &arg_vids,
+            env,
             span,
             state,
             unifier,
@@ -2314,6 +2315,7 @@ where
 fn eval_universe_call<R, B, C, CD, DR>(
     sym: UniverseSymbol,
     arg_vids: &[VertexId],
+    env: EnvId,
     span: Span,
     state: &mut EngineState<'_, R>,
     unifier: &dyn Unifier,
@@ -2356,13 +2358,26 @@ where
             if let VertexValue::Bottom(b) = val {
                 return state.arena.alloc_val(VertexValue::Bottom(b), span);
             }
+            let close = |value: &mut VertexValue, arena: &EvalArena| {
+                closedness.apply_close(value, arena, span);
+                // A refinement in the same conjunction must see the fields
+                // introduced by close(). Its own allowed set stays intact.
+                if let VertexValue::Struct(st) = value
+                    && !st.has_ellipsis
+                    && let Some(cs) = Arc::make_mut(st).closed_sets.last_mut()
+                    && cs.span == span
+                    && cs.conjunct_env.is_none()
+                {
+                    cs.conjunct_env = Some(env);
+                }
+            };
             if let VertexValue::Disjunction(choices) = val {
                 // Close each evaluated alternative independently, retaining
                 // the choices and their defaults for future unification.
                 let mut closed = Vec::with_capacity(choices.variants.len());
                 for branch in &choices.variants {
                     let mut value = state.arena.vertex(branch.vertex).value.clone();
-                    closedness.apply_close(&mut value, &state.arena, span);
+                    close(&mut value, &state.arena);
                     closed.push((branch.is_default, state.arena.alloc_val(value, span)));
                 }
                 val = default_resolver.normalize_disjunction_with_interner(
@@ -2373,7 +2388,7 @@ where
                     span,
                 );
             } else {
-                closedness.apply_close(&mut val, &state.arena, span);
+                close(&mut val, &state.arena);
             }
             state.arena.alloc_val(val, span)
         }

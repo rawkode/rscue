@@ -2646,6 +2646,27 @@ pub(crate) fn eval_vertex_with_policies<R, B, C, CD, DR>(
     }
 }
 
+// A list has no enclosing struct recipe to replay on lookup. Pass the
+// definition identity to its lazy elements and tail so repeated declarations
+// and explicit conjunctions close together.
+fn close_list_definition<R: StdlibRegistry>(
+    id: VertexId,
+    item: &mut Conjunct,
+    state: &EngineState<'_, R>,
+) {
+    if state.arena.vertex(id).is_definition
+        && !item.close_mode.is_closed()
+        && let ConjunctSource::Expr(expr) = item.source
+        && matches!(state.hir.expr(expr), HirExpr::List { .. })
+    {
+        item.close_mode = CloseMode::DefinitionPart {
+            definition: id,
+            allow_embedding_siblings: current_allow_siblings(item.env, state),
+            inherited: false,
+        };
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
     id: VertexId,
@@ -2684,7 +2705,8 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                 )
         );
         if !single_is_and {
-            let c = state.arena.vertex(id).conjuncts[0].clone();
+            let mut c = state.arena.vertex(id).conjuncts[0].clone();
+            close_list_definition(id, &mut c, state);
             match &c.source {
                 ConjunctSource::Struct(sid) => {
                     eval_struct_recipes_with_policies(
@@ -2954,6 +2976,8 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                 });
                 continue;
             }
+            let mut item = item;
+            close_list_definition(id, &mut item, state);
             flat_conjuncts.push(item);
         }
     }
