@@ -1,4 +1,4 @@
-//! Typed loader and query helpers for `/home/antigravity/fixtures/baseline.json`.
+//! Typed loader and query helpers for the CUE package inventory.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -8,6 +8,21 @@ use thiserror::Error;
 
 /// Default path to the generated Go `cue` baseline inventory.
 pub const DEFAULT_BASELINE_PATH: &str = "/home/antigravity/fixtures/baseline.json";
+
+/// Resolve a corpus path without requiring a machine-specific checkout.
+/// Preserve the original fixture root when no override is provided.
+pub fn fixture_path(relative: impl AsRef<Path>) -> PathBuf {
+    std::env::var_os("CUE_FIXTURES_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(DEFAULT_BASELINE_PATH)
+                .parent()
+                .unwrap()
+                .to_path_buf()
+        })
+        .join(relative)
+}
 
 /// Errors returned while loading or querying [`BaselineReport`].
 #[derive(Debug, Error)]
@@ -125,9 +140,9 @@ pub struct BaselineTarget {
 }
 
 impl BaselineReport {
-    /// Loads the baseline report from [`DEFAULT_BASELINE_PATH`].
+    /// Loads the baseline report from the configured fixture directory.
     pub fn load_default() -> Result<Self, BaselineError> {
-        Self::load_from_path(DEFAULT_BASELINE_PATH)
+        Self::load_from_path(fixture_path("baseline.json"))
     }
 
     /// Loads the baseline report from a custom JSON file path.
@@ -199,7 +214,7 @@ mod tests {
 
     #[test]
     fn load_default_baseline_if_present() {
-        let path = Path::new(DEFAULT_BASELINE_PATH);
+        let path = fixture_path("baseline.json");
         if !path.exists() {
             return;
         }

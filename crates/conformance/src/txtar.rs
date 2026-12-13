@@ -334,7 +334,7 @@ ok
 
     #[test]
     fn parse_real_cue_testdata_corpus_if_present() {
-        let testdata = Path::new("/home/antigravity/fixtures/cue/cue/testdata");
+        let testdata = &crate::fixture_path("cue/cue/testdata");
         if !testdata.exists() {
             return;
         }

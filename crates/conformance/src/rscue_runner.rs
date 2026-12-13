@@ -120,6 +120,10 @@ impl RscueEvalRunner {
 
     fn merge_options(&self, extra: &ParsedExtraArgs) -> EvalOptions {
         let mut opts = self.base_options.clone();
+        // The oracle is the CLI, so use its standalone dialect. Keep
+        // dependency-specific module versions and explicit overrides intact.
+        opts.fallback_language_version
+            .get_or_insert_with(|| rscue_loader::cueversion::LANGUAGE_VERSION.to_owned());
         opts.tags.extend(extra.eval.tags.iter().cloned());
         opts.inject_vars |= extra.eval.inject_vars;
         opts.include_tests |= extra.eval.include_tests;
@@ -555,7 +559,7 @@ impl RscueBinaryRunner {
         if let Ok(explicit) = std::env::var("RSCUE_BIN")
             && !explicit.is_empty()
         {
-            let p = PathBuf::from(explicit);
+            let p = crate::cli_runner::binary_path(explicit.into());
             if p.exists() {
                 return Some(Self { rscue_bin: p });
             }
@@ -576,7 +580,7 @@ impl RscueBinaryRunner {
 
     pub fn with_bin(rscue_bin: impl Into<PathBuf>) -> Self {
         Self {
-            rscue_bin: rscue_bin.into(),
+            rscue_bin: crate::cli_runner::binary_path(rscue_bin.into()),
         }
     }
 
@@ -624,7 +628,12 @@ pub fn all_baseline_export_cases(report: &crate::BaselineReport) -> Vec<(TestCas
                 Some(sub) => repo.path.join(sub),
                 None => repo.path.clone(),
             };
-            let id = format!("{repo_name}:{}", pkg.target);
+            let id = match pkg.module_root.as_deref() {
+                Some(sub) if sub != Path::new(".") => {
+                    format!("{repo_name}:{}:{}", sub.display(), pkg.target)
+                }
+                _ => format!("{repo_name}:{}", pkg.target),
+            };
             let case = TestCaseInput::disk(id, work_dir, pkg.target.clone(), CueCommand::ExportJson);
             cases.push((case, pkg.export.ok, pkg.failure_category.clone()));
         }

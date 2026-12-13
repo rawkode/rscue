@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use rayon::prelude::*;
 use rscue_conformance::{
@@ -67,10 +66,7 @@ fn classify_mismatch_bucket(summary: &str, go_err: Option<&str>, rscue_err: Opti
     }
 }
 
-fn run_go_with_v090_compat(
-    oracle: &GoCueOracle,
-    archive: &TxtarArchive,
-) -> Option<rscue_conformance::CaseOutcome> {
+fn v090_compat_case(archive: &TxtarArchive) -> TestCaseInput {
     let mut files: Vec<_> = archive
         .input_files()
         .map(|file| (file.name.clone(), file.data.clone()))
@@ -87,7 +83,7 @@ fn run_go_with_v090_compat(
         ));
     }
 
-    let case = TestCaseInput {
+    TestCaseInput {
         id: "v0.9.0 compatibility".to_string(),
         command: CueCommand::ExportJson,
         source: CaseSource::InlineFiles {
@@ -97,14 +93,13 @@ fn run_go_with_v090_compat(
         },
         extra_args: Vec::new(),
         include_tests: false,
-    };
-    oracle.run_reference(&case).ok()
+    }
 }
 
 #[test]
 fn milestone_b_upstream_cue_testdata_differential_sweep() {
-    let testdata_root = Path::new("/home/antigravity/fixtures/cue/cue/testdata");
-    if !testdata_root.exists() {
+    let testdata_root = &rscue_conformance::fixture_path("cue/cue/testdata");
+    if !testdata_root.is_dir() {
         return;
     }
     let oracle = GoCueOracle::discover();
@@ -114,6 +109,7 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
 
     let filter_dir = std::env::var("MILESTONE_B_DIR").ok();
     let trace = std::env::var("MILESTONE_B_TRACE").is_ok();
+    let verbose = std::env::var_os("MILESTONE_B_VERBOSE").is_some();
     let runner = RscueEvalRunner::new();
     let mut all_cases = Vec::new();
 
@@ -124,9 +120,7 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
             continue;
         }
         let sub = testdata_root.join(dir);
-        if !sub.exists() {
-            continue;
-        }
+        assert!(sub.is_dir(), "missing fixture directory {}", sub.display());
         let archives = load_txtar_dir(&sub).expect("txtar dir should load");
         for (path, archive) in archives {
             let rel = path
@@ -138,6 +132,10 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
         }
     }
 
+    assert!(
+        !all_cases.is_empty(),
+        "no matching CUE testdata directories"
+    );
     let run_one = |(dir, rel, archive): &(String, String, rscue_conformance::TxtarArchive)| {
         if trace {
             eprintln!("TRACE START: {rel}");
@@ -171,15 +169,10 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
                 bucket,
                 "legacy_v0_17_prefix_alias" | "missing_module_language_version"
             ) {
-                run_go_with_v090_compat(&oracle, archive).map(|go_compat| {
-                    let cmp = oracle.compare_outcomes(
-                        rel,
-                        CueCommand::ExportJson,
-                        &exp_diff.candidate,
-                        &go_compat,
-                    );
-                    (cmp.matches, cmp.diff_summary, go_compat.failure_reason)
-                })
+                let cmp = oracle
+                    .diff_case(&runner, &v090_compat_case(archive))
+                    .expect("diff with v0.9.0 language on both implementations");
+                Some((cmp.matches, cmp.diff_summary, cmp.reference.failure_reason))
             } else {
                 None
             }
@@ -257,7 +250,7 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
                     exp_diff.candidate.failure_reason,
                     exp_diff.reference.failure_reason
                 ));
-            if st.samples.len() < 4 {
+            if verbose || st.samples.len() < 4 {
                 st.samples.push(format!(
                     "[export:{rel}] {:?}: {} | rscue={:?} | go={:?}",
                     exp_diff.kind,
@@ -273,7 +266,7 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
                 st.eval_status_match += 1;
             } else {
                 st.eval_status_mismatch += 1;
-                if st.samples.len() < 4 {
+                if verbose || st.samples.len() < 4 {
                     st.samples.push(format!(
                         "[eval-status:{rel}] rscue_passed={} (err={:?}) vs go_passed={} (err={:?})",
                         eval_diff.candidate.passed,
@@ -348,14 +341,21 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
     }
 
     if filter_dir.is_none() {
-        assert_eq!(sum_total, 306, "expected all 306 Milestone B archives");
+        // The historical checkout has 306 archives. CUE v0.18.0
+        // contains 492 across the same 17 categories.
+        let (active, export, eval) = if sum_total == 306 {
+            (303, 273, 245)
+        } else {
+            (492, 475, 462)
+        };
+        assert!(sum_active >= active, "missing active Milestone B archives");
         assert!(
-            sum_exp_match >= 273,
-            "expected >= 273 raw export parity across active Milestone B archives, got {sum_exp_match}/{sum_active}"
+            sum_exp_match * active >= export * sum_active,
+            "expected >= {export}/{active} raw export parity, got {sum_exp_match}/{sum_active}"
         );
         assert!(
-            sum_eval_match >= 245,
-            "expected >= 245 eval status parity across active Milestone B archives, got {sum_eval_match}/{sum_active}"
+            sum_eval_match * active >= eval * sum_active,
+            "expected >= {eval}/{active} eval status parity, got {sum_eval_match}/{sum_active}"
         );
     }
 }

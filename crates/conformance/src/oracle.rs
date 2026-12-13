@@ -74,12 +74,12 @@ pub struct GoCueOracle {
 }
 
 impl GoCueOracle {
-    /// Resolves `CUE_BIN` if set, otherwise `/go/bin/cue` if executable, else `"cue"` on `PATH`.
+    /// Resolves `CUE_BIN` or `GO_CUE_BIN` if set, otherwise `/go/bin/cue` if executable, else `"cue"` on `PATH`.
     pub fn discover() -> Self {
-        if let Ok(explicit) = std::env::var("CUE_BIN")
-            && !explicit.is_empty()
-        {
-            return Self::with_bin(explicit);
+        for key in ["CUE_BIN", "GO_CUE_BIN"] {
+            if let Some(explicit) = std::env::var_os(key).filter(|s| !s.is_empty()) {
+                return Self::with_bin(explicit);
+            }
         }
         let default_bin = PathBuf::from("/go/bin/cue");
         if default_bin.exists() {
@@ -91,7 +91,7 @@ impl GoCueOracle {
     /// Creates a [`GoCueOracle`] backed by a specific `cue` executable path.
     pub fn with_bin(cue_bin: impl Into<PathBuf>) -> Self {
         Self {
-            cue_bin: cue_bin.into(),
+            cue_bin: crate::cli_runner::binary_path(cue_bin.into()),
         }
     }
 
@@ -292,6 +292,20 @@ pub fn json_diff(path: &str, expected: &Value, actual: &Value) -> Option<String>
         (Value::Bool(a), Value::Bool(b)) if a == b => None,
         (Value::Number(a), Value::Number(b)) if a == b => None,
         (Value::String(a), Value::String(b)) if a == b => None,
+        (Value::String(a), Value::String(b)) if a.len().max(b.len()) > 256 => {
+            let offset = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
+            let excerpt = |s: &str| {
+                s.chars()
+                    .skip(offset.saturating_sub(24))
+                    .take(96)
+                    .collect::<String>()
+            };
+            Some(format!(
+                "{path}: string mismatch at character {offset} (expected {:?}, got {:?})",
+                excerpt(a),
+                excerpt(b)
+            ))
+        }
         (Value::Array(ea), Value::Array(aa)) => {
             if ea.len() != aa.len() {
                 return Some(format!(
@@ -315,7 +329,8 @@ pub fn json_diff(path: &str, expected: &Value, actual: &Value) -> Option<String>
                 .chain(ao.keys().map(String::as_str))
                 .collect();
             for key in keys {
-                let child = format!("{path}.{key}");
+                let mut child = path.to_string();
+                rscue_core::diag::push_field(&mut child, key);
                 match (eo.get(key), ao.get(key)) {
                     (Some(ev), Some(av)) => {
                         if let Some(diff) = json_diff(&child, ev, av) {
@@ -349,6 +364,15 @@ mod tests {
         let c: Value = serde_json::json!({"a": "ok", "b": [1, 3]});
         let diff = json_diff("$", &a, &c).unwrap();
         assert!(diff.contains("$.b[1]"), "unexpected diff: {diff}");
+        let a = serde_json::json!({"x.y": format!("{}before", "λ".repeat(300))});
+        let b = serde_json::json!({"x.y": format!("{}after", "λ".repeat(300))});
+        let diff = json_diff("$", &a, &b).unwrap();
+        assert!(
+            diff.contains(r#"$."x.y": string mismatch at character 300"#),
+            "{diff}"
+        );
+        assert!(diff.contains("before") && diff.contains("after"));
+        assert!(diff.len() < 256);
     }
 
     #[test]
@@ -371,7 +395,7 @@ mod tests {
         assert_eq!(diff.kind, DiffKind::JsonStructuralMatch);
 
         // Verify disk fixture against intar-dev if present
-        let intar_dir = Path::new("/home/antigravity/fixtures/intar-dev");
+        let intar_dir = &crate::fixture_path("intar-dev");
         if intar_dir.exists() {
             let disk_case = TestCaseInput::disk("intar_root", intar_dir, ".", CueCommand::ExportJson);
             let disk_out = oracle.run_reference(&disk_case).unwrap();

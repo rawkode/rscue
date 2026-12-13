@@ -1,7 +1,6 @@
 //! Criterion benchmark harness comparing `RscueEvalRunner`, compiled `rscue` CLI,
 //! and `/go/bin/cue` across `baseline.json` packages and CUE `testdata`.
 
-use std::path::Path;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use rscue_conformance::{
@@ -10,7 +9,7 @@ use rscue_conformance::{
 };
 
 fn bench_txtar_testdata_parse(c: &mut Criterion) {
-    let dir = Path::new("/home/antigravity/fixtures/cue/cue/testdata");
+    let dir = &rscue_conformance::fixture_path("cue/cue/testdata");
     if !dir.exists() {
         return;
     }
@@ -26,7 +25,7 @@ fn bench_txtar_testdata_parse(c: &mut Criterion) {
 }
 
 fn bench_baseline_inventory(c: &mut Criterion) {
-    let path = Path::new("/home/antigravity/fixtures/baseline.json");
+    let path = &rscue_conformance::fixture_path("baseline.json");
     if !path.exists() {
         return;
     }
@@ -39,7 +38,7 @@ fn bench_baseline_inventory(c: &mut Criterion) {
 }
 
 fn bench_rscue_vs_go_cue_export(c: &mut Criterion) {
-    let path = Path::new("/home/antigravity/fixtures/baseline.json");
+    let path = &rscue_conformance::fixture_path("baseline.json");
     let oracle = GoCueOracle::discover();
     if !path.exists() || !oracle.bin_path().exists() {
         return;
@@ -52,7 +51,10 @@ fn bench_rscue_vs_go_cue_export(c: &mut Criterion) {
         .filter(|t| {
             ((t.repo == "intar-dev" && t.target == ".")
                 || (t.repo == "rawkode-academy"
-                    && (t.target == "." || t.target == "./projects/rawkode.academy/"))
+                    && matches!(
+                        t.target.as_str(),
+                        "." | ".:cuenv" | "./projects/rawkode.academy/"
+                    ))
                 || (t.repo == "cuenv" && t.target == "./examples/ci-aws-secrets/"))
                 && seen.insert(format!("{}:{}", t.repo, t.target))
         })

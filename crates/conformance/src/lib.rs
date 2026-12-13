@@ -11,6 +11,7 @@ pub mod txtar;
 
 pub use baseline::{
     BaselineError, BaselineReport, BaselineTarget, CommandOutcome, PackageBaseline, RepoBaseline,
+    fixture_path,
 };
 pub use oracle::{DiffKind, DiffOracle, DiffResult, GoCueOracle, json_diff};
 pub use perf_issues::{

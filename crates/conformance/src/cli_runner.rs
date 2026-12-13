@@ -1,7 +1,7 @@
 //! Fixture staging and execution shared by the conformance CLI runners.
 
 use std::io;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -12,6 +12,20 @@ use tempfile::TempDir;
 use crate::runner::{
     CaseOutcome, CaseSource, ConformanceError, CueCommand, TestCaseInput, exec_command_with_timeout,
 };
+
+/// Resolve a relative executable before the command changes into the fixture.
+pub(crate) fn binary_path(path: PathBuf) -> PathBuf {
+    if matches!(path.components().next(), Some(Component::Normal(_)))
+        && path.components().count() == 1
+        && let Some(paths) = std::env::var_os("PATH")
+        && let Some(found) = std::env::split_paths(&paths)
+            .map(|dir| dir.join(&path))
+            .find(|candidate| candidate.is_file())
+    {
+        return std::path::absolute(&found).unwrap_or(found);
+    }
+    std::path::absolute(&path).unwrap_or(path)
+}
 
 pub(crate) fn run_cli_case(
     bin: &Path,

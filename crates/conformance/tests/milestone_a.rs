@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use rayon::prelude::*;
 use rscue_conformance::{
@@ -28,7 +27,7 @@ fn classify_milestone_a_mismatch(case_id: &str, kind: DiffKind, rscue_err: Optio
 
 #[test]
 fn milestone_a_baseline_differential_sweep() {
-    let baseline_path = Path::new("/home/antigravity/fixtures/baseline.json");
+    let baseline_path = &rscue_conformance::fixture_path("baseline.json");
     if !baseline_path.exists() {
         return;
     }
@@ -148,7 +147,7 @@ fn milestone_a_baseline_differential_sweep() {
         eprintln!("    {bucket}: {} (e.g. {})", ids.len(), ids[0]);
     }
 
-    let courses_dir = Path::new("/home/antigravity/fixtures/rawkode-academy/courses/global-reach-bgp");
+    let courses_dir = &rscue_conformance::fixture_path("rawkode-academy/courses/global-reach-bgp");
     if courses_dir.exists() {
         let mut cue_count = 0usize;
         if let Ok(entries) = std::fs::read_dir(courses_dir) {
@@ -162,12 +161,16 @@ fn milestone_a_baseline_differential_sweep() {
     }
 
     assert_eq!(results.len(), 155, "expected 155 baseline targets");
-    // 154/155 baseline targets match (cuenv 64/64, rawkode-academy 87/87, intar-dev 3/4).
-    // The lone diff (`intar-dev:./ci/`) is an upstream Go CUE v0.18.0 bug (`evalv2` & `evalv3`)
+    // The current inventory matches 155/155. Allow the historical intar-dev checkout.
+    // In that checkout, the one diff (`intar-dev:./ci/`) is an upstream CUE bug
     // that drops `#Task`'s `command?: _|_` on `#Script`, whereas Rscue enforces `"env" & _|_ = _|_`.
     assert!(
-        total_matches >= 154,
-        "Milestone A export parity regressed below 154/155: got {total_matches}/155"
+        total_matches >= 154
+            && mismatch_buckets
+                .values()
+                .flatten()
+                .all(|id| id == "intar-dev:./ci/"),
+        "Milestone A export parity regressed: got {total_matches}/155, {mismatch_buckets:?}"
     );
     assert!(
         !mismatch_buckets.contains_key("other"),
@@ -190,7 +193,7 @@ fn milestone_a_tartan_and_cuenv_schema_compat_and_eval_vet() {
         .expect("rayon pool");
 
     // 1. Tartan cue/types valid (13) & invalid (52)
-    let tartan_dir = Path::new("/home/antigravity/fixtures/rawkode-academy/projects/tartan/cue/types");
+    let tartan_dir = &rscue_conformance::fixture_path("rawkode-academy/projects/tartan/cue/types");
     if tartan_dir.exists() {
         let mut valid_files = Vec::new();
         for entry in std::fs::read_dir(tartan_dir.join("testdata/valid")).unwrap() {
@@ -208,7 +211,12 @@ fn milestone_a_tartan_and_cuenv_schema_compat_and_eval_vet() {
                     let cand = runner.run_case(&case).unwrap();
                     let ref_out = oracle.run_reference(&case).unwrap();
                     let diff = oracle.compare_outcomes(&case.id, case.command, &cand, &ref_out);
-                    assert!(diff.matches, "tartan valid mismatch {rel}: {:?}", diff.diff_summary);
+                    assert!(
+                        cand.passed && diff.matches,
+                        "tartan valid mismatch {rel}: {:?} ({:?})",
+                        diff.diff_summary,
+                        cand.failure_reason
+                    );
                     true
                 })
                 .count()
@@ -228,6 +236,8 @@ fn milestone_a_tartan_and_cuenv_schema_compat_and_eval_vet() {
                 .filter(|rel| {
                     let case = TestCaseInput::disk(format!("tartan-invalid:{rel}"), tartan_dir, *rel, CueCommand::Vet);
                     let cand = runner.run_case(&case).unwrap();
+                    // Tartan is authoritative for invalid cases. CUE v0.18.0
+                    // misses conditional maxLength checks on default values.
                     assert!(!cand.passed, "tartan invalid {rel} should have been rejected by vet");
                     true
                 })
@@ -244,8 +254,8 @@ fn milestone_a_tartan_and_cuenv_schema_compat_and_eval_vet() {
     }
 
     // 2. cuenv schema-compat accept (14) & reject (39)
-    let compat_root = Path::new("/home/antigravity/fixtures/cuenv/tests/schema-compat/testdata");
-    let cuenv_root = Path::new("/home/antigravity/fixtures/cuenv");
+    let compat_root = &rscue_conformance::fixture_path("cuenv/tests/schema-compat/testdata");
+    let cuenv_root = &rscue_conformance::fixture_path("cuenv");
     if compat_root.exists() {
         let mut accept_targets = Vec::new();
         for entry in std::fs::read_dir(compat_root.join("accept")).unwrap() {
@@ -263,7 +273,12 @@ fn milestone_a_tartan_and_cuenv_schema_compat_and_eval_vet() {
                     let cand = runner.run_case(&case).unwrap();
                     let ref_out = oracle.run_reference(&case).unwrap();
                     let diff = oracle.compare_outcomes(&case.id, case.command, &cand, &ref_out);
-                    assert!(diff.matches, "cuenv accept mismatch {rel}: {:?}", diff.diff_summary);
+                    assert!(
+                        cand.passed && diff.matches,
+                        "cuenv accept mismatch {rel}: {:?} ({:?})",
+                        diff.diff_summary,
+                        cand.failure_reason
+                    );
                     true
                 })
                 .count()
@@ -283,7 +298,8 @@ fn milestone_a_tartan_and_cuenv_schema_compat_and_eval_vet() {
                 .filter(|rel| {
                     let case = TestCaseInput::disk(format!("cuenv-reject:{rel}"), cuenv_root, *rel, CueCommand::Vet);
                     let cand = runner.run_case(&case).unwrap();
-                    assert!(!cand.passed, "cuenv reject {rel} should have been rejected by vet");
+                    let reference = oracle.run_reference(&case).unwrap();
+                    assert!(!reference.passed && !cand.passed, "cuenv reject {rel} should have been rejected by vet in both implementations");
                     true
                 })
                 .count()
@@ -299,7 +315,7 @@ fn milestone_a_tartan_and_cuenv_schema_compat_and_eval_vet() {
     }
 
     // 3. Baseline `eval` and `vet` status parity across all 155 packages
-    let baseline_path = Path::new("/home/antigravity/fixtures/baseline.json");
+    let baseline_path = &rscue_conformance::fixture_path("baseline.json");
     if baseline_path.exists() {
         let report = BaselineReport::load_from_path(baseline_path).unwrap();
         let entries: Vec<_> = report
@@ -351,12 +367,16 @@ fn milestone_a_tartan_and_cuenv_schema_compat_and_eval_vet() {
     // 4. Compiled `rscue` CLI binary differential parity check
     if let Some(bin_runner) = RscueBinaryRunner::discover() {
         for (repo, dir, target) in [
-            ("rawkode-academy", "/home/antigravity/fixtures/rawkode-academy", "."),
-            ("rawkode-academy", "/home/antigravity/fixtures/rawkode-academy", "./projects/rawkode.academy/"),
-            ("rawkode-academy", "/home/antigravity/fixtures/rawkode-academy", "./projects/tartan"),
-            ("intar-dev", "/home/antigravity/fixtures/intar-dev", "."),
+            ("rawkode-academy", "rawkode-academy", ".:cuenv"),
+            (
+                "rawkode-academy",
+                "rawkode-academy",
+                "./projects/rawkode.academy/",
+            ),
+            ("rawkode-academy", "rawkode-academy", "./projects/tartan"),
+            ("intar-dev", "intar-dev", "."),
         ] {
-            let p = Path::new(dir);
+            let p = &rscue_conformance::fixture_path(dir);
             if !p.exists() {
                 continue;
             }
@@ -366,8 +386,10 @@ fn milestone_a_tartan_and_cuenv_schema_compat_and_eval_vet() {
             let diff = oracle.compare_outcomes(&case.id, CueCommand::ExportJson, &cand, &go);
             assert!(
                 diff.matches && diff.kind == DiffKind::JsonStructuralMatch,
-                "CLI binary mismatch for {repo}:{target}: {:?}",
-                diff.diff_summary
+                "CLI binary mismatch for {repo}:{target}: {:?}, rscue={:?}, go={:?}",
+                diff.diff_summary,
+                cand.failure_reason,
+                go.failure_reason
             );
         }
     }
