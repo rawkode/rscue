@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use num_bigint::BigInt;
 use num_traits::{Signed, Zero};
-use rscue_core::num::{CueFloat, CueInt, parse_cue_float, parse_cue_number};
+use rscue_core::num::{CueInt, parse_cue_number};
 use rscue_core::value::{
     BottomKind, MaterializedValue, ValidatorConstraint, ValidatorError, ValueKind, ValueView,
 };
@@ -347,92 +347,128 @@ fn strip_go_underscores(digits: &str, base: u32) -> Option<String> {
 fn parse_float(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let s = require_str(args[0], "strconv.ParseFloat s")?;
     let bit_size = require_i64(args[1], "strconv.ParseFloat bitSize")?;
-    if bit_size != 32 && bit_size != 64 {
-        return Err(ValidatorError::new(
-            BottomKind::EvalError,
-            format!("strconv.ParseFloat: invalid bitSize {bit_size}"),
-        ));
-    }
-    let clean: String = if s.contains('_') {
-        s.chars().filter(|&c| c != '_').collect()
-    } else {
-        s.to_string()
-    };
-    let val: f64 = if let Some(parsed) = parse_hex_float(&clean) {
-        if bit_size == 32 {
-            (parsed as f32) as f64
-        } else {
-            parsed
+    let invalid = || ValidatorError::new(
+        BottomKind::EvalError,
+        format!("strconv.ParseFloat: invalid syntax {s:?}"),
+    );
+    let clean;
+    let literal = if s.contains('_') {
+        if !valid_float_separators(s) {
+            return Err(invalid());
         }
-    } else if bit_size == 32 {
-        clean
-            .parse::<f32>()
-            .map(|v| v as f64)
-            .map_err(|_| {
-                ValidatorError::new(
-                    BottomKind::EvalError,
-                    format!("strconv.ParseFloat: invalid syntax {s:?}"),
-                )
-            })?
+        clean = s.replace('_', "");
+        &clean[..]
     } else {
-        clean.parse::<f64>().map_err(|_| {
-            ValidatorError::new(
-                BottomKind::EvalError,
-                format!("strconv.ParseFloat: invalid syntax {s:?}"),
-            )
-        })?
+        s
     };
-    if !val.is_finite() {
-        return Err(ValidatorError::new(
-            BottomKind::EvalError,
-            format!("strconv.ParseFloat: non-finite float {s:?}"),
-        ));
-    }
-    let formatted = if bit_size == 32 {
-        format!("{}", val as f32)
+    // Go's bitSize selects the rounding precision. The returned number
+    // is always float64, including after rounding to binary32.
+    let single = bit_size == 32;
+    let value = if s.contains(['p', 'P']) {
+        parse_hex_float(literal, single).ok_or_else(invalid)?
+    } else if single {
+        f64::from(literal.parse::<f32>().map_err(|_| invalid())?)
     } else {
-        format!("{val}")
+        literal.parse::<f64>().map_err(|_| invalid())?
     };
-    let mut cue_s = formatted;
-    if !cue_s.contains(['.', 'e', 'E']) {
-        cue_s.push_str(".0");
-    }
-    let fl = parse_cue_float(&cue_s)
-        .unwrap_or_else(|_| CueFloat::from_cue_int(&CueInt::Small(0)));
-    Ok(MaterializedValue::Float(Some(fl)))
+    crate::helpers::f64_to_cue_value(value, "strconv.ParseFloat")
 }
 
-fn parse_hex_float(s: &str) -> Option<f64> {
-    let (neg, rest) = if let Some(r) = s.strip_prefix('-') {
-        (true, r)
-    } else if let Some(r) = s.strip_prefix('+') {
-        (false, r)
-    } else {
-        (false, s)
-    };
-    let body = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X"))?;
-    let (mant_str, exp_str) = body.split_once(['p', 'P'])?;
-    let exp: i32 = exp_str.parse().ok()?;
-    let (int_hex, frac_hex) = match mant_str.split_once('.') {
-        Some((i, f)) => (i, f),
-        None => (mant_str, ""),
-    };
-    if int_hex.is_empty() && frac_hex.is_empty() {
+// Separators may appear only between digits or immediately after the
+// hexadecimal prefix. Exponent digits are decimal even for a hex literal.
+fn valid_float_separators(s: &str) -> bool {
+    let unsigned = s.strip_prefix(['-', '+']).unwrap_or(s);
+    let mut hex = unsigned.starts_with("0x") || unsigned.starts_with("0X");
+    let mut after_digit = hex;
+    let mut separator = false;
+    for byte in unsigned.bytes().skip(if hex { 2 } else { 0 }) {
+        let digit = if hex {
+            byte.is_ascii_hexdigit()
+        } else {
+            byte.is_ascii_digit()
+        };
+        if separator && !digit || byte == b'_' && !after_digit {
+            return false;
+        }
+        if matches!(byte, b'p' | b'P') {
+            hex = false;
+        }
+        after_digit = digit;
+        separator = byte == b'_';
+    }
+    !separator
+}
+
+fn parse_hex_float(s: &str, single: bool) -> Option<f64> {
+    let unsigned = s.strip_prefix(['-', '+']).unwrap_or(s);
+    let body = unsigned
+        .strip_prefix("0x")
+        .or_else(|| unsigned.strip_prefix("0X"))?;
+    let (mantissa, exponent) = body.split_once(['p', 'P'])?;
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    if whole.is_empty() && fraction.is_empty() {
         return None;
     }
-    let mut mant = 0.0f64;
-    for b in int_hex.bytes() {
-        let d = (b as char).to_digit(16)? as f64;
-        mant = mant * 16.0 + d;
+    // An arbitrarily long exponent can still describe a finite zero.
+    let digits = exponent.strip_prefix(['-', '+']).unwrap_or(exponent);
+    if digits.is_empty() {
+        return None;
     }
-    let mut scale = 1.0f64 / 16.0;
-    for b in frac_hex.bytes() {
-        let d = (b as char).to_digit(16)? as f64;
-        mant += d * scale;
-        scale /= 16.0;
+    let mut scale = 0_i64;
+    for byte in digits.bytes() {
+        let d = char::from(byte).to_digit(10)?;
+        scale = scale.saturating_mul(10).saturating_add(i64::from(d));
     }
-    let res = mant * (2.0f64).powi(exp);
-    Some(if neg { -res } else { res })
+    if exponent.starts_with('-') {
+        scale = -scale;
+    }
+    let mut exponent = scale.saturating_sub(4 * fraction.len() as i64);
+
+    // Keep at least 60 significant bits and a sticky bit for every
+    // discarded digit. Round once to the target precision, including
+    // subnormals, without overflowing an intermediate power of two.
+    let mut mant = 0_u64;
+    let mut sticky = false;
+    for digit in whole.bytes().chain(fraction.bytes()) {
+        let nibble = u64::from(char::from(digit).to_digit(16)?);
+        if mant < 1 << 60 {
+            mant = (mant << 4) | nibble;
+        } else {
+            sticky |= nibble != 0;
+            exponent = exponent.saturating_add(4);
+        }
+    }
+    let (precision, bias) = if single { (23, 127) } else { (52, 1023) };
+    let leading = exponent.saturating_add(63 - i64::from(mant.leading_zeros()));
+    if mant == 0 || leading < -bias - precision {
+        return Some(0.0);
+    }
+    if leading > bias {
+        return Some(f64::INFINITY);
+    }
+    let normal = leading.max(1 - bias);
+    let shift = normal - precision - exponent;
+    let significand = if shift > 0 {
+        // The smallest halfway case may have all 64 stored bits below
+        // the rounding boundary.
+        let wide = u128::from(mant);
+        let high = wide >> shift;
+        let half = 1_u128 << (shift - 1);
+        let low = wide & ((half << 1) - 1);
+        let up = low > half || low == half && (sticky || high & 1 != 0);
+        high as u64 + u64::from(up)
+    } else {
+        mant << -shift
+    };
+    // The leading significand bit adds one to the biased exponent for
+    // normals, and a carry from rounding can add another.
+    let bits = (((normal + bias - 1) as u64) << precision) + significand;
+    let value = if single {
+        f64::from(f32::from_bits(bits as u32))
+    } else {
+        f64::from_bits(bits)
+    };
+    Some(if s.starts_with('-') { -value } else { value })
 }
 
 fn parse_number(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {

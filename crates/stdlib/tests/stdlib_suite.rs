@@ -639,6 +639,41 @@ nested:
 }
 
 #[test]
+fn parse_float_rounds_to_the_requested_binary_precision_before_conversion() {
+    let reg = DefaultStdlibRegistry::new();
+    for (input, width, expected) in [
+        ("3.14", 32, "3.140000104904175"),
+        ("3.14", 64, "3.14"),
+        ("3.14", 0, "3.14"),
+        ("1_2.3_4", 32, "12.34000015258789"),
+        ("0x_1p1", 64, "2.0"),
+        ("0x1p-1074", 64, "5e-324"),
+        ("0x1p-1075", 64, "0.0"),
+        ("0x1p-999999999999999999999999", 64, "0.0"),
+        ("0x0p999999999999999999999999", 32, "0.0"),
+        ("0x1.000001p0", 32, "1.0"),
+        ("0x1.00000100000000000001p0", 32, "1.0000001192092896"),
+        ("-0x1.fffffep127", 32, "-3.4028234663852886e38"),
+    ] {
+        assert_eq!(
+            call_pkg(
+                &reg,
+                "strconv",
+                "ParseFloat",
+                &[&str_v(input), &int_v(width)]
+            ),
+            float_v(expected),
+            "{input}"
+        );
+    }
+    for input in [
+        "1__2", "_1", "1_.2", "1._2", "0x1p1_", "1e_2", "0x1.2_p1", "1e500", "0x1p1024",
+    ] {
+        call_pkg_err(&reg, "strconv", "ParseFloat", &[&str_v(input), &int_v(64)]);
+    }
+}
+
+#[test]
 fn regexp_and_strconv_packages() {
     let reg = DefaultStdlibRegistry::new();
 
