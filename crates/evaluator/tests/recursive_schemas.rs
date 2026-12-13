@@ -439,3 +439,24 @@ fn cyclic_alternatives_keep_every_consistent_solution() {
         );
     }
 }
+
+#[test]
+fn concrete_json_breaks_the_cycle_between_marshal_and_unmarshal() {
+    // The intended result of cue/testdata/cycle/issue2627.txtar (toJSON).
+    let src = r#"import "encoding/json"
+        x: a: 5
+        y: json.Marshal(x)
+        x: json.Unmarshal(y)
+    "#;
+    assert_eq!(export(src), json!({"x":{"a":5}, "y":r#"{"a":5}"#}));
+}
+
+#[test]
+fn a_dynamic_field_can_supply_the_next_dynamic_label() {
+    // The intended result of cue/testdata/definitions/dynamic.txtar (chained).
+    let src = r#"x: {(a.b): "foo", (x.hello): "true", a: b: "hello"}"#;
+    assert_eq!(
+        export(src),
+        json!({"x":{"a":{"b":"hello"},"hello":"foo","foo":"true"}})
+    );
+}
