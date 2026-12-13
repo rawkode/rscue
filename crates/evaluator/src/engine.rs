@@ -99,6 +99,8 @@ pub struct EngineState<'hir, R> {
     pub inject_vars: bool,
     pub diagnostics: Vec<Diagnostic>,
     pub active_expand: SmallVec<[VertexId; 8]>,
+    pub(crate) active_disjunctions: SmallVec<[HirExprId; 4]>,
+    pub(crate) deferred_references: SmallVec<[(VertexId, VertexId); 4]>,
     pub eval_depth: usize,
     pub expr_depth: usize,
     pub current_eval_vertex: Option<VertexId>,
@@ -215,6 +217,8 @@ impl<'hir, R: StdlibRegistry>
                 inject_vars,
                 diagnostics: Vec::new(),
                 active_expand: SmallVec::new(),
+                active_disjunctions: SmallVec::new(),
+                deferred_references: SmallVec::new(),
                 eval_depth: 0,
                 expr_depth: 0,
                 current_eval_vertex: None,
@@ -279,6 +283,8 @@ impl<'hir, R: StdlibRegistry>
                 inject_vars,
                 diagnostics: snapshot.diagnostics.clone(),
                 active_expand: SmallVec::new(),
+                active_disjunctions: SmallVec::new(),
+                deferred_references: SmallVec::new(),
                 eval_depth: 0,
                 expr_depth: 0,
                 current_eval_vertex: None,
@@ -2530,6 +2536,33 @@ pub(crate) fn eval_vertex_with_policies<R, B, C, CD, DR>(
     state.eval_depth -= 1;
     state.active_parent_groups.truncate(apg_mark);
     cycle_detector.exit_vertex(id);
+    if !state.deferred_references.is_empty() && state.arena.vertex(id).is_definition {
+        // An unresolved reference in a tentative branch may be evaluable now
+        // that its recursive definition has a final set of alternatives.
+        while let Some(i) = state
+            .deferred_references
+            .iter()
+            .position(|&(source, _)| source == id)
+        {
+            let (_, reader) = state.deferred_references.swap_remove(i);
+            if let VertexValue::Bottom(b) = &state.arena.vertex(reader).value
+                && b.kind.is_incomplete()
+                && state.arena.vertex(reader).state == EvalState::Evaluated
+                && !state.arena.vertex(reader).conjuncts.is_empty()
+            {
+                state.arena.vertex_mut(reader).reset_unstarted();
+                eval_vertex_with_policies(
+                    reader,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+            }
+        }
+    }
     if state.eval_depth > 0
         && matches!(
             &state.arena.vertex(id).value,
@@ -2996,6 +3029,29 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                         cycle_detector,
                         default_resolver,
                     );
+                    // Referencing a structural ancestor directly from a
+                    // materialized child creates an infinite value. A temporary
+                    // argument struct may still read that ancestor's siblings.
+                    if matches!(
+                        state.hir.expr(*eid),
+                        HirExpr::Ref {
+                            reference: ResolvedRef::Let { .. } | ResolvedRef::SelfValue { .. },
+                            ..
+                        }
+                    ) && cycle_detector.is_visiting_struct(ev)
+                        && state
+                            .arena
+                            .env(c.env)
+                            .vertex
+                            .is_some_and(|parent| cycle_detector.is_visiting_struct(parent))
+                    {
+                        hard_err = Some(BottomPayload::new(
+                            BottomKind::StructuralCycle,
+                            "structural cycle",
+                            c.span,
+                        ));
+                        break;
+                    }
                     if let VertexValue::Bottom(b) = &state.arena.vertex(ev).value
                         && b.is_hard_error()
                         && !(b.kind == BottomKind::Cycle && conjuncts.len() > 1)
@@ -3758,6 +3814,14 @@ where
                 && slot.constraint != FieldConstraint::Optional
             {
                 let slot_v = slot.value;
+                // A let binding can embed the struct that owns it. Read the
+                // fields collected so far instead of creating another copy
+                // with fresh let slots on each lookup.
+                if !label.is_definition()
+                    && state.arena.vertex(slot_v).state == EvalState::StructExpanding
+                {
+                    return false;
+                }
                 return try_unwrap_vertex_recipes(
                     slot_v,
                     eff_close,
@@ -3789,6 +3853,9 @@ where
                 cycle_detector,
                 default_resolver,
             );
+            if cycle_detector.is_visiting_struct(vid) {
+                return false;
+            }
             let before_r = recipes.len();
             if try_unwrap_vertex_recipes(
                 vid,
@@ -4285,7 +4352,13 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
     let mut dyn_done_count = 0usize;
     let mut emb_idx = 0usize;
     let mut embedded_scalars: Vec<VertexValue> = Vec::new();
-    type DisjunctionSplit = (Vec<(bool, VertexId)>, bool, Option<usize>, SmallVec<[LabelId; 8]>);
+    struct DisjunctionSplit {
+        expr: HirExprId,
+        branches: Vec<(bool, VertexId)>,
+        has_default: bool,
+        owner: Option<usize>,
+        siblings: SmallVec<[LabelId; 8]>,
+    }
     let mut disjunction_splits: Vec<DisjunctionSplit> = Vec::new();
     let init_cs_len = match &state.arena.vertex(target_vid).value {
         VertexValue::Struct(s) => s.closed_sets.len(),
@@ -4299,6 +4372,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
     }
     type SeenEmb = (HirExprId, Option<EnvId>, Option<usize>);
     let mut seen_embs: SmallVec<[SeenEmb; 8]> = SmallVec::new();
+    let mut closed_cycles: SmallVec<[(usize, usize); 1]> = SmallVec::new();
 
     for _pass in 0..32 {
         let mut progress = false;
@@ -4323,6 +4397,28 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                 .filter(|&env| state.arena.env(env).kind == ScopeKind::ComprehensionClause);
             let embedding_key = (emb.expr, iteration, emb.owner_cs);
             if seen_embs.contains(&embedding_key) {
+                continue;
+            }
+            // A strict closed embedding allocates a fresh boundary each time.
+            // Re-entering the same expression along that boundary's ancestry
+            // is a cycle. Other siblings and loop iterations still contribute.
+            if let Some(owner) = emb.owner_cs
+                && let Some(ancestor) = seen_embs.iter().find_map(|&(expr, iter, previous)| {
+                    let previous = previous?;
+                    if expr != emb.expr || iter != iteration {
+                        return None;
+                    }
+                    let mut parent = cs_parent.get(owner).copied().flatten();
+                    while let Some(index) = parent {
+                        if index == previous {
+                            return Some(index);
+                        }
+                        parent = cs_parent[index];
+                    }
+                    None
+                })
+            {
+                closed_cycles.push((owner, ancestor));
                 continue;
             }
             seen_embs.push(embedding_key);
@@ -4539,6 +4635,35 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                 continue;
             }
 
+            if state.active_disjunctions.contains(&emb.expr)
+                && let VertexValue::Struct(base) = state.arena.vertex(target_vid).value.clone()
+            {
+                for slot in &base.fields {
+                    if slot.constraint != FieldConstraint::None {
+                        continue;
+                    }
+                    eval_vertex_with_policies(
+                        slot.value,
+                        state,
+                        unifier,
+                        bound_checker,
+                        closedness,
+                        cycle_detector,
+                        default_resolver,
+                    );
+                    let value = &state.arena.vertex(slot.value).value;
+                    if let VertexValue::Bottom(err) = value {
+                        let mut err = err.clone();
+                        if err.kind == BottomKind::Cycle {
+                            err.kind = BottomKind::Incomplete;
+                        }
+                        let vm = state.arena.vertex_mut(target_vid);
+                        vm.value = VertexValue::Bottom(err);
+                        vm.state = EvalState::Evaluated;
+                        return;
+                    }
+                }
+            }
             let emb_vid = eval_expr_with_policies(
                 emb.expr,
                 emb.env,
@@ -4617,12 +4742,13 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                 VertexValue::Disjunction(disj) => {
                     let branch_ids: Vec<(bool, VertexId)> =
                         disj.variants.iter().map(|b| (b.is_default, b.vertex)).collect();
-                    disjunction_splits.push((
-                        branch_ids,
-                        disj.has_marked_default,
-                        emb.owner_cs,
-                        emb.sibling_fields,
-                    ));
+                    disjunction_splits.push(DisjunctionSplit {
+                        expr: emb.expr,
+                        branches: branch_ids,
+                        has_default: disj.has_marked_default,
+                        owner: emb.owner_cs,
+                        siblings: emb.sibling_fields,
+                    });
                 }
                 VertexValue::Bottom(b) => {
                     if b.is_hard_error() {
@@ -4833,6 +4959,22 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
         }
     }
 
+    // Each boundary in a cycle admits the same fields and patterns.
+    // Expansion propagated all contributions to the ancestor, including
+    // dynamic fields and comprehensions that resolved in later passes.
+    if !closed_cycles.is_empty()
+        && let VertexValue::Struct(ref mut st) = state.arena.vertex_mut(target_vid).value
+    {
+        let sets = &mut Arc::make_mut(st).closed_sets;
+        for (mut owner, ancestor) in closed_cycles {
+            while owner != ancestor {
+                sets[owner].allowed_fields = sets[ancestor].allowed_fields.clone();
+                sets[owner].patterns = sets[ancestor].patterns.clone();
+                owner = cs_parent[owner].expect("ancestor on embedding path");
+            }
+        }
+    }
+
     // Eagerly resolve unstarted optional fields carrying literal `_|_` conjuncts so O(1)
     // disjointness checks (`type?: _|_` vs `type: "group"`) observe the permanent hard bottom.
     if let VertexValue::Struct(st_arc) = &state.arena.vertex(target_vid).value {
@@ -4887,8 +5029,8 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
             _ => StructData::default(),
         };
         let mut saved_open_flags: SmallVec<[(usize, bool); 4]> = SmallVec::new();
-        for &(_, _, ocs_opt, _) in &disjunction_splits {
-            let mut cur_ocs = ocs_opt;
+        for split in &disjunction_splits {
+            let mut cur_ocs = split.owner;
             while let Some(ocs) = cur_ocs {
                 if let Some(cs) = base_st.closed_sets.get_mut(ocs)
                     && !saved_open_flags.iter().any(|&(idx, _)| idx == ocs)
@@ -4899,18 +5041,16 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                 cur_ocs = cs_parent.get(ocs).copied().flatten();
             }
         }
-        let any_marked_default = disjunction_splits.iter().any(|s| s.1);
+        let any_marked_default = disjunction_splits.iter().any(|s| s.has_default);
         let mut current_branches: Vec<(StructData, bool, SmallVec<[VertexId; 2]>)> =
             vec![(base_st, any_marked_default, SmallVec::new())];
         let mut failed_u_vids: SmallVec<[VertexId; 4]> = SmallVec::new();
 
-        for (split_idx, (split, split_has_marked, split_owner_cs, split_siblings)) in
-            disjunction_splits.iter().enumerate()
-        {
+        for (split_idx, split) in disjunction_splits.iter().enumerate() {
             let mut next_branches: Vec<(StructData, bool, SmallVec<[VertexId; 2]>)> = Vec::new();
             let mut split_failed: SmallVec<[VertexId; 4]> = SmallVec::new();
             for (cur_base, cur_def, cur_chosen) in &current_branches {
-                for &(b_def, b_vid) in split {
+                for &(b_def, b_vid) in &split.branches {
                     let mut branch_base = cur_base.clone();
                     let mut eff_b_vid = b_vid;
                     if let VertexValue::Struct(b_st_arc) = state.arena.vertex(b_vid).value.clone() {
@@ -4922,7 +5062,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                             .collect();
                         let added_pats: SmallVec<[VertexId; 2]> =
                             b_st_arc.patterns.iter().map(|p| p.pattern).collect();
-                        let mut cur_ocs = *split_owner_cs;
+                        let mut cur_ocs = split.owner;
                         while let Some(ocs) = cur_ocs {
                             if let Some(owner) = branch_base.closed_sets.get_mut(ocs) {
                                 for &lbl in &added_fields {
@@ -4936,8 +5076,8 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                                     }
                                 }
                                 // Re-enable closedness on `ocs` once all later splits sharing `ocs` have also run.
-                                let used_later = disjunction_splits[split_idx + 1..].iter().any(|&(_, _, o2, _)| {
-                                    let mut c2 = o2;
+                                let used_later = disjunction_splits[split_idx + 1..].iter().any(|other| {
+                                    let mut c2 = other.owner;
                                     while let Some(x) = c2 {
                                         if x == ocs {
                                             return true;
@@ -4957,7 +5097,8 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                         }
                         let need_b_change = b_st_arc.closed_sets.iter().any(|cs| {
                             cs.from_enclosing_def
-                                && split_siblings
+                                && split
+                                    .siblings
                                     .iter()
                                     .any(|lbl| !cs.allowed_fields.contains(lbl))
                         });
@@ -4965,7 +5106,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                             let mut b_st = (*b_st_arc).clone();
                             for cs in &mut b_st.closed_sets {
                                 if cs.from_enclosing_def {
-                                    for &lbl in split_siblings {
+                                    for &lbl in &split.siblings {
                                         if !cs.allowed_fields.contains(&lbl) {
                                             cs.allowed_fields.push(lbl);
                                         }
@@ -4983,6 +5124,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                     let copy_vid = state
                         .arena
                         .alloc_val(VertexValue::struct_val(branch_base), span);
+                    state.active_disjunctions.push(split.expr);
                     let u_vid = unify_vertices_with_policies(
                         copy_vid,
                         eff_b_vid,
@@ -5004,13 +5146,14 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                         cycle_detector,
                         default_resolver,
                     );
+                    state.active_disjunctions.pop();
                     let u_val = state.arena.vertex(u_vid).value.clone();
                     if crate::lattice::has_hard_bottom_recursive(&u_val, &state.arena) {
                         split_failed.push(u_vid);
                     } else if let VertexValue::Struct(ust) = u_val {
                         let mut chosen = cur_chosen.clone();
                         chosen.push(eff_b_vid);
-                        let next_def = *cur_def && (!*split_has_marked || b_def);
+                        let next_def = *cur_def && (!split.has_default || b_def);
                         next_branches.push((VertexValue::into_struct_owned(ust), next_def, chosen));
                     }
                 }
@@ -5174,6 +5317,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                 return;
             }
             match scalar_acc {
+                VertexValue::Top if st.fields.iter().any(|f| f.label.is_regular()) => {}
                 VertexValue::Validator(vs) if st.fields.iter().any(|f| f.label.is_regular()) => {
                     st.validators.extend(vs);
                 }
@@ -6563,7 +6707,7 @@ fn check_struct_closedness_with_policies<R, B, C, CD, DR>(
             field.value = state.arena.alloc_val(
                 VertexValue::bottom(
                     BottomKind::NotAllowedField,
-                    format!("{name}: field not allowed"),
+                    format!("field '{name}' not allowed"),
                     span,
                 ),
                 span,

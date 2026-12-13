@@ -1,0 +1,157 @@
+//! Recursive CUE schemas must stop expanding when they revisit a pending
+//! constraint. These examples exercise the cases behind upstream CUE issues
+//! 3364, 4006, 4377 and 4475.
+use rscue_core::BottomKind;
+use rscue_evaluator::{CueEvaluator, EvalOptions, EvalOutput};
+use rscue_export::export_json;
+use serde_json::{Value, json};
+
+fn evaluate(source: &str) -> EvalOutput {
+    CueEvaluator::new()
+        .eval_source(
+            source,
+            &EvalOptions::default().with_language_version("v0.18.0"),
+        )
+        .unwrap()
+}
+
+fn export(source: &str) -> Value {
+    let result = evaluate(source);
+    assert!(!result.has_errors(), "{:?}", result.value.collect_errors());
+    serde_json::from_str(&export_json(&result.value).unwrap()).unwrap()
+}
+
+#[test]
+fn strict_cyclic_embeddings_share_a_closed_boundary() {
+    let schema = r#"
+        #A: {#B, a: string}
+        #B: {#C}
+        #C: {#A}
+        #D: #A & {}
+        out: #D & #B & {a: "hello"}
+    "#;
+    assert_eq!(export(schema), json!({"out":{"a":"hello"}}));
+    let result = evaluate(&format!("{schema}\nout: extra: 1\n"));
+    assert!(
+        result
+            .value
+            .collect_errors()
+            .iter()
+            .any(|e| e.kind == BottomKind::NotAllowedField)
+    );
+}
+
+#[test]
+fn structural_cycle_through_a_let_binding_is_reported() {
+    let result = evaluate(
+        r#"
+        out: _src.out
+        _src: {
+            repeat: {let L = self, L.a}
+            data: {let M = self, a: a: M}
+            out: repeat & data
+        }
+    "#,
+    );
+    assert!(
+        result
+            .value
+            .collect_errors()
+            .iter()
+            .any(|e| e.kind == BottomKind::StructuralCycle)
+    );
+}
+
+#[test]
+fn recursive_alternatives_are_selected_before_recursing() {
+    let result = export(
+        r#"
+        out: [for t in ["bool", ["list", "string"], ["b", ["list", "bool"]]] {
+            (#T & {#type: t}).out
+        }]
+        #T: {
+            let F = self
+            {#type!: "string" | "bool", out: {}} |
+            {#type!: ["list", _], out: items: (#T & {#type: F.#type[1]}).out} |
+            {#type!: ["a", _], out: items: (#T & {#type: F.#type[1]}).out} |
+            {#type!: ["b", _], out: items: (#T & {#type: F.#type[1]}).out} |
+            {#type!: ["c", _], out: items: (#T & {#type: F.#type[1]}).out}
+        }
+    "#,
+    );
+    assert_eq!(
+        result,
+        json!({"out":[{}, {"items":{}}, {"items":{"items":{}}}]})
+    );
+}
+
+#[test]
+fn wrapping_a_recursive_definition_does_not_change_the_selected_value() {
+    let branches = r#"{t!: "leaf", out: {}} |
+        {t!: "r1", out: next: (#T & {t: "leaf"}).out} |
+        {t!: "r2", out: next: (#T & {t: "leaf"}).out} |
+        {t!: "r3", out: next: (#T & {t: "leaf"}).out}"#;
+    for expr in [
+        branches.to_string(),
+        format!("{{{branches}}}"),
+        format!("{{x:1}} & ({branches})"),
+    ] {
+        let schema = format!("#T: {expr}");
+        let select = r#"out: (#T & {t: "r1"}).out"#;
+        for source in [format!("{select}\n{schema}"), format!("{schema}\n{select}")] {
+            assert_eq!(export(&source), json!({"out":{"next":{}}}), "{source}");
+        }
+    }
+}
+
+#[test]
+fn embedding_a_pending_struct_in_its_own_let_reads_existing_fields() {
+    for source in [
+        "p: {let P = {p}, x: _, P.x}",
+        "p~(S): {let P = {S}, x: _, P.x}",
+    ] {
+        let output = evaluate(source);
+        assert!(!output.has_errors(), "{:?}", output.value.collect_errors());
+        assert!(export_json(&output.value).is_err());
+        assert_eq!(
+            export(&format!("{source}\np: x: {{y: 5}}")),
+            json!({"p":{"x":{"y":5},"y":5}})
+        );
+    }
+}
+
+#[test]
+fn a_temporary_argument_may_reference_an_enclosing_struct() {
+    let actual = export(
+        r#"
+        #Transform: {
+            _input: {...}
+            regions: [if _input.app != _|_ {_input.app.region}]
+        }
+        x: {
+            let X = self
+            regions: (#Transform & {_input: X}).regions
+            app: region: or(["west", "east"]) & "west"
+        }
+    "#,
+    );
+    assert_eq!(
+        actual,
+        json!({"x":{"regions":["west"],"app":{"region":"west"}}})
+    );
+}
+
+#[test]
+fn recursive_alternatives_can_embed_their_shared_constraints() {
+    for choice in ["#A | #B", "or([#A, #B])"] {
+        let source = format!(
+            r#"
+            #X: {{type!: string, ...}}
+            #X: {choice}
+            #A: {{#X, type!: "a", x?: int}}
+            #B: {{#X, type!: "b", y!: int}}
+        "#
+        );
+        assert_eq!(export(&source), json!({}));
+    }
+}

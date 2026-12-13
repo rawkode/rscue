@@ -11,7 +11,7 @@ use rustc_hash::FxHashSet;
 
 use crate::error::BottomPayload;
 use crate::graph::{EvalArena, VertexId, VertexValue};
-use crate::lattice::{extract_first_hard_bottom, vertex_values_structurally_equal};
+use crate::lattice::{extract_deepest_hard_bottom, vertex_values_structurally_equal};
 use crate::traits::UnifyHelper;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -274,7 +274,7 @@ fn compatible(
     if let VertexValue::Bottom(b) = val {
         return Err(ValidatorError::new(b.kind, b.message.clone()));
     }
-    if let Some(b) = extract_first_hard_bottom(val, arena) {
+    if let Some((_, b)) = extract_deepest_hard_bottom(val, arena, Some(ctx.interner())) {
         return Err(ValidatorError::new(b.kind, b.message));
     }
     if let Some(b) = pending_error(val) {

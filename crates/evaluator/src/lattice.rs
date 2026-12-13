@@ -1323,6 +1323,10 @@ impl CycleDetector for CueCycleDetector {
         self.struct_path.iter().any(|e| e.vertex == struct_vertex)
     }
 
+    fn current_vertex(&self) -> Option<VertexId> {
+        self.eval_stack.last().copied()
+    }
+
     fn is_evaluating(&self, vertex: VertexId) -> bool {
         self.eval_stack.contains(&vertex)
     }
@@ -1624,6 +1628,13 @@ pub(crate) fn branches_equivalent(
                     return false;
                 };
                 if slot_a.constraint != slot_b.constraint {
+                    return false;
+                }
+                if slot_a.value != slot_b.value
+                    && [slot_a.value, slot_b.value]
+                        .iter()
+                        .any(|&id| arena.vertex(id).state != crate::graph::EvalState::Evaluated)
+                {
                     return false;
                 }
                 if !branches_equivalent(
@@ -3586,7 +3597,9 @@ pub(crate) fn extract_deepest_hard_bottom(
         {
             let prefix = format_hard_bottom_path(&segs, interner);
             let with_colon = format!("{prefix}: ");
-            if !bot.message.starts_with(&with_colon) {
+            if bot.kind == BottomKind::NotAllowedField && bot.message.starts_with("field '") {
+                bot.message = format!("{prefix}: field not allowed");
+            } else if !bot.message.starts_with(&with_colon) {
                 bot.message = format!("{prefix}: {}", bot.message);
             }
         }

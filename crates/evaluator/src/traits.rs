@@ -202,6 +202,11 @@ pub trait CycleDetector {
         false
     }
 
+    /// The expression currently reading dependencies, if tracked.
+    fn current_vertex(&self) -> Option<VertexId> {
+        None
+    }
+
     /// Returns `true` if `vertex` is currently active on the value evaluation stack.
     fn is_evaluating(&self, _vertex: VertexId) -> bool {
         false

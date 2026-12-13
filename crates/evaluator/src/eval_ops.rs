@@ -486,6 +486,11 @@ where
             has_defaults,
             span,
         } => {
+            // A recursive instance will be constrained by its caller. Defer
+            // walking its children until then, so rejected alternatives cannot
+            // instantiate the entire disjunction again.
+            let recursive = state.active_disjunctions.contains(&expr_id);
+            state.active_disjunctions.push(expr_id);
             let arm_list: Vec<_> = state.hir.disjunction_arms(arms).to_vec();
             let mut branches = Vec::with_capacity(arm_list.len());
             for arm in arm_list {
@@ -512,18 +517,21 @@ where
                     branches.push((arm.is_default, bot));
                     continue;
                 }
-                materialize_regular_for_disjunction(
-                    vid,
-                    0,
-                    state,
-                    unifier,
-                    bound_checker,
-                    closedness,
-                    cycle_detector,
-                    default_resolver,
-                );
+                if !recursive {
+                    materialize_regular_for_disjunction(
+                        vid,
+                        0,
+                        state,
+                        unifier,
+                        bound_checker,
+                        closedness,
+                        cycle_detector,
+                        default_resolver,
+                    );
+                }
                 branches.push((arm.is_default, vid));
             }
+            state.active_disjunctions.pop();
             let norm = default_resolver.normalize_disjunction_with_interner(
                 branches,
                 has_defaults,
@@ -1095,7 +1103,21 @@ where
                 }
             } else {
                 let is_eval_err = as_selector
-                    && st.is_closed
+                    && (st.is_closed
+                        || state.arena.vertex(struct_vertex).conjuncts.iter().any(|c| {
+                            let mut scope = Some(c.env);
+                            while let Some(id) = scope {
+                                let frame = state.arena.env(id);
+                                if frame
+                                    .vertex
+                                    .is_some_and(|v| state.arena.vertex(v).is_definition)
+                                {
+                                    return true;
+                                }
+                                scope = frame.parent;
+                            }
+                            false
+                        }))
                     && !st.has_ellipsis
                     && st.patterns.is_empty()
                     && state.arena.vertex(struct_vertex).state == EvalState::Evaluated;
@@ -1133,6 +1155,33 @@ where
                 );
             }
             let child = state.resolve_speculative(value);
+            // A definition referenced by one of its own alternatives has no
+            // final value yet. Do not write a cycle bottom into the definition
+            // while probing the branch. Its caller can supply the selector
+            // constraints needed to resolve the reference.
+            if label.is_definition()
+                && cycle_detector.is_evaluating(value)
+                && (child != value
+                    || (!state.active_disjunctions.is_empty()
+                        && cycle_detector.current_vertex().is_some_and(|reader| {
+                            state.arena.vertex(reader).state != EvalState::StructExpanding
+                        })))
+            {
+                if let Some(reader) = cycle_detector.current_vertex()
+                    && reader != value
+                    && !state.deferred_references.contains(&(value, reader))
+                {
+                    state.deferred_references.push((value, reader));
+                }
+                return state.arena.alloc_val(
+                    VertexValue::bottom(
+                        BottomKind::Incomplete,
+                        "unresolved recursive definition",
+                        span,
+                    ),
+                    span,
+                );
+            }
             let def_origin = state.closed_def_origins.get(&struct_vertex).copied();
             if let Some(res_def) = def_origin {
                 state.active_def_lookups.push(res_def);
@@ -4350,7 +4399,10 @@ fn materialize_regular_for_disjunction_inner<R, B, C, CD, DR>(
     match item {
         MatRegItem::Struct(st) => {
             for slot in &st.fields {
-                if !slot.label.is_regular() || slot.constraint == FieldConstraint::Optional {
+                if slot.constraint == FieldConstraint::Optional
+                    || (!slot.label.is_regular()
+                        && state.arena.vertex(slot.value).conjuncts.len() < 2)
+                {
                     continue;
                 }
                 materialize_regular_for_disjunction_inner(
