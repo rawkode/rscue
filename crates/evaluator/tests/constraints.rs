@@ -920,3 +920,45 @@ fn a_later_conjunct_can_break_a_cycle_in_a_non_default_branch() {
     assert_eq!(value["y"]["b"].as_f64(), Some(700.0));
     assert!(evaluate(&format!("{schema}\ny: a: 123")).has_errors());
 }
+
+#[test]
+fn equivalent_open_and_closed_choices_keep_the_more_permissive_branch() {
+    for choice in [
+        "close({a: 1}) | {a: 1}",
+        "{a: 1} | close({a: 1})",
+        "*close({a: 1}) | {a: 1, ...}",
+        "{a: 1, b?: _|_} | close({a: 1})",
+    ] {
+        assert_eq!(export(&format!("x: {choice}")), json!({"x":{"a":1}}));
+        assert_eq!(
+            export(&format!("x: {choice}\nx: c: 3")),
+            json!({"x":{"a":1,"c":3}})
+        );
+    }
+    assert_eq!(
+        export("x: {b: close({a: 1})} | {b: {a: 1}}"),
+        json!({"x":{"b":{"a":1}}})
+    );
+    let opposing = evaluate("x: {b: close({a: 1}), c: {a: 1}} | {b: {a: 1}, c: close({a: 1})}");
+    assert!(export_json(&opposing.value).is_err());
+}
+
+#[test]
+fn deferred_optional_constraints_may_be_equivalent_or_forbid_a_field() {
+    for rule in ["_|_", "int & string", "int | string", "[...int]", "a"] {
+        let src = format!("x: {{a: 1, b?: {rule}}} | {{a: 1, b?: {rule}}}");
+        assert_eq!(export(&src), json!({"x":{"a":1}}));
+    }
+    let x = "x: {a: 1, b?: int & string} | close({a: 1})";
+    assert_eq!(export(x), json!({"x":{"a":1}}));
+    assert!(evaluate(&format!("{x}\nx: b: 2")).has_errors());
+    for choice in [
+        "{a: 1} | {a: 1, b?: _|_}",
+        "{a: 1, b?: int} | {a: 1, b?: string}",
+        "{a: 1, b?: int} | close({a: 1})",
+    ] {
+        let result = evaluate(&format!("x: {choice}"));
+        assert!(!result.has_errors());
+        assert!(export_json(&result.value).is_err());
+    }
+}

@@ -1349,6 +1349,7 @@ impl CycleDetector for CueCycleDetector {
 #[derive(Copy, Clone, Debug, Default)]
 pub struct CueDefaultResolver;
 
+mod duplicates;
 mod patterns;
 
 impl CueDefaultResolver {
@@ -1369,20 +1370,21 @@ impl CueDefaultResolver {
         // unique default yet. A later intersection can narrow that set.
         let mut insert = |vertex: VertexId, is_default: bool| {
             let value = &arena.vertex(vertex).value;
-            if let Some(existing) = variants.iter_mut().find(|branch| {
-                branch.vertex == vertex
-                    || branches_equivalent(
-                        &arena.vertex(branch.vertex).value,
-                        value,
-                        arena,
-                        &ops,
-                        hir,
-                    )
-            }) {
+            for existing in &mut variants {
+                let previous = &arena.vertex(existing.vertex).value;
+                if existing.vertex != vertex
+                    && !branches_equivalent(previous, value, arena, &ops, hir)
+                {
+                    match duplicates::wider_struct(previous, value, arena, &ops, hir) {
+                        Some(Ordering::Less) => existing.vertex = vertex,
+                        Some(_) => {}
+                        None => continue,
+                    }
+                }
                 existing.is_default |= is_default;
-            } else {
-                variants.push(DisjunctBranch { is_default, vertex });
+                return;
             }
+            variants.push(DisjunctBranch { is_default, vertex });
         };
         for (marked, id) in branches {
             let value = &arena.vertex(id).value;
@@ -1637,31 +1639,10 @@ pub(crate) fn branches_equivalent(
                     }
                 }
             }
-            for slot_a in &sa.fields {
-                let Some(slot_b) = sb.get_field(slot_a.label) else {
-                    return false;
-                };
-                if slot_a.constraint != slot_b.constraint {
-                    return false;
-                }
-                if slot_a.value != slot_b.value
-                    && [slot_a.value, slot_b.value]
-                        .iter()
-                        .any(|&id| arena.vertex(id).state != crate::graph::EvalState::Evaluated)
-                {
-                    return false;
-                }
-                if !branches_equivalent(
-                    &arena.vertex(slot_a.value).value,
-                    &arena.vertex(slot_b.value).value,
-                    arena,
-                    ops,
-                    hir,
-                ) {
-                    return false;
-                }
-            }
-            true
+            sa.fields.iter().all(|left| {
+                sb.get_field(left.label)
+                    .is_some_and(|right| duplicates::same_field(left, right, arena, ops, hir))
+            })
         }
         (VertexValue::Struct(sa), _) => {
             if let Some(sca) = &sa.embedded_scalar

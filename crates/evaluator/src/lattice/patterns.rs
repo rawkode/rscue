@@ -6,7 +6,7 @@ use rscue_hir::{HirArena, HirExpr, HirExprId, ResolvedRef};
 use smallvec::SmallVec;
 
 use crate::eval_ops::walk_env_depth;
-use crate::graph::{EvalArena, PatternEntry};
+use crate::graph::{ConjunctSource, EnvId, EvalArena, EvalState, PatternEntry, Vertex};
 
 pub(super) fn same_template(
     a: &PatternEntry,
@@ -22,6 +22,65 @@ pub(super) fn same_template(
     }
     let alias_scope =
         |p: &PatternEntry| u16::from(p.key_alias.is_some() || p.value_alias.is_some());
+    same_expression(
+        (a.template_expr, a.env, alias_scope(a)),
+        (b.template_expr, b.env, alias_scope(b)),
+        arena,
+        hir,
+    )
+}
+
+/// Compare simple deferred fields without evaluating optional constraints.
+/// For compound or partially evaluated inputs we retain both branches.
+pub(super) fn same_deferred_field(
+    a: &Vertex,
+    b: &Vertex,
+    arena: &EvalArena,
+    hir: Option<&HirArena>,
+) -> bool {
+    if a.state != EvalState::Unstarted || b.state != EvalState::Unstarted {
+        return false;
+    }
+    let ([l], [r]) = (a.conjuncts.as_slice(), b.conjuncts.as_slice()) else {
+        return false;
+    };
+    let (ConjunctSource::Expr(le), ConjunctSource::Expr(re)) = (&l.source, &r.source) else {
+        return false;
+    };
+    if l.close_mode != r.close_mode
+        && !hir.is_some_and(|hir| {
+            matches!(
+                hir.expr(*le),
+                HirExpr::Ref {
+                    reference: ResolvedRef::Universe(_),
+                    ..
+                } | HirExpr::Bottom(_)
+            )
+        })
+    {
+        return false;
+    }
+    // Both literal owners are being compared field by field. References
+    // to the same sibling name agree if the two owners agree.
+    if let Some(hir) = hir
+        && let (HirExpr::Ref { reference: x, .. }, HirExpr::Ref { reference: y, .. }) =
+            (hir.expr(*le), hir.expr(*re))
+        && matches!(x, ResolvedRef::Field { depth: 0, .. })
+        && x == y
+        && arena.env(l.env).vertex.is_some()
+        && arena.env(r.env).vertex.is_some()
+    {
+        return true;
+    }
+    same_expression((*le, l.env, 0), (*re, r.env, 0), arena, hir)
+}
+
+fn same_expression(
+    a: (HirExprId, EnvId, u16),
+    b: (HirExprId, EnvId, u16),
+    arena: &EvalArena,
+    hir: Option<&HirArena>,
+) -> bool {
     let valid_literal = |s: &rscue_hir::HirStruct| {
         s.dynamic_fields.is_empty()
             && s.patterns.is_empty()
@@ -34,7 +93,7 @@ pub(super) fn same_template(
     };
     let Some(hir) = hir else { return false };
     let mut pending = SmallVec::<[(HirExprId, HirExprId, u16); 4]>::new();
-    pending.push((a.template_expr, b.template_expr, 0));
+    pending.push((a.0, b.0, 0));
     use HirExpr::*;
     while let Some((l, r, nesting)) = pending.pop() {
         match (hir.expr(l), hir.expr(r)) {
@@ -53,9 +112,9 @@ pub(super) fn same_template(
                 };
                 // References to the same printed name may resolve to
                 // different slots, especially across loop iterations.
-                let scope = |p: &PatternEntry| {
-                    let depth = depth.checked_sub(alias_scope(p))?.checked_sub(nesting)?;
-                    walk_env_depth(p.env, depth, arena)
+                let scope = |(_, env, aliases)| {
+                    let depth = depth.checked_sub(aliases)?.checked_sub(nesting)?;
+                    walk_env_depth(env, depth, arena)
                 };
                 let Some(owner) = scope(a) else { return false };
                 if Some(owner) != scope(b) {
@@ -84,6 +143,18 @@ pub(super) fn same_template(
             ) if x == y => {
                 pending.push((*lx, *ly, nesting));
                 pending.push((*rx, *ry, nesting));
+            }
+            (Disjunction { arms: x, .. }, Disjunction { arms: y, .. }) => {
+                let (x, y) = (hir.disjunction_arms(*x), hir.disjunction_arms(*y));
+                if x.len() != y.len() {
+                    return false;
+                }
+                for (a, b) in x.iter().zip(y) {
+                    if a.is_default != b.is_default {
+                        return false;
+                    }
+                    pending.push((a.expr, b.expr, nesting));
+                }
             }
             (Struct { struct_id: x, .. }, Struct { struct_id: y, .. }) => {
                 let (x, y) = (hir.hir_struct(*x), hir.hir_struct(*y));
