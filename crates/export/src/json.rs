@@ -5,7 +5,7 @@ use rscue_core::{ValueKind, ValueView};
 
 use crate::common::{
     bottom_error, check_non_optional_bottoms, incomplete_error, resolve_concrete_view,
-    write_base64, write_cue_float, write_cue_int,
+    with_stack_space, write_base64, write_cue_float, write_cue_int,
 };
 use crate::error::{ExportError, PathNode, format_path};
 use crate::format::Exporter;
@@ -92,8 +92,8 @@ impl JsonExporter {
                 }
                 None => self.lenient_null_or_err(w, || incomplete_error(value, path)),
             },
-            ValueKind::Struct => self.write_struct(value, w, depth, path),
-            ValueKind::List => self.write_list(value, w, depth, path),
+            ValueKind::Struct => with_stack_space(|| self.write_struct(value, w, depth, path)),
+            ValueKind::List => with_stack_space(|| self.write_list(value, w, depth, path)),
             ValueKind::Disjunction => match value.default_view() {
                 Some(def) if self.options.lenient => self.write_value(def, w, depth, path),
                 Some(def) => {

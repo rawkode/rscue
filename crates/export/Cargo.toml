@@ -21,6 +21,7 @@ num-traits.workspace = true
 rscue-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+stacker.workspace = true
 thiserror.workspace = true
 
 # Keep pre-wired workspace dependencies untouched (`serde_json` is used in integration tests).

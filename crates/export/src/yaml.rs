@@ -1,4 +1,4 @@
-//! Native zero-dependency YAML 1.2 exporter matching Go `cue export --out yaml` semantics.
+//! Native YAML 1.2 exporter matching Go `cue export --out yaml` semantics.
 
 mod tag;
 
@@ -7,7 +7,7 @@ use rscue_core::{ValueKind, ValueView};
 
 use crate::common::{
     bottom_error, check_non_optional_bottoms, incomplete_error, resolve_concrete_view,
-    write_base64, write_cue_float, write_cue_int,
+    with_stack_space, write_base64, write_cue_float, write_cue_int,
 };
 use crate::error::{ExportError, PathNode, format_path};
 use crate::format::Exporter;
@@ -109,8 +109,8 @@ impl YamlExporter {
             };
         }
         match kind {
-            ValueKind::Struct => return self.write_struct(value, w, indent, pos, path),
-            ValueKind::List => return self.write_list(value, w, indent, pos, path),
+            ValueKind::Struct => return with_stack_space(|| self.write_struct(value, w, indent, pos, path)),
+            ValueKind::List => return with_stack_space(|| self.write_list(value, w, indent, pos, path)),
             ValueKind::Bottom => return Err(bottom_error(value, path)),
             _ => {}
         }

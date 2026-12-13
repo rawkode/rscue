@@ -6,7 +6,7 @@ use rscue_core::{FieldInfo, ValueKind, ValueView, ValueViewExt};
 
 use crate::common::{
     bottom_error, check_non_optional_bottoms, incomplete_error, resolve_concrete_view,
-    write_cue_int,
+    with_stack_space, write_cue_int,
 };
 use crate::error::{PathNode, format_path};
 use crate::{ExportError, ExportFormat, Exporter, FormatWriter, TomlOptions};
@@ -163,15 +163,10 @@ fn table<V: ValueView + ?Sized, W: FormatWriter + ?Sized>(
                 let item = child
                     .list_elem(i)
                     .ok_or_else(|| incomplete_error(child, Some(&index)))?;
-                table(
-                    resolve_concrete_view(item, Some(&index))?,
-                    w,
-                    Some(&index),
-                    prefix,
-                    separate,
-                )?;
+                let item = resolve_concrete_view(item, Some(&index))?;
+                with_stack_space(|| table(item, w, Some(&index), prefix, separate))?;
             } else {
-                table(child, w, Some(&here), prefix, separate)?;
+                with_stack_space(|| table(child, w, Some(&here), prefix, separate))?;
             }
         }
         prefix.truncate(start);
@@ -230,7 +225,7 @@ fn inline<W: FormatWriter + ?Sized>(
                 if i != 0 {
                     w.write_str(", ")?;
                 }
-                inline(item, w, Some(&PathNode::index(path, i)))?;
+                with_stack_space(|| inline(item, w, Some(&PathNode::index(path, i))))?;
             }
             w.write_byte(b']')
         }
@@ -242,7 +237,7 @@ fn inline<W: FormatWriter + ?Sized>(
                 }
                 key(&info.label, w)?;
                 w.write_str(" = ")?;
-                inline(child, w, Some(&PathNode::field(path, &info.label)))?;
+                with_stack_space(|| inline(child, w, Some(&PathNode::field(path, &info.label))))?;
             }
             w.write_byte(b'}')
         }

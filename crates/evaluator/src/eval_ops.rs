@@ -1285,9 +1285,13 @@ where
                 && let Some(inputs) =
                     siblings::prerequisites(struct_vertex, label, &state.arena, state.hir)
             {
+                // A struct shell is insufficient. Its list elements may
+                // reference the previous sibling, so visiting them only at
+                // the end would reintroduce the full recursive walk.
                 for input in inputs {
-                    eval_vertex_with_policies(
+                    materialize_vertex_with_policies(
                         input,
+                        1,
                         state,
                         unifier,
                         bound_checker,

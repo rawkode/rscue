@@ -4,7 +4,7 @@ use rscue_core::{Attr, BoundOp, LabelKind, ValueKind, ValueView};
 
 use crate::common::{
     bottom_error, check_non_optional_bottoms, incomplete_error, resolve_concrete_view,
-    write_cue_float, write_cue_int,
+    with_stack_space, write_cue_float, write_cue_int,
 };
 use crate::error::{ExportError, PathNode, format_path};
 use crate::format::Exporter;
@@ -220,9 +220,11 @@ impl CueExporter {
                 None => Err(incomplete_error(value, path)),
             },
             ValueKind::Struct => {
-                self.write_struct(value, w, depth, path, is_root, in_definition, StructLayout::Compact)
+                with_stack_space(|| {
+                    self.write_struct(value, w, depth, path, is_root, in_definition, StructLayout::Compact)
+                })
             }
-            ValueKind::List => self.write_list(value, w, depth, path, None, None),
+            ValueKind::List => with_stack_space(|| self.write_list(value, w, depth, path, None, None)),
             ValueKind::Bound => {
                 if self.options.concrete_only {
                     Err(incomplete_error(value, path))
@@ -526,7 +528,8 @@ impl CueExporter {
         if (!self.options.include_attributes || info.attrs.is_empty())
             && let Some((nested, value)) = self.singleton(child)
         {
-            let mut row = self.field_layout(&nested, value, column + width + 2)?;
+            let mut row =
+                with_stack_space(|| self.field_layout(&nested, value, column + width + 2))?;
             if row.labels != 0 {
                 row.width += width + 2;
                 row.labels += 1;
@@ -600,11 +603,15 @@ impl CueExporter {
             && !has_attrs
             && let Some((nested, value)) = self.singleton(child)
         {
-            return self.write_field(w, &nested, value, depth, Some(&field_path), Some(row));
+            return with_stack_space(|| {
+                self.write_field(w, &nested, value, depth, Some(&field_path), Some(row))
+            });
         }
         w.write_spaces(padding)?;
         if let Some(layout) = row.list {
-            self.write_list(child, w, depth, Some(&field_path), None, Some(layout))?;
+            with_stack_space(|| {
+                self.write_list(child, w, depth, Some(&field_path), None, Some(layout))
+            })?;
         } else {
             self.write_value(
                 child,

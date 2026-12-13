@@ -374,6 +374,26 @@ fn collect_rec<'a>(
     visited: &mut std::collections::HashSet<(usize, bool)>,
     out: &mut CollectedValidation,
 ) {
+    // A flat package can form a very deep DAG. Diagnostics run after
+    // evaluation returns, on the caller's stack. Keep the fast path for
+    // ordinary depths, including each scalar of a wide struct.
+    let probe = path.len().is_multiple_of(32);
+    let mut visit = || collect_node(val, in_exported_data, all_errors, path, visited, out);
+    if probe {
+        stacker::maybe_grow(512 * 1024, 8 * 1024 * 1024, visit);
+    } else {
+        visit();
+    }
+}
+
+fn collect_node<'a>(
+    val: &'a dyn ValueView,
+    in_exported_data: bool,
+    all_errors: bool,
+    path: &mut Vec<PathSeg<'a>>,
+    visited: &mut std::collections::HashSet<(usize, bool)>,
+    out: &mut CollectedValidation,
+) {
     if !all_errors && !out.hard_errors.is_empty() {
         return;
     }

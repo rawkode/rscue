@@ -8,6 +8,13 @@ use rscue_core::{BottomKind, CueFloat, CueInt, Span, ValueKind, ValueView};
 use crate::error::{ExportError, PathNode, format_path};
 use crate::writer::FormatWriter;
 
+/// Even shallow input can produce a long chain of shared structs. Preserve
+/// streaming and borrowed paths, growing the stack only for deep encodings.
+#[inline]
+pub(crate) fn with_stack_space<T>(write: impl FnOnce() -> T) -> T {
+    stacker::maybe_grow(512 * 1024, 8 * 1024 * 1024, write)
+}
+
 /// Writes a [`CueInt`] directly into `w` with zero heap allocation for `i128` values.
 #[inline]
 pub(crate) fn write_cue_int<W: FormatWriter + ?Sized>(
@@ -293,7 +300,7 @@ pub(crate) fn check_non_optional_bottoms<V: ValueView + ?Sized>(
                         continue;
                     }
                     let child_path = PathNode::field(path, &info.label);
-                    check_non_optional_bottoms(child, Some(&child_path))?;
+                    with_stack_space(|| check_non_optional_bottoms(child, Some(&child_path)))?;
                 }
             }
             Ok(())
@@ -302,7 +309,7 @@ pub(crate) fn check_non_optional_bottoms<V: ValueView + ?Sized>(
             for i in 0..value.list_len() {
                 if let Some(elem) = value.list_elem(i) {
                     let elem_path = PathNode::index(path, i);
-                    check_non_optional_bottoms(elem, Some(&elem_path))?;
+                    with_stack_space(|| check_non_optional_bottoms(elem, Some(&elem_path)))?;
                 }
             }
             Ok(())

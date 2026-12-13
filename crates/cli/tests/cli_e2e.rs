@@ -2293,3 +2293,46 @@ fn yaml_strings_resembling_timestamps_and_merge_keys_are_unambiguous() {
         }
     }
 }
+
+#[test]
+fn e2e_deep_concrete_chains_survive_diagnostics_and_streaming_export() {
+    use std::fmt::Write;
+
+    // A single level of declarations can produce thousands of nested
+    // containers. The CLI visits them on the caller's stack, after the
+    // evaluator's scoped worker has exited.
+    const DEPTH: usize = 2000;
+    let dir = FixtureDir::new("deep");
+    let mut source = String::from("package deep\n");
+    for i in (1..=DEPTH).rev() {
+        writeln!(source, "n{i}: {{id: {i}, deps: [n{}]}}", i - 1).unwrap();
+    }
+    source.push_str("n0: {id: 0}\n");
+    dir.write("deep.cue", &source);
+    let vet = run_rscue(dir.path(), &["vet", "-c", "deep.cue"]);
+    assert!(
+        vet.status.success(),
+        "{}",
+        String::from_utf8_lossy(&vet.stderr)
+    );
+    let name = format!("n{DEPTH}");
+    let output = run_rscue(
+        dir.path(),
+        &["export", "-e", &name, "--out", "json+compact", "deep.cue"],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut result = std::str::from_utf8(&output.stdout).unwrap().trim();
+    for i in (1..=DEPTH).rev() {
+        let prefix = format!("{{\"id\":{i},\"deps\":[");
+        result = result
+            .strip_prefix(&prefix)
+            .unwrap()
+            .strip_suffix("]}")
+            .unwrap();
+    }
+    assert_eq!(result, r#"{"id":0}"#);
+}
