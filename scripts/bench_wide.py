@@ -21,6 +21,8 @@ def sample(exe, argv):
 
 
 def compare(name, argv, expected, *, ordered=True):
+    if args.case and name not in args.case:
+        return
     results = {}
     for exe in binaries:
         output = run([exe, *argv], capture_output=True, timeout=90)
@@ -41,9 +43,14 @@ def compare(name, argv, expected, *, ordered=True):
         print(f"{name} {exe.name} {stats}", flush=True)
 
 
+widths = (2000, 10000, 20000, 40000)
+conditions = (128, 512, 1024, 2048, 4096)
+cases = [f"{order}-{width}" for width in widths for order in ("one", "same", "reverse")]
+cases.extend(f"shared-{n}" for n in conditions)
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("binaries", type=Path, nargs="+", help="put the candidate last")
 parser.add_argument("--runs", type=int, default=5)
+parser.add_argument("--case", action="append", choices=cases, help="repeat to select more workloads")
 args = parser.parse_args()
 binaries = [p.resolve(strict=True) for p in args.binaries]
 if len(set(binaries)) != len(binaries) or args.runs < 1:
@@ -52,7 +59,7 @@ os.environ.update(CUE_REGISTRY="none")
 print("case binary elapsed_ms cpu_ms peak_mib")
 with TemporaryDirectory() as folder:
     os.chdir(folder)
-    for width in [2000, 10000, 20000, 40000]:
+    for width in widths:
         labels = [f"x{i:05d}" for i in range(width)]
         Path("w.cue").write_text("package w\n" + "".join(f"{x}: 1\n" for x in labels))
         expected = dict.fromkeys(labels, 1)
@@ -60,11 +67,14 @@ with TemporaryDirectory() as folder:
         for order, fields in [("same", labels), ("reverse", reversed(labels))]:
             Path("o.cue").write_text("package w\n" + "".join(f"{x}: int\n" for x in fields))
             compare(f"{order}-{width}", ["export", "w.cue", "o.cue"], expected)
-    for n in [128, 512, 1024, 2048, 4096]:
+    for n in conditions:
         Path("shared.cue").write_text(
             "gate: *false | bool\n" + "if true {gate: true}\n" * n
             + "".join(f"if gate {{out{i}: 1}}\n" for i in range(n))
         )
-        compare(f"shared-{n}", ["export", "shared.cue"],
-                {"gate": True, **{f"out{i}": 1 for i in range(n)}}, ordered=False)
-
+        compare(
+            f"shared-{n}",
+            ["export", "shared.cue"],
+            {"gate": True, **{f"out{i}": 1 for i in range(n)}},
+            ordered=False,
+        )
