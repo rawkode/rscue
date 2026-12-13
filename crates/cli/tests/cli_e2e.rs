@@ -597,6 +597,41 @@ fn quoted_data_keys_keep_their_kind_in_errors_and_input_locations() {
 }
 
 #[test]
+fn composite_conflicts_show_the_data_literal_without_evaluating_more_fields() {
+    let dir = FixtureDir::new("literal-conflicts");
+    dir.write(
+        "cue.mod/module.cue",
+        "module: \"test.example\"\nlanguage: version: \"v0.18.0\"\n",
+    );
+    let check = |schema: &str, json: &str| {
+        dir.write("data.json", json);
+        dir.write("z.cue", &format!("@extern(embed)\npackage p\n\n{schema}\n"));
+        let result = run_rscue(dir.path(), &["vet", "-c", "."]);
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        String::from_utf8(result.stderr).unwrap()
+    };
+    let schema = "v: {x: bool} & _ @embed(file=data.json)";
+    let data = r#"{"x":{"a.b":[1,true], "_meta":{"name":"api"}}}"#;
+    assert_eq!(check(schema, data),
+        "v.x: conflicting values bool and {\"a.b\":[1,true],\"_meta\":{name:\"api\"}} (mismatched types bool and struct):\n    ./z.cue:4:8\n    data.json:1:6\n");
+    assert_eq!(
+        check("v: _ @embed(file=data.json)\nv: x: bool", r#"{"x":[{"a":1}]}"#),
+        "v.x: conflicting values [{a:1}] and bool (mismatched types list and bool):\n    ./z.cue:5:7\n    data.json:1:6\n"
+    );
+    let large = format!(r#"{{"x":{{"long":"{}"}}}}"#, "x".repeat(4096));
+    let error = check(schema, &large);
+    assert!(
+        error.contains("mismatched types") && error.len() < 256,
+        "{error}"
+    );
+    let error = check("v: {x: bool} & {x: {y: string}}", "{}");
+    assert!(
+        error.contains("mismatched types") && !error.contains("{y:"),
+        "{error}"
+    );
+}
+
+#[test]
 fn embedded_diagnostics_distinguish_keys_values_and_missing_fields() {
     let dir = FixtureDir::new("embed");
     dir.write(

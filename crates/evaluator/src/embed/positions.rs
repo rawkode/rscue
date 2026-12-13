@@ -92,12 +92,11 @@ impl Positions {
                 else {
                     continue;
                 };
-                // A TOML table header declares a key, with no literal
-                // object value to cite for a missing field. Inline tables
-                // and dotted assignments do have value locations.
+                // CUE's TOML decoder gives table headers and array elements
+                // individual locations but no span for the enclosing table
+                // or list. Inline tables and dotted assignments do have one.
                 let value_span = if matches!(kind, EmbedKind::Toml)
                     && !path.is_empty()
-                    && value <= key
                     && source.source().as_bytes().get(location.value) == Some(&b'[')
                 {
                     Span::dummy()

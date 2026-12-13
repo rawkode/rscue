@@ -2121,7 +2121,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> Unifier for CueUn
                 let _ = ops;
                 VertexValue::bottom(
                     BottomKind::Conflict,
-                    type_conflict(lhs, rhs),
+                    type_conflict((lhs, None), (rhs, None)),
                     span,
                 )
             }
@@ -3919,11 +3919,14 @@ fn bytes_literal(bytes: &[u8]) -> String {
     text
 }
 
-pub(crate) fn type_conflict(lhs: &VertexValue, rhs: &VertexValue) -> String {
+pub(crate) fn type_conflict(
+    (lhs, left): (&VertexValue, Option<String>),
+    (rhs, right): (&VertexValue, Option<String>),
+) -> String {
     format!(
         "conflicting values {} and {} (mismatched types {} and {})",
-        diagnostic_value(lhs),
-        diagnostic_value(rhs),
+        left.unwrap_or_else(|| diagnostic_value(lhs)),
+        right.unwrap_or_else(|| diagnostic_value(rhs)),
         kind_label(lhs),
         kind_label(rhs)
     )

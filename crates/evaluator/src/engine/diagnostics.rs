@@ -1,10 +1,12 @@
 //! Recover operand locations on failed unification without storing locations on
 //! every successful scalar value and snapshot.
+mod literal;
+
 use super::{
     ConjunctSource, EngineState, HirBinaryOp, HirExpr, ResolvedRef, Span, VertexId, VertexValue,
 };
 use crate::error::BottomPayload;
-use crate::lattice::{diagnostic_value, kind_label, type_conflict};
+use crate::lattice::{diagnostic_value, kind_label};
 use rscue_core::Spanned;
 use smallvec::SmallVec;
 
@@ -46,12 +48,20 @@ pub(super) fn conflict<R>(
         if let Some(id) = state.current_eval_vertex {
             let mut reference_sites = Locations::new();
             let mut direct = [false; 2];
+            let mut display = literal::Conflict::new(&err.message, lhs.0, rhs.0);
             visit_conjuncts(id, state, |e| {
                 if is_reference(e) {
                     reference_sites.push(e.span());
                 } else {
-                    direct[0] |= locations[..middle].contains(&e.span());
-                    direct[1] |= locations[middle..].contains(&e.span());
+                    let matches = [
+                        locations[..middle].contains(&e.span()),
+                        locations[middle..].contains(&e.span()),
+                    ];
+                    direct[0] |= matches[0];
+                    direct[1] |= matches[1];
+                    if let Some(display) = &mut display {
+                        display.observe(matches, e, state.hir);
+                    }
                 }
             });
             // A reference to a struct supplies a recipe for its children.
@@ -89,6 +99,9 @@ pub(super) fn conflict<R>(
                     ];
                 }
             }
+            if let Some(display) = display {
+                display.update(&mut err.message, direct, !reference_sites.is_empty());
+            }
             if !direct[0] || !direct[1] {
                 // CUE applies a local literal before a referenced value. Keep
                 // the evaluator's actual unification order unchanged.
@@ -96,16 +109,15 @@ pub(super) fn conflict<R>(
                     && direct[1]
                     && !reference_sites.is_empty()
                     && err.message.starts_with("conflicting values ")
+                    && kind_label(lhs.0) == kind_label(rhs.0)
+                    && lhs.0.is_concrete_scalar()
+                    && rhs.0.is_concrete_scalar()
                 {
-                    if kind_label(lhs.0) != kind_label(rhs.0) {
-                        err.message = type_conflict(rhs.0, lhs.0);
-                    } else if lhs.0.is_concrete_scalar() && rhs.0.is_concrete_scalar() {
-                        err.message = format!(
-                            "conflicting values {} and {}",
-                            diagnostic_value(lhs.0),
-                            diagnostic_value(rhs.0)
-                        );
-                    }
+                    err.message = format!(
+                        "conflicting values {} and {}",
+                        diagnostic_value(lhs.0),
+                        diagnostic_value(rhs.0)
+                    );
                 }
                 locations.extend(reference_sites);
             }
@@ -167,6 +179,19 @@ fn operand<R>(
             for c in &vertex.conjuncts {
                 out.push(match c.source {
                     ConjunctSource::Expr(expr) => state.hir.expr(expr).span(),
+                    ConjunctSource::Struct(id) => {
+                        let source = state.hir.hir_struct(id).span;
+                        if source.is_dummy()
+                            || state
+                                .sources
+                                .and_then(|map| map.dyn_file(source.file))
+                                .is_some_and(|file| file.is_embedded())
+                        {
+                            source
+                        } else {
+                            c.span
+                        }
+                    }
                     _ => c.span,
                 });
             }
@@ -202,6 +227,13 @@ fn operand<R>(
                     },
                 ) => v == state.hir.bytes(*value),
                 (HirExpr::Null(_), VertexValue::Null) => true,
+                (
+                    HirExpr::Ref {
+                        reference: ResolvedRef::Universe(symbol),
+                        ..
+                    },
+                    value,
+                ) if !value.is_concrete_scalar() => symbol.canonical_name() == kind_label(value),
                 _ => false,
             };
             if matches {
