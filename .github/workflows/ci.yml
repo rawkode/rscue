@@ -53,11 +53,13 @@ jobs:
         with:
           repository: cue-lang/cue
           ref: 81b90d2963ed1d60b99306e45507fe6d73f37bb5
-          sparse-checkout: cue/testdata
+          sparse-checkout: |
+            cue/testdata
+            cue/format/testdata
           path: .fixtures/cue
           persist-credentials: false
 
-      - name: Compare upstream export and eval results
+      - name: Compare upstream formatting, export and eval results
         env:
           CUE_FIXTURES_DIR: ${{ github.workspace }}/.fixtures
           GO_CUE_BIN: ${{ runner.temp }}/cue
@@ -65,7 +67,9 @@ jobs:
           GOMAXPROCS: '2'
         run: |
           test -d "$CUE_FIXTURES_DIR/cue/cue/testdata"
+          test -d "$CUE_FIXTURES_DIR/cue/cue/format/testdata"
           test -x "$GO_CUE_BIN"
+          cargo +stable test --locked -p rscue-conformance --lib upstream_formatter -- --nocapture
           cargo +stable test --locked -p rscue-conformance --test milestone_b -- --nocapture
 
       - uses: actions/setup-go@v6

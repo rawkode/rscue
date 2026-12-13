@@ -3,6 +3,8 @@
 
 pub mod baseline;
 mod cli_runner;
+#[cfg(test)]
+mod format_tests;
 pub mod oracle;
 pub mod perf_issues;
 pub mod rscue_runner;

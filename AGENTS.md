@@ -111,7 +111,8 @@ and rejected 39/39.
 
 Use [cue-lang/cue](https://github.com/cue-lang/cue) at
 `81b90d2963ed1d60b99306e45507fe6d73f37bb5` in the `cue` directory.
-[CI](.github/workflows/ci.yml) checks the upstream `cue/testdata` archives.
+[CI](.github/workflows/ci.yml) checks the upstream `cue/testdata` and
+`cue/format/testdata` archives.
 The runner passes standalone anonymous files explicitly, including archives
 with more than one source.
 
@@ -126,6 +127,13 @@ Two upstream cases marked `@test(eq:todo)` have separate regression tests.
 JSON value after resolving the cycle. The compile-only comparison is
 informational because a range error, closedness and a structural cycle are
 reported at evaluation time.
+
+The formatter test reads 876 source files from both directories. Go CUE
+v0.18.0 accepts 777 with `--language-version=v0.17.0`. For those files CI
+requires byte-for-byte equality and a stable second pass, both with and
+without `--simplify`. The remaining 99 include intentionally invalid input.
+Run `cargo test --locked -p rscue-conformance --lib upstream_formatter -- --nocapture`
+with the fixture and binary settings from section 3.
 
 The [CLI test scripts](crates/cli/tests/testdata/go_scripts/README.md)
 are separate from the archive counts.
