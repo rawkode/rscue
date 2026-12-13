@@ -144,11 +144,7 @@ fn convert(input: &Input, args: &ImportArgs, paths: &Placement) -> Result<Vec<St
             return Ok(vec![schema::import(&[schema], &placed, explicit)?]);
         }
     }
-    let docs = if input.is_yaml() && source.text().trim().is_empty() && flags.placement.list {
-        vec![]
-    } else {
-        input.documents(&source.bytes)?
-    };
+    let docs = input.documents(&source.bytes)?;
     if docs.len() > 1 && !args.files && !flags.placement.list && flags.placement.paths.is_empty() {
         return Err(plain(format!(
             "path, list, or files flag needed to handle multiple objects in file {name}"
@@ -157,8 +153,9 @@ fn convert(input: &Input, args: &ImportArgs, paths: &Placement) -> Result<Vec<St
     let mut records = Vec::new();
     let count = docs.len();
     for (index, value) in docs.into_iter().enumerate() {
-        let labels = paths.labels(&input.path, index, count, &value, None)?;
-        records.push((labels, value));
+        if let Some(record) = paths.record(&input.path, index, count, value)? {
+            records.push(record);
+        }
     }
     let render = |records: &[_], yaml| {
         render(
@@ -233,10 +230,18 @@ pub(super) fn render(
             order[i].1.push(literals.render(doc, false, false));
         }
         for (labels, items) in order {
-            declarations.push(placement::wrap(labels, &format!("[{}]", items.join(", "))));
+            let suffix = if items.iter().any(|value| value.starts_with("//")) {
+                ",\n]"
+            } else {
+                "]"
+            };
+            declarations.push(placement::wrap(
+                labels,
+                &format!("[{}{suffix}", items.join(", ")),
+            ));
         }
         if records.is_empty() {
-            declarations.push("[*null | _]".into());
+            declarations.push("[]".into());
         }
     } else {
         for (labels, doc) in records {

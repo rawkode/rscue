@@ -21,7 +21,7 @@ use rscue_loader::{
     ScannedFileHeader,
 };
 use rscue_stdlib::json_fmt::{parse_json, parse_json_stream};
-use rscue_stdlib::yaml::parse_yaml_documents;
+use rscue_stdlib::yaml::parse_yaml_for_merge;
 
 use crate::args::PlacementArgs;
 use crate::commands::placement::Placement;
@@ -139,7 +139,7 @@ fn parse_data_text(spec: &DataFileSpec, src: &str) -> Result<Vec<DataDocument>, 
         DataFormat::Json => vec![parse_json(src).map_err(invalid_json)?],
         DataFormat::JsonLines => parse_json_stream(src).map_err(invalid_json)?,
         DataFormat::Toml => vec![rscue_stdlib::pkg::encoding_toml::unmarshal(src.as_bytes()).map_err(invalid)?],
-        DataFormat::Yaml => parse_yaml_documents(src.as_bytes()).map_err(invalid)?,
+        DataFormat::Yaml => parse_yaml_for_merge(src.as_bytes()).map_err(invalid)?,
     };
     Ok(values
         .into_iter()
@@ -188,6 +188,24 @@ fn write_cue_expr(val: &MaterializedValue, indent: usize, out: &mut String) {
     match val {
         MaterializedValue::Top => out.push('_'),
         MaterializedValue::Null => out.push_str("null"),
+        MaterializedValue::Disjunction { variants, .. } => {
+            for (index, variant) in variants.iter().enumerate() {
+                if index > 0 {
+                    out.push_str(" | ");
+                }
+                if variant.is_default {
+                    out.push('*');
+                }
+                let nested = matches!(variant.value, MaterializedValue::Disjunction { .. });
+                if nested {
+                    out.push('(');
+                }
+                write_cue_expr(&variant.value, indent, out);
+                if nested {
+                    out.push(')');
+                }
+            }
+        }
         MaterializedValue::Bool(Some(true)) => out.push_str("true"),
         MaterializedValue::Bool(Some(false)) => out.push_str("false"),
         MaterializedValue::Int(Some(i)) => {

@@ -19,8 +19,8 @@ use num_bigint::BigInt;
 use rscue_core::encoding::{YamlScalarStyle, write_yaml_quoted, yaml_needs_quotes};
 use rscue_core::num::{CueInt, parse_cue_float, parse_cue_int};
 use rscue_core::value::{
-    BottomKind, MaterializedList, MaterializedStruct, MaterializedValue, ValidatorError, ValueKind,
-    ValueView, ValueViewExt,
+    BottomKind, DisjunctionVariant, MaterializedList, MaterializedStruct, MaterializedValue,
+    ValidatorError, ValueKind, ValueView, ValueViewExt,
 };
 
 use crate::helpers::{check_encodable, stream_list, unify_values, unwrap_default};
@@ -78,11 +78,41 @@ pub fn unmarshal_yaml_stream(src: &[u8]) -> Result<MaterializedValue, ValidatorE
 
 /// Decodes a YAML 1.2 stream into a `Vec<MaterializedValue>` of documents.
 pub fn parse_yaml_documents(src: &[u8]) -> Result<Vec<MaterializedValue>, ValidatorError> {
+    decode_stream(src, || MaterializedValue::Null)
+}
+
+/// Decode a file for CUE import or unification. A file without documents
+/// contributes the default null, leaving other inputs free to provide a
+/// value. An explicit null or document marker contributes a concrete null.
+pub fn parse_yaml_for_merge(src: &[u8]) -> Result<Vec<MaterializedValue>, ValidatorError> {
+    decode_stream(src, || MaterializedValue::Disjunction {
+        variants: vec![
+            DisjunctionVariant {
+                value: MaterializedValue::Null,
+                is_default: true,
+            },
+            DisjunctionVariant {
+                value: MaterializedValue::Top,
+                is_default: false,
+            },
+        ],
+        default_index: Some(0),
+    })
+}
+
+fn decode_stream(
+    src: &[u8],
+    empty: impl FnOnce() -> MaterializedValue,
+) -> Result<Vec<MaterializedValue>, ValidatorError> {
     let s = std::str::from_utf8(src).map_err(|_| {
         ValidatorError::new(BottomKind::EvalError, "yaml: invalid UTF-8 input")
     })?;
     let mut parser = YamlParser::new(s, ());
-    parser.parse_stream()
+    let mut docs = parser.parse_stream()?;
+    if docs.is_empty() {
+        docs.push(empty());
+    }
+    Ok(docs)
 }
 
 // ============================================================================
@@ -466,7 +496,6 @@ impl<'a, R: Record> YamlParser<'a, R> {
             self.pos += '\u{FEFF}'.len_utf8();
         }
         let mut docs = Vec::new();
-        let mut saw_any_doc = false;
 
         loop {
             self.skip_blank_and_comment_lines()?;
@@ -507,7 +536,6 @@ impl<'a, R: Record> YamlParser<'a, R> {
 
             self.records.document(self.pos);
             self.anchors.clear();
-            saw_any_doc = true;
             self.skip_blank_and_comment_lines()?;
             if self.at_eof()
                 || (explicit_start && (self.starts_doc_marker(b"---") || self.starts_doc_marker(b"...")))
@@ -534,9 +562,6 @@ impl<'a, R: Record> YamlParser<'a, R> {
             }
         }
 
-        if !saw_any_doc {
-            docs.push(MaterializedValue::Null);
-        }
         Ok(docs)
     }
 

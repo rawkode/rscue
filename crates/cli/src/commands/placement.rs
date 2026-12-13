@@ -126,12 +126,28 @@ impl Placement {
     pub fn records(&self, dir: &Path, docs: Vec<DataDocument>) -> Result<Vec<Record>, CliError> {
         let count = docs.len();
         docs.into_iter()
-            .map(|doc| {
-                let labels =
-                    self.labels(&dir.join(doc.path), doc.doc_index, count, &doc.value, None)?;
-                Ok((labels, doc.value))
+            .filter_map(|doc| {
+                self.record(&dir.join(doc.path), doc.doc_index, count, doc.value)
+                    .transpose()
             })
             .collect()
+    }
+
+    pub fn record(
+        &self,
+        path: &Path,
+        index: usize,
+        count: usize,
+        value: MaterializedValue,
+    ) -> Result<Option<Record>, CliError> {
+        match self.labels(path, index, count, &value, None) {
+            Ok(labels) => Ok(Some((labels, value))),
+            // A null document has no fields to use in a computed path.
+            // Resolve the path first so fixed and context-only paths keep
+            // nulls and subsequent records retain their original indexes.
+            Err(_) if matches!(value, MaterializedValue::Null) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     pub fn render(&self, records: &[Record], package: Option<&str>) -> Result<String, CliError> {

@@ -1619,3 +1619,51 @@ fn selecting_one_field_ignores_unrelated_sibling_failures() {
         assert!(String::from_utf8_lossy(&out.stderr).contains("conflicting values"));
     }
 }
+
+#[test]
+fn yaml_input_preserves_missing_documents_nulls_and_their_indexes() {
+    let dir = FixtureDir::new("empty-yaml");
+    dir.write("empty.yaml", "# no document\n");
+    dir.write("data.yaml", "kind: deployment\n");
+    dir.write("explicit.yaml", "---\n# no fields\n");
+    dir.write("input.yaml", "kind: Job\n---\nnull\n---\nkind: Service\n");
+    for inputs in [["empty.yaml", "data.yaml"], ["data.yaml", "empty.yaml"]] {
+        let result = run_rscue(dir.path(), &["export", inputs[0], inputs[1]]);
+        assert!(result.status.success(), "{:?}", result.stderr);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap(),
+            serde_json::json!({"kind":"deployment"})
+        );
+    }
+    let marker = run_rscue(dir.path(), &["export", "data.yaml", "explicit.yaml"]);
+    assert!(!marker.status.success());
+    let heading = run_rscue(dir.path(), &["import", "-o", "-", "explicit.yaml"]);
+    assert_eq!(heading.stdout, b"// no fields\nnull\n");
+    let indexed = run_rscue(
+        dir.path(),
+        &[
+            "export",
+            "--with-context",
+            "-l",
+            r#""row\(index)-of-\(recordCount)""#,
+            "-l",
+            "data.kind",
+            "input.yaml",
+        ],
+    );
+    assert!(indexed.status.success(), "{:?}", indexed.stderr);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&indexed.stdout).unwrap(),
+        serde_json::json!({
+            "row0-of-3": {"Job": {"kind":"Job"}},
+            "row2-of-3": {"Service": {"kind":"Service"}}
+        })
+    );
+    let skipped = run_rscue(
+        dir.path(),
+        &["export", "--list", "-l", "kind", "explicit.yaml"],
+    );
+    assert_eq!(skipped.stdout, b"[]\n");
+    let missing = run_rscue(dir.path(), &["export", "-l", "typo", "input.yaml"]);
+    assert!(!missing.status.success());
+}

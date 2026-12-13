@@ -8,7 +8,7 @@ use rscue_core::{MaterializedValue as Value, rawarg};
 use rscue_loader::clean_path;
 use rscue_stdlib::{
     json_fmt::{parse_json, parse_json_stream},
-    yaml::parse_yaml_documents,
+    yaml::parse_yaml_for_merge,
 };
 
 use super::{CliError, ImportArgs, plain};
@@ -45,7 +45,7 @@ impl Input {
                 .map_err(|e| error(e.to_string()));
         }
         if self.is_yaml() {
-            return parse_yaml_documents(text.as_bytes()).map_err(|e| error(e.to_string()));
+            return parse_yaml_for_merge(text.as_bytes()).map_err(|e| error(e.to_string()));
         }
         let invalid = |e| crate::error::json_error(&self.path, &text, 0, e);
         if self.mode == "jsonl"

@@ -8,6 +8,7 @@ use std::collections::{BTreeSet, HashMap};
 
 pub(super) struct Literals {
     recursive: bool,
+    heading: String,
     imports: BTreeSet<&'static str>,
     comments: HashMap<String, String>,
     numbers: HashMap<String, String>,
@@ -49,6 +50,7 @@ impl Literals {
         }
         Self {
             recursive,
+            heading: yaml.map(yaml_heading).unwrap_or_default(),
             imports: BTreeSet::new(),
             comments,
             numbers,
@@ -78,7 +80,15 @@ impl Literals {
     }
 
     pub fn render(&mut self, v: &Value, root: bool, shorthand: bool) -> String {
-        self.value(v, root, shorthand, 0)
+        let heading = std::mem::take(&mut self.heading);
+        if heading.is_empty() || matches!(v, Value::Disjunction { .. }) {
+            return self.value(v, root, shorthand, 0);
+        }
+        if matches!(v, Value::Struct(st) if !st.fields.is_empty()) && !root {
+            let body = self.value(v, true, false, 0);
+            return format!("{{\n{heading}{body}\n}}");
+        }
+        format!("{heading}{}", self.value(v, root, shorthand, 0))
     }
 
     fn value(&mut self, v: &Value, root: bool, shorthand: bool, depth: usize) -> String {
@@ -248,6 +258,39 @@ fn same_number(raw: &str, value: &Value) -> bool {
         Value::Float(Some(f)) => parse_cue_float(raw).is_ok_and(|v| &v == f),
         _ => false,
     }
+}
+
+// Preserve a single document's introductory comments. A stream may be
+// filtered or regrouped, so never move a heading across document markers.
+fn yaml_heading(src: &str) -> String {
+    let mut heading = String::new();
+    let mut started = false;
+    let mut content = false;
+    for line in src.trim_start_matches('\u{feff}').lines() {
+        let mut text = line.trim();
+        if line.starts_with("---")
+            && (text == "---" || text.starts_with("--- ") || text.starts_with("---\t"))
+        {
+            if started || content {
+                return String::new();
+            }
+            started = true;
+            text = text[3..].trim_start();
+        }
+        if text.is_empty() || content {
+            continue;
+        }
+        if let Some(comment) = text.strip_prefix('#') {
+            heading.push_str("//");
+            heading.push_str(comment);
+            heading.push('\n');
+        } else if heading.is_empty() {
+            return heading;
+        } else {
+            content = true;
+        }
+    }
+    heading
 }
 
 fn yaml_parts(text: &str) -> (&str, Option<&str>) {
