@@ -4428,6 +4428,7 @@ struct PendingComp {
 }
 
 mod choices;
+mod dynamic;
 mod comprehensions;
 mod diagnostics;
 
@@ -4670,7 +4671,7 @@ fn expand_struct<R, B, C, CD, DR>(
     }
 
     let mut comp_done = vec![false; pending_comps.len()];
-    let mut dyn_done_count = 0usize;
+    let mut keys = dynamic::PendingKeys::default();
     let mut emb_idx = 0usize;
     let mut local_embeddings = SmallVec::<[LocalEmbedding; 2]>::new();
     let mut deferred_embedding = None;
@@ -5177,52 +5178,23 @@ fn expand_struct<R, B, C, CD, DR>(
         }
 
         // 2. Resolve dynamic fields
-        let dyn_total = match &state.arena.vertex(target_vid).value {
-            VertexValue::Struct(s) => s.dynamic_fields.len(),
-            _ => 0,
-        };
-        while dyn_done_count < dyn_total {
-            let df = match &state.arena.vertex(target_vid).value {
-                VertexValue::Struct(s) => s.dynamic_fields[dyn_done_count].clone(),
-                _ => break,
-            };
-            let key_vid = eval_expr_with_policies(
-                df.key_expr,
-                df.env,
-                CloseMode::Open,
-                state,
-                unifier,
-                bound_checker,
-                closedness,
-                cycle_detector,
-                default_resolver,
-            );
-            let key_val =
-                unwrap_default_val(&state.arena.vertex(key_vid).value, &state.arena).clone();
-            if let VertexValue::String {
-                concrete: Some(key_str),
-                ..
-            } = key_val
-            {
-                install_resolved_dynamic_field(
-                    target_vid,
-                    dyn_done_count,
-                    key_str,
-                    df,
-                    cs_parent.as_slice(),
-                    state,
-                );
-                dyn_done_count += 1;
-                progress = true;
-            } else if let VertexValue::Bottom(b) = key_val {
-                if b.is_hard_error() {
-                    state.arena.vertex_mut(target_vid).value = VertexValue::Bottom(b);
-                    state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
-                    return;
-                }
-                dyn_done_count += 1;
-            } else {
-                dyn_done_count += 1;
+        match keys.resolve(
+            target_vid,
+            Some((&pending_comps, &comp_done)),
+            &cs_parent,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        ) {
+            Ok(changed) => progress |= changed,
+            Err(error) => {
+                let target = state.arena.vertex_mut(target_vid);
+                target.value = VertexValue::Bottom(error);
+                target.state = EvalState::Evaluated;
+                return;
             }
         }
 
@@ -5264,7 +5236,7 @@ fn expand_struct<R, B, C, CD, DR>(
                         pc_ocs,
                         pc_root_span,
                         &mut cs_parent,
-                        &mut dyn_done_count,
+                        &mut keys,
                         &mut pending_embs,
                         &mut pending_comps,
                         &mut comp_done,
@@ -5297,7 +5269,7 @@ fn expand_struct<R, B, C, CD, DR>(
             }
         }
 
-        if !ran_non_bt && emb_idx >= pending_embs.len() && dyn_done_count >= dyn_total {
+        if !ran_non_bt && emb_idx >= pending_embs.len() {
             let pc_len_bt = pending_comps.len();
             for idx in 0..pc_len_bt {
                 if comp_done[idx] {
@@ -5332,7 +5304,7 @@ fn expand_struct<R, B, C, CD, DR>(
                                 pc_ocs,
                                 pc_root_span,
                                 &mut cs_parent,
-                                &mut dyn_done_count,
+                                &mut keys,
                                 &mut pending_embs,
                                 &mut pending_comps,
                                 &mut comp_done,
@@ -5378,7 +5350,7 @@ fn expand_struct<R, B, C, CD, DR>(
         }
     }
 
-    if let Some(pending) = pending_fields
+    if let Some(pending) = pending_fields.or(keys.reason)
         && let VertexValue::Struct(st) = &mut state.arena.vertex_mut(target_vid).value
     {
         Arc::make_mut(st).pending_fields = Some(Arc::new(pending.to_bottom_data()));
@@ -6535,7 +6507,7 @@ fn absorb_and_drain_comp_yields<R, B, C, CD, DR>(
     pc_ocs: Option<usize>,
     pc_root_span: Span,
     cs_parent: &mut Vec<Option<usize>>,
-    dyn_done_count: &mut usize,
+    keys: &mut dynamic::PendingKeys,
     pending_embs: &mut Vec<PendingEmb>,
     pending_comps: &mut Vec<PendingComp>,
     comp_done: &mut Vec<bool>,
@@ -6589,54 +6561,17 @@ where
 
         if multi_yield {
             for _sub in 0..8 {
-                let mut sub_prog = false;
-                let d_tot = match &state.arena.vertex(target_vid).value {
-                    VertexValue::Struct(s) => s.dynamic_fields.len(),
-                    _ => 0,
-                };
-                while *dyn_done_count < d_tot {
-                    let df = match &state.arena.vertex(target_vid).value {
-                        VertexValue::Struct(s) => s.dynamic_fields[*dyn_done_count].clone(),
-                        _ => break,
-                    };
-                    let key_vid = eval_expr_with_policies(
-                        df.key_expr,
-                        df.env,
-                        CloseMode::Open,
-                        state,
-                        unifier,
-                        bound_checker,
-                        closedness,
-                        cycle_detector,
-                        default_resolver,
-                    );
-                    let key_val =
-                        unwrap_default_val(&state.arena.vertex(key_vid).value, &state.arena)
-                            .clone();
-                    if let VertexValue::String {
-                        concrete: Some(key_str),
-                        ..
-                    } = key_val
-                    {
-                        install_resolved_dynamic_field(
-                            target_vid,
-                            *dyn_done_count,
-                            key_str,
-                            df,
-                            cs_parent.as_slice(),
-                            state,
-                        );
-                        *dyn_done_count += 1;
-                        sub_prog = true;
-                    } else if let VertexValue::Bottom(b) = key_val {
-                        if b.is_hard_error() {
-                            return Err(b);
-                        }
-                        *dyn_done_count += 1;
-                    } else {
-                        *dyn_done_count += 1;
-                    }
-                }
+                let mut sub_prog = keys.resolve(
+                    target_vid,
+                    None,
+                    cs_parent,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                )?;
                 let sub_pc_len = pending_comps.len();
                 for s_idx in comp_mark..sub_pc_len {
                     if comp_done[s_idx] {

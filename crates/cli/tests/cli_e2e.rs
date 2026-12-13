@@ -1149,9 +1149,20 @@ fn unresolved_struct_comprehensions_block_concrete_data_only() {
             "{args:?} {err}"
         );
     }
-    let selected = run_rscue(dir.path(), &["export", "main.cue", "-e", "result.known"]);
-    assert!(selected.status.success(), "{:?}", selected.stderr);
-    assert_eq!(selected.stdout, b"42\n");
+    for expr in [
+        "result.known",
+        r#"result["known"]"#,
+        "len(result)",
+        "[for k, v in result {v}]",
+        "[for k, v in result {v}][0]",
+    ] {
+        let out = run_rscue(dir.path(), &["export", "main.cue", "-e", expr]);
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && error.contains("incomplete"),
+            "{expr} {error}"
+        );
+    }
     assert!(
         run_rscue(dir.path(), &["eval", "main.cue"])
             .status
@@ -1163,6 +1174,12 @@ fn unresolved_struct_comprehensions_block_concrete_data_only() {
             .success()
     );
     dir.write("flag.cue", "_guard: false\n");
+    let selected = run_rscue(
+        dir.path(),
+        &["export", "main.cue", "flag.cue", "-e", "result.known"],
+    );
+    assert!(selected.status.success(), "{:?}", selected.stderr);
+    assert_eq!(selected.stdout, b"42\n");
     let resolved = run_rscue(dir.path(), &["export", "main.cue", "flag.cue"]);
     assert!(
         resolved.status.success(),

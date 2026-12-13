@@ -1162,14 +1162,15 @@ where
     let plan = match &state.arena.vertex(struct_vertex).value {
         VertexValue::Bottom(b) => FieldLookupPlan::Bottom(b.clone()),
         VertexValue::Struct(st) => {
-            if let Some(slot) = st.get_field(label) {
+            if as_selector && let Some(reason) = st.pending_error() {
+                FieldLookupPlan::Bottom(reason)
+            } else if let Some(slot) = st.get_field(label) {
                 FieldLookupPlan::StructHit {
                     is_optional: slot.constraint == FieldConstraint::Optional,
                     value: slot.value,
                 }
             } else {
                 let is_eval_err = as_selector
-                    && st.pending_fields.is_none()
                     && (st.is_closed
                         || state.arena.vertex(struct_vertex).conjuncts.iter().any(|c| {
                             let mut scope = Some(c.env);
@@ -1791,6 +1792,9 @@ where
 
     match bval {
         VertexValue::Struct(st) => {
+            if let Some(reason) = st.pending_error() {
+                return state.arena.alloc_val(VertexValue::Bottom(reason), span);
+            }
             let VertexValue::String {
                 concrete: Some(key),
                 ..
@@ -4136,6 +4140,9 @@ where
                     Ok(())
                 }
                 VertexValue::Struct(st) => {
+                    if let Some(reason) = st.pending_error() {
+                        return Err(reason);
+                    }
                     if let Some(required) = st.fields.iter().find(|slot| {
                         slot.label.is_regular() && slot.constraint == FieldConstraint::Required
                     }) {

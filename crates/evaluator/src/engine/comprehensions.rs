@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::sync::Arc;
 
-use rscue_core::{BottomKind, LabelId, Span};
+use rscue_core::{BottomKind, Interner, LabelId, Span};
 use rscue_hir::{
     self as hir, HirArena, HirClause, HirComprehensionId, HirExpr, HirExprId, HirStructId,
     HirVisitor, ResolvedRef,
@@ -48,15 +48,7 @@ pub(super) fn order(
     }
 
     let mut readers: FxHashMap<Path, Order> = FxHashMap::default();
-    let mut reads = Reads {
-        target,
-        arena,
-        env: pending[active[0]].env,
-        depth: 0,
-        fields: FxHashSet::default(),
-        seen: FxHashSet::default(),
-        work: Vec::new(),
-    };
+    let mut reads = Reads::new(target, arena, pending[active[0]].env);
     for &i in &active {
         reads.collect(&pending[i], hir);
         for path in reads.fields.drain() {
@@ -79,6 +71,64 @@ pub(super) fn order(
         dependencies.add(matching, uses);
     }
     dependencies.order(active)
+}
+
+// Resolving a key selects defaults, and that choice cannot be undone by
+// a later unification. Let any siblings writing the input run first. Only
+// inspect keys that are new or still unresolved in this expansion pass.
+pub(super) fn blocked_keys(
+    pending: &[PendingComp],
+    done: &[bool],
+    target: VertexId,
+    arena: &EvalArena,
+    hir: &HirArena,
+    indices: impl Iterator<Item = usize> + Clone,
+) -> FxHashSet<usize> {
+    let mut blocked = FxHashSet::default();
+    let Some(first) = indices.clone().next() else {
+        return blocked;
+    };
+    let VertexValue::Struct(st) = &arena.vertex(target).value else {
+        return blocked;
+    };
+    let mut writers = FxHashSet::default();
+    for (comp, &finished) in pending.iter().zip(done) {
+        if !finished
+            && let HirExpr::Struct { struct_id, .. } =
+                hir.expr(hir.comprehension(comp.comp_id).body)
+        {
+            for &id in hir.field_list(hir.hir_struct(*struct_id).fields) {
+                writers.insert(hir.field(id).label);
+            }
+        }
+    }
+    let literals: FxHashSet<_> = indices
+        .clone()
+        .filter_map(|i| match *hir.expr(st.dynamic_fields[i].key_expr) {
+            HirExpr::String { value, .. } => Some(value),
+            _ => None,
+        })
+        .collect();
+    if writers.is_empty() && literals.is_empty() {
+        return blocked;
+    }
+    let mut reads = Reads::new(target, arena, st.dynamic_fields[first].env);
+    for i in indices {
+        let field = &st.dynamic_fields[i];
+        reads.fields.clear();
+        reads.seen.clear();
+        reads.env = field.env;
+        reads.visit_expr(hir, field.key_expr);
+        reads.follow(hir);
+        if reads.fields.iter().any(|path| {
+            let label = *path.last().unwrap();
+            writers.contains(&label)
+                || label.is_regular() && literals.contains(&hir.interner().label_str_id(label))
+        }) {
+            blocked.insert(i);
+        }
+    }
+    blocked
 }
 
 // One counter per field path avoids an edge for every pair of readers
@@ -213,13 +263,29 @@ struct Reads<'a> {
     work: Vec<(EnvId, HirExprId)>,
 }
 
-impl Reads<'_> {
+impl<'a> Reads<'a> {
+    fn new(target: VertexId, arena: &'a EvalArena, env: EnvId) -> Self {
+        Self {
+            target,
+            arena,
+            env,
+            depth: 0,
+            fields: FxHashSet::default(),
+            seen: FxHashSet::default(),
+            work: Vec::new(),
+        }
+    }
+
     fn collect(&mut self, comp: &PendingComp, hir: &HirArena) {
         self.fields.clear();
         self.seen.clear();
         self.env = comp.env;
         self.clauses(hir, comp.comp_id);
         self.depth = 0;
+        self.follow(hir);
+    }
+
+    fn follow(&mut self, hir: &HirArena) {
         while let Some((env, expr)) = self.work.pop() {
             if self.seen.insert((env, expr)) {
                 self.env = env;
@@ -381,6 +447,9 @@ impl<R> EngineState<'_, R> {
         let VertexValue::Struct(fields) = &self.arena.vertex(subject).value else {
             return None;
         };
+        if let Some(reason) = fields.pending_error() {
+            return Some(reason);
+        }
         if !self.may_grow(subject) {
             return None;
         }

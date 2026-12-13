@@ -534,6 +534,19 @@ pub struct StructData {
 }
 
 impl StructData {
+    /// Reading a partial field set must not turn a deferred guard or label
+    /// into a concrete projection, count, or list of elements.
+    pub(crate) fn pending_error(&self) -> Option<BottomPayload> {
+        self.pending_fields.as_deref().map(|reason| BottomPayload {
+            kind: BottomKind::Incomplete,
+            message: reason.message.clone(),
+            context: reason.context.clone(),
+            span: reason.span,
+            code: None,
+            optional_miss: false,
+        })
+    }
+
     /// Only regular or required fields and plain struct literals require an
     /// object. An embedding can otherwise supply a scalar or list value.
     pub(crate) fn permits_scalar(&self) -> bool {

@@ -1,0 +1,128 @@
+//! Evaluate each dynamic label in its own lexical scope. An iteration can add
+//! several labels, so consume new entries incrementally. Only the outer
+//! expansion loop revisits keys that depend on fields supplied by a later pass.
+
+use super::*;
+use crate::lattice::{is_incomplete_value, kind_label};
+
+#[derive(Default)]
+pub(super) struct PendingKeys {
+    next: usize,
+    retry: Vec<usize>,
+    pub(super) reason: Option<BottomPayload>,
+}
+
+impl PendingKeys {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn resolve<R, B, C, CD, DR>(
+        &mut self,
+        target: VertexId,
+        siblings: Option<(&[PendingComp], &[bool])>,
+        parents: &[Option<usize>],
+        state: &mut EngineState<'_, R>,
+        unifier: &dyn Unifier,
+        bound_checker: &B,
+        closedness: &C,
+        cycle_detector: &mut CD,
+        default_resolver: &DR,
+    ) -> Result<bool, BottomPayload>
+    where
+        R: StdlibRegistry,
+        B: BoundChecker,
+        C: ClosednessPolicy,
+        CD: CycleDetector,
+        DR: DefaultResolver,
+    {
+        let VertexValue::Struct(st) = &state.arena.vertex(target).value else {
+            return Ok(false);
+        };
+        let end = st.dynamic_fields.len();
+        let start = std::mem::replace(&mut self.next, end);
+        let retry = if siblings.is_some() {
+            self.reason = None;
+            std::mem::take(&mut self.retry)
+        } else {
+            Vec::new()
+        };
+        let indices = retry.iter().copied().chain(start..end);
+        let blocked = siblings.map(|(pending, done)| {
+            comprehensions::blocked_keys(
+                pending,
+                done,
+                target,
+                &state.arena,
+                state.hir,
+                indices.clone(),
+            )
+        });
+        let mut progress = false;
+        for i in indices {
+            let VertexValue::Struct(st) = &state.arena.vertex(target).value else {
+                break;
+            };
+            let field = st.dynamic_fields[i].clone();
+            if blocked.as_ref().is_some_and(|waiting| waiting.contains(&i)) {
+                self.retry.push(i);
+                self.reason.get_or_insert_with(|| {
+                    BottomPayload::new(
+                        BottomKind::Incomplete,
+                        "key value of dynamic field must be concrete",
+                        state.hir.expr(field.key_expr).span(),
+                    )
+                });
+                continue;
+            }
+            let key = eval_expr_with_policies(
+                field.key_expr,
+                field.env,
+                CloseMode::Open,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            let span = state.hir.expr(field.key_expr).span();
+            let value = unwrap_default_val(&state.arena.vertex(key).value, &state.arena);
+            let error = match value {
+                VertexValue::String {
+                    concrete: Some(label),
+                    ..
+                } => {
+                    install_resolved_dynamic_field(target, i, label.clone(), field, parents, state);
+                    progress = true;
+                    continue;
+                }
+                VertexValue::Bottom(b) if b.is_hard_error() => return Err(b.clone()),
+                VertexValue::Bottom(b) => b.clone(),
+                v if is_incomplete_value(v) => BottomPayload::new(
+                    BottomKind::Incomplete,
+                    "key value of dynamic field must be concrete",
+                    span,
+                ),
+                VertexValue::Int { .. } => {
+                    return Err(BottomPayload::new(
+                        BottomKind::EvalError,
+                        "integer fields not supported",
+                        span,
+                    ));
+                }
+                other => {
+                    let key = state
+                        .sources
+                        .and_then(|map| map.dyn_slice(span))
+                        .unwrap_or("value");
+                    return Err(BottomPayload::new(
+                        BottomKind::EvalError,
+                        format!("invalid index {key} (invalid type {})", kind_label(other)),
+                        span,
+                    ));
+                }
+            };
+            self.retry.push(i);
+            self.reason.get_or_insert(error);
+        }
+        Ok(progress)
+    }
+}

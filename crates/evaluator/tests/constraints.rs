@@ -1001,3 +1001,54 @@ fn repeated_recursive_patterns_constrain_all_fields_at_each_level() {
     assert!(evaluate(&schema.replace("checksum: 42", "checksum: false")).has_errors());
     assert!(evaluate(&schema.replace("id: \"foo\"", "id: 42")).has_errors());
 }
+
+#[test]
+fn dynamic_labels_wait_for_sibling_writers_before_selecting_a_default() {
+    for writer in [
+        r#"if true {key:"a"}"#,
+        r#"for v in ["a"] {key:v}"#,
+        r#"("key"):"a""#,
+    ] {
+        for fields in [
+            format!(r#"(key): 42, {writer}"#),
+            format!(r#"{writer}, (key):42"#),
+        ] {
+            let src = format!(r#"x: {{key:*"old"|string, {fields}, "key-\(key)": 5}}"#);
+            assert_eq!(
+                export(&src),
+                json!({"x":{"key":"a","a":42,"key-a":5}}),
+                "{src}"
+            );
+        }
+    }
+    assert_eq!(
+        export(r#"x: {key:*"old"|string, if false {key:"a"}, (key):42}"#),
+        json!({"x":{"key":"old","old":42}})
+    );
+    assert_eq!(
+        export(r#"x: {key:string, let k = key, (k):42, if true {key:"a"}}"#),
+        json!({"x":{"key":"a","a":42}})
+    );
+}
+
+#[test]
+fn dynamic_labels_distinguish_unknown_keys_from_invalid_values() {
+    for value in ["string", "int", "_", r#""a"|"b""#] {
+        let src = format!("_s:{value}\nx:{{(_s):42}}");
+        let result = evaluate(&src);
+        assert!(!result.has_errors(), "{src}");
+        assert!(export_json(&result.value).is_err(), "{src}");
+    }
+    for value in ["null", "3", "false", "true", "1.5", "[1]", "{}", "'a'"] {
+        let src = format!("_s:{value}\nx:{{(_s):42}}");
+        assert!(evaluate(&src).has_errors(), "{src}");
+    }
+    // CUE issue 2176. A partial comprehension source cannot be treated as
+    // an empty collection, which would make the first index a hard error.
+    for clause in [r#"(_s):4"#, "if _g {b:1}", "for k, v in _a {(k):v}"] {
+        let src = format!("_s:string\n_g:bool\n_a:_\n_x:{{{clause}}}\ny:[for _,v in _x {{v}}][0]");
+        let result = evaluate(&src);
+        assert!(!result.has_errors(), "{src}");
+        assert!(export_json(&result.value).is_err(), "{src}");
+    }
+}
