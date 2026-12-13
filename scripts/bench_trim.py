@@ -7,6 +7,8 @@ import sys
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
+from bench_projects import equal
+
 binaries = [Path(arg).resolve() for arg in sys.argv[1:]]
 if not binaries:
     raise SystemExit("usage: python3 scripts/bench_trim.py target/release/rscue [other-binary ...]")
@@ -19,8 +21,9 @@ with TemporaryDirectory() as work:
         )
         expected = {"data": {f"s{i}": {"enabled": True, "port": 8080} for i in range(size)}}
         samples = {binary: [] for binary in binaries}
-        for _ in range(5):
-            for binary in binaries:
+        for i in range(5):
+            offset = i % len(binaries)
+            for binary in binaries[offset:] + binaries[:offset]:
                 start = perf_counter()
                 result = run([binary, "trim", "-"], cwd=work, input=source, text=True,
                              stdout=PIPE, check=True).stdout
@@ -29,7 +32,7 @@ with TemporaryDirectory() as work:
                     raise RuntimeError(f"{binary} failed to remove redundant fields")
                 data = run([binary, "export", "-"], cwd=work, input=result, text=True,
                            stdout=PIPE, check=True).stdout
-                if json.loads(data) != expected:
+                if not equal(json.loads(data), expected):
                     raise RuntimeError(f"{binary} changed the exported data")
         for binary, durations in samples.items():
             print(f"trim-{size}", binary, f"{median(durations):.2f} ms", flush=True)

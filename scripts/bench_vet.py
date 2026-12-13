@@ -30,8 +30,9 @@ with TemporaryDirectory() as tmp:
         for count in (1000, 10000):
             (root / "data.jsonl").write_text('{"name":"Alice","age":30}\n' * count)
             runs = {binary: [] for binary in binaries}
-            for _ in range(5):
-                for binary in binaries:
+            for i in range(5):
+                offset = i % len(binaries)
+                for binary in binaries[offset:] + binaries[:offset]:
                     runs[binary].append(measure(binary, flags))
             for binary, results in runs.items():
                 times, peaks = zip(*results)

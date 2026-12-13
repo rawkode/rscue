@@ -1,10 +1,14 @@
 """Linux release comparisons for schema size, root selection and diagnostic scaling."""
+import json
 import os
 from pathlib import Path
 from statistics import median
+from subprocess import PIPE, run
 import sys
 from tempfile import TemporaryDirectory
 from time import perf_counter
+
+from bench_projects import documents, equal
 
 
 def measure(binary, args, expected):
@@ -17,10 +21,21 @@ def measure(binary, args, expected):
     return (perf_counter() - start) * 1000, usage.ru_maxrss / 1024
 
 
-def compare(label, args, expected=0):
-    runs = {binary: [] for binary in binaries}
-    for _ in range(5):
+def compare(label, args, *, expected=0, output=None):
+    # Verify the full ordered stream once, outside the timed section. Convert
+    # numbers to Decimal just as the project benchmark does for actual output.
+    if args[0] == "export":
+        if output is None:
+            raise ValueError(f"missing expected output for {label}")
+        reference = documents(json.dumps(output))[0]
         for binary in binaries:
+            result = run([binary, *args], stdout=PIPE, check=True, timeout=90)
+            if not equal(documents(result.stdout.decode()), reference):
+                raise RuntimeError(f"{binary} produced an incorrect export for {label}")
+    runs = {binary: [] for binary in binaries}
+    for i in range(5):
+        start = i % len(binaries)
+        for binary in binaries[start:] + binaries[:start]:
             runs[binary].append(measure(binary, args, expected))
     for binary, results in runs.items():
         times, peaks = zip(*results)
@@ -43,8 +58,10 @@ with TemporaryDirectory() as tmp:
         sub.mkdir(parents=True)
         (sub / "a.cue").write_text(f"package a\nx: {i}\n{fields}")
         if i + 1 in (32, 64, 128):
-            compare(f"roots-{i+1}", ["export", "./tree/..."])
-            compare(f"select-{i+1}", ["export", "-e", "x", "./tree/..."])
+            order = sorted(range(i + 1), key=str)
+            rows = [{"x": n, **{f"v{j}": j for j in range(50)}} for n in order]
+            compare(f"roots-{i+1}", ["export", "./tree/..."], output=rows)
+            compare(f"select-{i+1}", ["export", "-e", "x", "./tree/..."], output=order)
     for i in range(512):
         sub = Path("invalid", str(i))
         sub.mkdir(parents=True)
@@ -57,9 +74,10 @@ with TemporaryDirectory() as tmp:
     labels = [f"x{i:05d}" for i in range(width)]
     Path("wide.cue").write_text("package w\n" + "".join(f"{x}: 1\n" for x in labels))
     Path("order.cue").write_text(f"package w\n{labels[-1]}: int\nlast: 2\n")
-    compare(f"chain-{width}", ["export", "wide.cue", "order.cue"])
+    wide = dict.fromkeys(labels, 1)
+    compare(f"chain-{width}", ["export", "wide.cue", "order.cue"], output=[{**wide, "last": 2}])
     Path("order.cue").write_text("package w\n" + "".join(f"{x}: int\n" for x in reversed(labels)))
-    compare(f"cycle-{width}", ["export", "wide.cue", "order.cue"])
+    compare(f"cycle-{width}", ["export", "wide.cue", "order.cue"], output=[wide])
 
     # All conditions depend on the same set of sibling comprehensions.
     # Put the writers first so the benchmark also runs on older evaluators.
@@ -69,4 +87,5 @@ with TemporaryDirectory() as tmp:
         + "if true {gate: true}\n" * count
         + "".join(f"if gate {{out{i}: 1}}\n" for i in range(count))
     )
-    compare(f"shared-condition-{count}", ["export", "shared.cue"])
+    enabled = {"gate": True, **{f"out{i}": 1 for i in range(count)}}
+    compare(f"shared-condition-{count}", ["export", "shared.cue"], output=[enabled])

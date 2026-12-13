@@ -27,9 +27,23 @@ PROJECTS = (
 )
 
 
+def reject_constant(value):
+    raise ValueError(f"invalid JSON number {value}")
+
+
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate key in JSON export")
+    return fields
+
+
 def documents(output):
     """Preserve root order in wildcard exports, disregarding object key order."""
-    decoder = json.JSONDecoder(parse_float=Decimal, parse_int=Decimal)
+    decoder = json.JSONDecoder(
+        parse_float=Decimal, parse_int=Decimal,
+        parse_constant=reject_constant, object_pairs_hook=unique_fields,
+    )
     result = []
     position = 0
     while position < len(output):
