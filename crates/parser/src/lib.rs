@@ -5,7 +5,7 @@ pub use rscue_core;
 pub mod ast;
 pub mod format;
 pub mod lexer;
-pub mod literal;
+pub use rscue_core::literal;
 pub mod parser;
 pub mod token;
 pub mod visit;

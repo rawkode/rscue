@@ -1,6 +1,6 @@
 //! `@extern(embed)` and `@embed(...)` attribute parsing, file loading, and HIR injection.
 
-use crate::attributes::{split_attribute_arguments, unquote_attribute_value};
+use rscue_core::attributes::{split_attribute_arguments, unquote_attribute_value};
 use std::path::{Component, Path, PathBuf};
 
 use rscue_core::{

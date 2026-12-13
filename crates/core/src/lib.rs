@@ -6,10 +6,12 @@
 //! boundaries at cold diagnostic, VFS, and stdlib plugin interfaces.
 
 pub mod arena;
+pub mod attributes;
 pub mod diag;
 #[doc(hidden)]
 pub mod encoding;
 pub mod intern;
+pub mod literal;
 pub mod num;
 pub mod rawarg;
 mod source;

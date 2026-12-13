@@ -1,5 +1,7 @@
+//! Shared CUE attribute argument handling for evaluators and encoders.
+
 /// Splits a CUE attribute body at top-level commas outside strings and delimiters.
-pub(crate) fn split_attribute_arguments(body: &str) -> Vec<&str> {
+pub fn split_attribute_arguments(body: &str) -> Vec<&str> {
     let bytes = body.as_bytes();
     let mut args = Vec::new();
     let mut start = 0usize;
@@ -54,6 +56,7 @@ fn end_of_cue_string(body: &str, start: usize) -> usize {
     bytes.len().saturating_sub(1)
 }
 
-pub(crate) fn unquote_attribute_value(value: &str) -> String {
-    rscue_parser::unquote_string(value).unwrap_or_else(|_| value.to_owned())
+/// Decodes a CUE string argument and preserves unquoted attribute text.
+pub fn unquote_attribute_value(value: &str) -> String {
+    crate::literal::unquote_string(value).unwrap_or_else(|_| value.to_owned())
 }
