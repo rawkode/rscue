@@ -80,6 +80,7 @@ fn fields<'a, V: ValueView + ?Sized>(
     v: &'a V,
     path: Option<&PathNode<'_>>,
 ) -> Result<Vec<Field<'a>>> {
+    crate::common::check_field_set(v, path)?;
     let mut entries = Vec::with_capacity(v.struct_len());
     for i in 0..v.struct_len() {
         let Some((info, child)) = v.struct_field_ref(i) else {

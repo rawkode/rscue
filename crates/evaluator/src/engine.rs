@@ -101,6 +101,7 @@ pub struct EngineState<'hir, R> {
     pub active_expand: SmallVec<[VertexId; 8]>,
     pub(crate) active_disjunctions: SmallVec<[HirExprId; 4]>,
     observed_fields: FxHashMap<VertexId, comprehensions::Observation>,
+    pub(crate) comprehension_output: Option<(VertexId, HirExprId)>,
     pub(crate) inline_selections: SmallVec<[InlineSelection; 4]>,
     pub(crate) deferred_references: SmallVec<[(VertexId, VertexId); 4]>,
     pub eval_depth: usize,
@@ -228,6 +229,7 @@ impl<'hir, R: StdlibRegistry>
                 active_expand: SmallVec::new(),
                 active_disjunctions: SmallVec::new(),
                 observed_fields: FxHashMap::default(),
+                comprehension_output: None,
                 inline_selections: SmallVec::new(),
                 deferred_references: SmallVec::new(),
                 eval_depth: 0,
@@ -296,6 +298,7 @@ impl<'hir, R: StdlibRegistry>
                 active_expand: SmallVec::new(),
                 active_disjunctions: SmallVec::new(),
                 observed_fields: FxHashMap::default(),
+                comprehension_output: None,
                 inline_selections: SmallVec::new(),
                 deferred_references: SmallVec::new(),
                 eval_depth: 0,
@@ -4590,7 +4593,7 @@ fn expand_struct<R, B, C, CD, DR>(
     let mut closed_cycles: SmallVec<[(usize, usize); 1]> = SmallVec::new();
 
     let mut branch_conditions = false;
-    let mut incomplete_fields = false;
+    let mut pending_fields = None;
     for _pass in 0..32 {
         let mut progress = false;
 
@@ -5110,6 +5113,7 @@ fn expand_struct<R, B, C, CD, DR>(
                 .root_span
                 .unwrap_or_else(|| state.hir.comprehension(pc_comp).span);
             match expand_comprehension_raw(
+                Some(target_vid),
                 pc_comp,
                 pc_env,
                 pc_cm,
@@ -5156,8 +5160,8 @@ fn expand_struct<R, B, C, CD, DR>(
                         return;
                     }
                 }
-                Err(_) => {
-                    incomplete_fields = true;
+                Err(b) => {
+                    pending_fields.get_or_insert(b);
                     comp_done[idx] = true;
                 }
             }
@@ -5177,6 +5181,7 @@ fn expand_struct<R, B, C, CD, DR>(
                     .root_span
                     .unwrap_or_else(|| state.hir.comprehension(pc_comp).span);
                 match expand_comprehension_raw(
+                    Some(target_vid),
                     pc_comp,
                     pc_env,
                     pc_cm,
@@ -5223,7 +5228,9 @@ fn expand_struct<R, B, C, CD, DR>(
                         if (b.kind == BottomKind::Cycle && state.eval_depth > 1 && has_fields)
                             || struct_has_evaluated_field_hard_bottom(target_vid, &state.arena)
                         {
-                            incomplete_fields |= b.kind == BottomKind::Cycle;
+                            if b.kind == BottomKind::Cycle {
+                                pending_fields.get_or_insert(b);
+                            }
                             comp_done[idx] = true;
                         } else {
                             state.arena.vertex_mut(target_vid).value = VertexValue::Bottom(b);
@@ -5241,10 +5248,10 @@ fn expand_struct<R, B, C, CD, DR>(
         }
     }
 
-    if incomplete_fields
+    if let Some(pending) = pending_fields
         && let VertexValue::Struct(st) = &mut state.arena.vertex_mut(target_vid).value
     {
-        Arc::make_mut(st).has_pending_fields = true;
+        Arc::make_mut(st).pending_fields = Some(Arc::new(pending.to_bottom_data()));
     }
 
     // Each boundary in a cycle admits the same fields and patterns.
@@ -6502,6 +6509,7 @@ where
                     let sp_ocs = pending_comps[s_idx].owner_cs;
                     let sp_root = pending_comps[s_idx].root_span;
                     match expand_comprehension_raw(
+                        Some(target_vid),
                         sp_comp,
                         sp_env,
                         sp_cm,
@@ -6792,7 +6800,9 @@ fn merge_struct_data_into_vertex<R, B, C, CD, DR>(
         _ => StructData::default(),
     };
     st.has_plain_literal |= other.has_plain_literal;
-    st.has_pending_fields |= other.has_pending_fields;
+    if st.pending_fields.is_none() {
+        st.pending_fields.clone_from(&other.pending_fields);
+    }
     st.has_ellipsis |= other.has_ellipsis;
     st.is_closed |= other.is_closed;
     for attr in &other.attrs {

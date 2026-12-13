@@ -321,6 +321,10 @@ fn collect_rec<'a>(
             if !visited.insert((ptr, in_exported_data)) {
                 return;
             }
+            if in_exported_data && let Some(info) = val.pending_fields() {
+                out.incomplete_errors
+                    .push(bottom_info_to_diagnostic(&format_segments(path), &info));
+            }
             for i in 0..val.struct_len() {
                 let Some((info, child)) = val.struct_field_ref(i) else {
                     continue;

@@ -446,6 +446,13 @@ pub trait ValueView {
         None
     }
 
+    /// Why a comprehension has not finished determining this struct's fields.
+    /// Known children remain accessible, but the struct cannot be exported as data.
+    #[inline]
+    fn pending_fields(&self) -> Option<BottomInfo<'_>> {
+        None
+    }
+
     /// Returns the number of fields in a struct (0 for non-structs).
     #[inline]
     fn struct_len(&self) -> usize {

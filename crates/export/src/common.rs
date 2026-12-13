@@ -136,7 +136,26 @@ pub(crate) fn bottom_error<V: ValueView + ?Sized>(
     value: &V,
     path: Option<&PathNode<'_>>,
 ) -> ExportError {
-    if let Some(info) = value.bottom_info() {
+    issue_error(value.bottom_info(), path)
+}
+
+/// An unresolved comprehension cannot be omitted from a concrete encoding.
+pub(crate) fn check_field_set<V: ValueView + ?Sized>(
+    value: &V,
+    path: Option<&PathNode<'_>>,
+) -> Result<(), ExportError> {
+    match value.pending_fields() {
+        Some(info) => Err(issue_error(Some(info), path)),
+        None => Ok(()),
+    }
+}
+
+#[cold]
+fn issue_error(
+    info: Option<rscue_core::BottomInfo<'_>>,
+    path: Option<&PathNode<'_>>,
+) -> ExportError {
+    if let Some(info) = info {
         let mut path = format_path(path);
         if let Some(relative) = info.relative_path {
             rscue_core::diag::push_relative_path(&mut path, relative);

@@ -1101,3 +1101,51 @@ fn path_placement_respects_input_order_context_and_selection() {
         assert!(out.stdout.is_empty());
     }
 }
+
+#[test]
+fn unresolved_struct_comprehensions_block_concrete_data_only() {
+    let dir = FixtureDir::new("pending-condition");
+    dir.write(
+        "main.cue",
+        "_guard: bool\nresult: {known: 42, if _guard {extra: 5}}\n",
+    );
+    for args in [
+        &["export", "main.cue"][..],
+        &["export", "--out", "yaml", "main.cue"],
+        &["export", "--out", "toml", "main.cue"],
+        &["vet", "-c", "main.cue"],
+        &["eval", "-c", "main.cue"],
+    ] {
+        let out = run_rscue(dir.path(), args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{args:?}");
+        assert!(
+            err.contains("incomplete") && err.contains("result"),
+            "{args:?} {err}"
+        );
+    }
+    let selected = run_rscue(dir.path(), &["export", "main.cue", "-e", "result.known"]);
+    assert!(selected.status.success(), "{:?}", selected.stderr);
+    assert_eq!(selected.stdout, b"42\n");
+    assert!(
+        run_rscue(dir.path(), &["eval", "main.cue"])
+            .status
+            .success()
+    );
+    assert!(
+        run_rscue(dir.path(), &["vet", "-c=false", "main.cue"])
+            .status
+            .success()
+    );
+    dir.write("flag.cue", "_guard: false\n");
+    let resolved = run_rscue(dir.path(), &["export", "main.cue", "flag.cue"]);
+    assert!(
+        resolved.status.success(),
+        "{}",
+        String::from_utf8_lossy(&resolved.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&resolved.stdout).unwrap(),
+        serde_json::json!({"result":{"known":42}})
+    );
+}

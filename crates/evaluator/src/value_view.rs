@@ -365,6 +365,7 @@ pub enum EvalNode {
     Struct {
         fields: Vec<(FieldInfo, Arc<EvalNode>)>,
         field_index: Option<FxHashMap<String, usize>>,
+        pending_fields: Option<Arc<BottomData>>,
         patterns: Vec<(Arc<EvalNode>, Arc<EvalNode>)>,
         attrs: Vec<Attr>,
         is_closed: bool,
@@ -436,7 +437,14 @@ impl ValueView for EvalNode {
                 | EvalNode::Float(Some(_))
                 | EvalNode::String(Some(_))
                 | EvalNode::Bytes(Some(_)) => true,
-                EvalNode::Struct { fields, .. } => {
+                EvalNode::Struct {
+                    fields,
+                    pending_fields,
+                    ..
+                } => {
+                    if pending_fields.is_some() {
+                        return false;
+                    }
                     let key = (node as *const EvalNode) as usize;
                     if let Some(&cached) = memo.get(&key) {
                         return cached;
@@ -544,6 +552,16 @@ impl ValueView for EvalNode {
     fn bottom_info(&self) -> Option<BottomInfo<'_>> {
         match self {
             Self::Bottom(b) => Some(b.as_info()),
+            _ => None,
+        }
+    }
+
+    fn pending_fields(&self) -> Option<BottomInfo<'_>> {
+        match self {
+            Self::Struct {
+                pending_fields: Some(reason),
+                ..
+            } => Some(reason.as_info()),
             _ => None,
         }
     }
@@ -776,6 +794,10 @@ impl ValueView for EvalValueView<'_> {
         self.node.bottom_info()
     }
     #[inline]
+    fn pending_fields(&self) -> Option<BottomInfo<'_>> {
+        self.node.pending_fields()
+    }
+    #[inline]
     fn struct_len(&self) -> usize {
         self.node.struct_len()
     }
@@ -877,6 +899,7 @@ impl EvaluatedValue {
         let root = EvalNode::Struct {
             fields: vec![(field, self.root)],
             field_index: None,
+            pending_fields: None,
             patterns: Vec::new(),
             attrs: Vec::new(),
             is_closed: false,
@@ -993,6 +1016,10 @@ impl ValueView for EvaluatedValue {
     #[inline]
     fn bottom_info(&self) -> Option<BottomInfo<'_>> {
         self.root.bottom_info()
+    }
+    #[inline]
+    fn pending_fields(&self) -> Option<BottomInfo<'_>> {
+        self.root.pending_fields()
     }
     #[inline]
     fn struct_len(&self) -> usize {
@@ -1360,6 +1387,7 @@ fn freeze_value_impl(
             EvalNode::Struct {
                 fields,
                 field_index,
+                pending_fields: st.pending_fields.clone(),
                 patterns,
                 attrs: if export_only {
                     Vec::new()
@@ -1610,6 +1638,14 @@ impl<'a> ArenaView<'a> {
                     }
                     return Self::from_value(scalar, arena, interner);
                 }
+                if st.pending_fields.is_some() {
+                    return Self::OwnedNode(freeze_value(
+                        val,
+                        arena,
+                        interner,
+                        &mut FxHashMap::default(),
+                    ));
+                }
                 let mut fields = Vec::with_capacity(st.fields.len());
                 let order = if st.field_chains.len() > 1 && st.export_order.len() != st.fields.len() {
                     st.compute_export_order(interner)
@@ -1842,6 +1878,13 @@ impl ValueView for ArenaView<'_> {
                 code: None,
             }),
             Self::OwnedNode(n) => n.bottom_info(),
+            _ => None,
+        }
+    }
+
+    fn pending_fields(&self) -> Option<BottomInfo<'_>> {
+        match self {
+            Self::OwnedNode(n) => n.pending_fields(),
             _ => None,
         }
     }

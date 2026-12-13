@@ -131,6 +131,7 @@ impl YamlExporter {
         V: ValueView + ?Sized,
         W: FormatWriter + ?Sized,
     {
+        crate::common::check_field_set(value, path)?;
         let exported_count = analyze_struct_fields(value, path)?;
         if exported_count == 0 {
             self.write_inline_prefix(w, pos)?;

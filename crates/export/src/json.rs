@@ -132,6 +132,9 @@ impl JsonExporter {
         V: ValueView + ?Sized,
         W: FormatWriter + ?Sized,
     {
+        if !self.options.lenient {
+            crate::common::check_field_set(value, path)?;
+        }
         w.write_byte(b'{')?;
         let pretty = self.options.pretty && self.options.indent > 0;
         let child_indent = (depth + 1) * self.options.indent;

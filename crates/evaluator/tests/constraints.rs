@@ -732,3 +732,27 @@ fn missing_required_labels_do_not_contribute_values_or_length() {
         json!({"a":{"x":1},"b":[1],"n":1})
     );
 }
+
+#[test]
+fn conditions_depending_on_their_own_field_set_remain_incomplete() {
+    for input in [
+        "if bool {x: 1}",
+        "v: {for item in _ {a: item}}",
+        "a: {x: 1}, if len(a) == 0 {a: y:2}",
+        "a: {x: 1, if len(a) > 0 {y:2}}",
+        "a: {}, n: len(a), if n>0 {a:x:1}",
+    ] {
+        let result = evaluate(input);
+        assert!(
+            !result.has_errors(),
+            "{input} {:?}",
+            result.value.collect_errors()
+        );
+        assert!(export_json(&result.value).is_err(), "{input}");
+    }
+    assert_eq!(
+        export("a:x:1, if len(a)>0 {out:42}"),
+        json!({"a":{"x":1},"out":42})
+    );
+    assert_eq!(export("a:{x:1, if len(a)>0 {x:1}}"), json!({"a":{"x":1}}));
+}

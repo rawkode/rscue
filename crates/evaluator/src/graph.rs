@@ -525,7 +525,7 @@ pub struct StructData {
     pub has_plain_literal: bool,
     /// An incomplete comprehension can still contribute fields, even to a
     /// closed struct. Missing selectors remain incomplete until it resolves.
-    pub has_pending_fields: bool,
+    pub pending_fields: Option<Arc<rscue_core::BottomData>>,
     /// Scalar/list/bound value when struct contains a non-struct embedding alongside definitions/hidden fields.
     pub embedded_scalar: Option<Box<VertexValue>>,
     pub validators: SmallVec<[Arc<dyn ValidatorConstraint>; 2]>,

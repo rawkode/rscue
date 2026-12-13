@@ -1168,7 +1168,7 @@ where
                 }
             } else {
                 let is_eval_err = as_selector
-                    && !st.has_pending_fields
+                    && st.pending_fields.is_none()
                     && (st.is_closed
                         || state.arena.vertex(struct_vertex).conjuncts.iter().any(|c| {
                             let mut scope = Some(c.env);
@@ -1632,6 +1632,7 @@ where
     for eid in elem_exprs {
         if let HirExpr::Comprehension { comp_id, .. } = state.hir.expr(eid).clone() {
             match expand_comprehension_raw(
+                None,
                 comp_id,
                 env,
                 close_mode,
@@ -2613,7 +2614,9 @@ where
             if sym == UniverseSymbol::Len
                 && let [subject] = arg_vids
             {
-                state.observe_length(*subject, env, span);
+                if let Some(error) = state.observe_length(*subject, env, span) {
+                    return state.arena.alloc_val(VertexValue::Bottom(error), span);
+                }
                 // Avoid building an owned view of every child (including the
                 // active field itself) just to count visible fields or items.
                 let count =
@@ -3801,6 +3804,7 @@ where
     DR: DefaultResolver,
 {
     let raw = expand_comprehension_raw(
+        None,
         comp_id,
         env,
         close_mode,
@@ -3867,6 +3871,7 @@ fn yield_vertex<R: StdlibRegistry>(item: CompYield, state: &mut EngineState<'_, 
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn expand_comprehension_raw<R, B, C, CD, DR>(
+    target: Option<VertexId>,
     comp_id: HirComprehensionId,
     env: EnvId,
     close_mode: CloseMode,
@@ -3889,7 +3894,11 @@ where
     let mut yields = Vec::new();
     let mut had_try_miss = false;
 
-    expand_clauses_rec(
+    let outer = std::mem::replace(
+        &mut state.comprehension_output,
+        target.map(|v| (v, comp.body)),
+    );
+    let result = expand_clauses_rec(
         &clause_ids,
         0,
         comp.body,
@@ -3904,7 +3913,9 @@ where
         closedness,
         cycle_detector,
         default_resolver,
-    )?;
+    );
+    state.comprehension_output = outer;
+    result?;
 
     if yields.is_empty()
         && let Some(fb) = comp.fallback

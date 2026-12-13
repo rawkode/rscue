@@ -292,12 +292,29 @@ impl<R> EngineState<'_, R> {
         }
     }
 
-    pub(crate) fn observe_length(&mut self, subject: VertexId, env: EnvId, span: Span) {
+    pub(crate) fn observe_length(
+        &mut self,
+        subject: VertexId,
+        env: EnvId,
+        span: Span,
+    ) -> Option<BottomPayload> {
         let VertexValue::Struct(fields) = &self.arena.vertex(subject).value else {
-            return;
+            return None;
         };
         if !self.may_grow(subject) {
-            return;
+            return None;
+        }
+        // References to a length cannot decide whether a new static label
+        // exists on that same struct. This includes guards which happened
+        // to be false before the conditional label became known.
+        if let Some((target, body)) = self.comprehension_output
+            && let Some(label) = self.missing_label(body, target, subject)
+        {
+            return Some(BottomPayload::new(
+                BottomKind::Incomplete,
+                format!("cyclic reference to field {}", self.hir.label(label)),
+                span,
+            ));
         }
         let mut current = Some(env);
         let mut source = Read::Length;
@@ -320,6 +337,36 @@ impl<R> EngineState<'_, R> {
                 source,
                 span,
             });
+        None
+    }
+
+    fn missing_label(
+        &self,
+        body: HirExprId,
+        target: VertexId,
+        subject: VertexId,
+    ) -> Option<LabelId> {
+        let HirExpr::Struct { struct_id, .. } = self.hir.expr(body) else {
+            return None;
+        };
+        let VertexValue::Struct(st) = &self.arena.vertex(target).value else {
+            return None;
+        };
+        for &id in self.hir.field_list(self.hir.hir_struct(*struct_id).fields) {
+            let field = self.hir.field(id);
+            let slot = st.get_field(field.label);
+            if target == subject && field.label.is_regular() && slot.is_none() {
+                return Some(field.label);
+            }
+            if let Some(slot) = slot {
+                for c in self.hir.field_conjuncts(field.conjuncts) {
+                    if let Some(label) = self.missing_label(c.value, slot.value, subject) {
+                        return Some(label);
+                    }
+                }
+            }
+        }
+        None
     }
 }
 
