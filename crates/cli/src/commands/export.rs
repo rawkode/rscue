@@ -57,7 +57,7 @@ impl CliCommand for ExportCommand {
             skip_teardown: mode == ExecutionMode::OneShot,
             export_data_only: matches!(
                 format,
-                ExportFormat::Json | ExportFormat::Yaml | ExportFormat::Text
+                ExportFormat::Json | ExportFormat::Yaml | ExportFormat::Text | ExportFormat::Binary
             ),
             ..EvalOptions::default()
         };

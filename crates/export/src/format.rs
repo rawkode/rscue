@@ -2,6 +2,7 @@
 
 use rscue_core::ValueView;
 
+use crate::binary::BinaryExporter;
 use crate::cue::CueExporter;
 use crate::error::ExportError;
 use crate::json::JsonExporter;
@@ -110,6 +111,7 @@ pub enum AnyExporter {
     Yaml(YamlExporter),
     Cue(CueExporter),
     Text(TextExporter),
+    Binary(BinaryExporter),
 }
 
 impl AnyExporter {
@@ -120,6 +122,7 @@ impl AnyExporter {
             ExportFormat::Json => Self::Json(JsonExporter::new(JsonOptions::pretty())),
             ExportFormat::Yaml => Self::Yaml(YamlExporter::new(YamlOptions::new())),
             ExportFormat::Cue => Self::Cue(CueExporter::new(CueOptions::eval())),
+            ExportFormat::Binary => Self::Binary(BinaryExporter),
             ExportFormat::Text => Self::Text(TextExporter::new(TextOptions::new())),
         }
     }
@@ -132,6 +135,7 @@ impl AnyExporter {
             Self::Yaml(_) => ExportFormat::Yaml,
             Self::Cue(_) => ExportFormat::Cue,
             Self::Text(_) => ExportFormat::Text,
+            Self::Binary(_) => ExportFormat::Binary,
         }
     }
 
@@ -147,6 +151,7 @@ impl AnyExporter {
             Self::Yaml(e) => e.export_to(value, writer),
             Self::Cue(e) => e.export_to(value, writer),
             Self::Text(e) => e.export_to(value, writer),
+            Self::Binary(e) => e.export_to(value, writer),
         }
     }
 
@@ -236,6 +241,7 @@ impl ExportFormat {
             Self::Yaml => Box::new(YamlExporter::default()),
             Self::Cue => Box::new(CueExporter::default()),
             Self::Text => Box::new(TextExporter::default()),
+            Self::Binary => Box::new(BinaryExporter),
         }
     }
 

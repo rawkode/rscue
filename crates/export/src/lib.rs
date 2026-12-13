@@ -16,6 +16,7 @@
 //! while [`DynExporter`], [`AnyExporter`], and [`ExportFormat`] provide clean cold-boundary
 //! dispatch for CLI format selection.
 
+pub mod binary;
 pub mod common;
 pub mod cue;
 pub mod error;
@@ -28,11 +29,12 @@ pub mod yaml;
 
 pub use rscue_core;
 
+pub use binary::BinaryExporter;
 pub use cue::CueExporter;
 pub use error::ExportError;
 pub use format::{AnyExporter, DynExporter, Exporter};
 pub use json::JsonExporter;
-pub use options::{CueOptions, ExportFormat, ExportOptions, JsonOptions, TextOptions, YamlOptions};
+pub use options::{BinaryOptions, CueOptions, ExportFormat, ExportOptions, JsonOptions, TextOptions, YamlOptions};
 pub use text::TextExporter;
 pub use writer::{FmtFormatWriter, FormatWriter, IoFormatWriter};
 pub use yaml::YamlExporter;

@@ -359,6 +359,7 @@ fn yaml_scalars_quoting_multiline_bytes_and_nesting() {
             .with_field("q_colon_sp", MaterializedValue::string("a: b"))
             .with_field("q_comment", MaterializedValue::string("a # b"))
             .with_field("q_hash", MaterializedValue::string("#hash"))
+            .with_field("q_apostrophe", MaterializedValue::string("#it's"))
             .with_field("q_dash", MaterializedValue::string("-"))
             .with_field("q_dash_sp", MaterializedValue::string("- item"))
             .with_field("q_ctrl", MaterializedValue::string("a\x00\rb"))
@@ -426,7 +427,8 @@ fn yaml_scalars_quoting_multiline_bytes_and_nesting() {
         "q_time: \"12:30\"\n",
         "q_colon_sp: \"a: b\"\n",
         "q_comment: \"a # b\"\n",
-        "q_hash: \"#hash\"\n",
+        "q_hash: '#hash'\n",
+        "q_apostrophe: '#it''s'\n",
         "q_dash: \"-\"\n",
         "q_dash_sp: \"- item\"\n",
         "q_ctrl: \"a\\0\\rb\"\n",

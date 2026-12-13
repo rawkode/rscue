@@ -18,6 +18,7 @@ pub enum OutputFormatArg {
     Yaml,
     #[value(alias = "txt")]
     Text,
+    Binary,
 }
 
 impl From<OutputFormatArg> for ExportFormat {
@@ -28,6 +29,7 @@ impl From<OutputFormatArg> for ExportFormat {
             OutputFormatArg::Json => ExportFormat::Json,
             OutputFormatArg::Yaml => ExportFormat::Yaml,
             OutputFormatArg::Text => ExportFormat::Text,
+            OutputFormatArg::Binary => ExportFormat::Binary,
         }
     }
 }

@@ -19,6 +19,8 @@ pub enum ExportFormat {
     Cue,
     /// Plain concrete text (`--out text`).
     Text,
+    /// Raw bytes or string contents without a final newline.
+    Binary,
 }
 
 impl ExportFormat {
@@ -30,13 +32,14 @@ impl ExportFormat {
             Self::Yaml => "yaml",
             Self::Cue => "cue",
             Self::Text => "text",
+            Self::Binary => "binary",
         }
     }
 
     /// Returns `true` if this format requires concrete data values by default.
     #[inline]
     pub const fn requires_concrete(self) -> bool {
-        matches!(self, Self::Json | Self::Yaml | Self::Text)
+        matches!(self, Self::Json | Self::Yaml | Self::Text | Self::Binary)
     }
 }
 
@@ -58,6 +61,8 @@ impl FromStr for ExportFormat {
             Ok(Self::Cue)
         } else if s.eq_ignore_ascii_case("text") || s.eq_ignore_ascii_case("txt") {
             Ok(Self::Text)
+        } else if s.eq_ignore_ascii_case("binary") {
+            Ok(Self::Binary)
         } else {
             Err(ExportError::InvalidFormat(s.to_string()))
         }
@@ -482,5 +487,19 @@ impl ExportOptions for TextOptions {
     #[inline]
     fn trailing_newline(&self) -> bool {
         self.trailing_newline
+    }
+}
+
+/// Binary output never changes the source bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BinaryOptions;
+
+impl ExportOptions for BinaryOptions {
+    fn format(&self) -> ExportFormat {
+        ExportFormat::Binary
+    }
+
+    fn trailing_newline(&self) -> bool {
+        false
     }
 }
