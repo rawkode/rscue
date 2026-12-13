@@ -2039,3 +2039,77 @@ fn closing_builtins_require_explicitopen_in_legacy_modules() {
         );
     }
 }
+
+#[test]
+fn package_selection_uses_active_files_and_explicit_local_target() {
+    let dir = FixtureDir::new("selected-package");
+    dir.write(
+        "cue.mod/module.cue",
+        "module: \"mod.com@v0\"\nlanguage: version: \"v0.18.0\"\n",
+    );
+    dir.write("x/a.cue", "@if(active)\npackage x\nx: 1\n");
+    dir.write("x/b.cue", "package y\ny: 2\n");
+    dir.write("x/c.cue", "@ignore()\npackage z\nz: 3\n");
+    dir.write("other/a.cue", "@if(disabled)\npackage other\n");
+
+    for path in ["./x", "./x/", "./..."] {
+        let out = run_rscue(dir.path(), &["eval", path]);
+        assert!(out.status.success(), "{path}: {out:?}");
+        assert_eq!(out.stdout, b"y: 2\n");
+    }
+    for path in ["./x", "./x/", "mod.com/x/"] {
+        let out = run_rscue(dir.path(), &["eval", "-t", "active", path]);
+        assert!(out.status.success(), "{path}: {out:?}");
+        assert_eq!(out.stdout, b"x: 1\n");
+    }
+    for (path, target) in [
+        (dir.path().join("x"), "."),
+        (dir.path().to_owned(), "./..."),
+    ] {
+        let out = run_rscue(&path, &["eval", "-t", "active", target]);
+        assert!(!out.status.success());
+        assert_eq!(
+            out.stderr,
+            b"found packages \"x\" (a.cue) and \"y\" (b.cue) in \"x\"\n"
+        );
+    }
+}
+
+#[test]
+fn excluded_files_explain_why_a_direct_target_was_skipped() {
+    let dir = FixtureDir::new("excluded-files");
+    dir.write("x/a.cue", "@if(active)\npackage x\n");
+    dir.write("x/b.cue", "@ignore()\npackage x\n");
+    dir.write("x/c_tool.cue", "package x\n");
+    let out = run_rscue(dir.path(), &["eval", "./x"]);
+    assert!(!out.status.success());
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        concat!(
+            "build constraints exclude all CUE files in ./x:\n",
+            "    ./x/a.cue: @if(active) did not match\n",
+            "    ./x/b.cue: @ignore() attribute found\n",
+            "    ./x/c_tool.cue: _tool.cue files excluded in non-cmd mode\n",
+        )
+    );
+}
+
+#[test]
+fn explicit_files_have_stable_comprehension_order_across_directories() {
+    let dir = FixtureDir::new("sorted-files");
+    dir.write("a.cue", "files: a: 1\nflat: [for k, _ in files {k}]\n");
+    dir.write("z.cue", "files: z: 1\n");
+    dir.write("x/b.cue", "files: b: 1\n");
+    dir.write("x-y/c.cue", "files: c: 1\n");
+    dir.write("x/y/d.cue", "files: d: 1\n");
+    let mut files = ["a.cue", "x/b.cue", "x/y/d.cue", "x-y/c.cue", "z.cue"];
+    for _ in 0..2 {
+        let mut args = vec!["export", "-e", "flat"];
+        args.extend(files);
+        let out = run_rscue(dir.path(), &args);
+        assert!(out.status.success(), "{out:?}");
+        let list: Vec<String> = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(list, ["a", "z", "c", "b", "d"]);
+        files.reverse();
+    }
+}

@@ -1330,8 +1330,9 @@ where
             explicit_file_arg: false,
             options: &session.options.build,
         };
-        let module_wildcard = spec.module_lookup && spec.requested_pkg == Some("*");
-        let all_packages_mode = spec.requested_pkg == Some("*") && !spec.module_lookup;
+        let module_lookup = matches!(spec.lookup, DirectoryLookup::Module);
+        let module_wildcard = module_lookup && spec.requested_pkg == Some("*");
+        let all_packages_mode = spec.requested_pkg == Some("*") && !module_lookup;
 
         // 1. Scan leaf directories (`dirs[..].1`).
         let mut leaf_candidates = Vec::new();
@@ -1380,7 +1381,6 @@ where
         }
 
         let mut pkg_buckets: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
-        let mut pkg_first_file: BTreeMap<String, String> = BTreeMap::new();
 
         for (path, header) in scanned_leaf {
             let file_pkg = header.package.as_deref().unwrap_or("_");
@@ -1413,13 +1413,6 @@ where
                 continue;
             }
 
-            let base = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("")
-                .to_owned();
-            pkg_first_file.entry(file_pkg.to_owned()).or_insert(base);
-
             if !module_wildcard
                 && let BuildDecision::Exclude(reason) = self.filter.check_header(&header, &path, &dir_ctx)?
             {
@@ -1432,46 +1425,64 @@ where
                 .push(Candidate { path, header });
         }
 
-        if !all_packages_mode && pkg_first_file.len() > 1 && spec.requested_pkg.is_none() {
-            // Report the first two packages encountered in file order.
-            let mut entries = pkg_first_file.into_iter().collect::<Vec<_>>();
-            entries.sort_unstable_by(|a, b| a.1.cmp(&b.1));
-            let (packages, files) = entries.into_iter().unzip();
-            return Err(LoaderError::MultiplePackages {
-                dir: primary_dir,
-                packages,
-                files,
-            });
+        if spec.requested_pkg.is_none() && pkg_buckets.len() > 1 {
+            // Count packages only after checking @if and @ignore. An
+            // explicit ./x may prefer package x. Neither . nor ./... does.
+            let preferred = match spec.lookup {
+                DirectoryLookup::Local(target) => Some(parse_import_path(target).qualifier),
+                DirectoryLookup::Wildcard | DirectoryLookup::Module => None,
+            };
+            if let Some(name) = preferred
+                && let Some(selected) = pkg_buckets.remove(name)
+            {
+                for (found, other) in std::mem::take(&mut pkg_buckets) {
+                    for file in other {
+                        ignored_files.push(IgnoredFile {
+                            path: file.path,
+                            reason: ExcludeReason::PackageMismatch {
+                                found: found.clone(),
+                                expected: name.to_owned(),
+                            },
+                        });
+                    }
+                }
+                pkg_buckets.insert(name.to_owned(), selected);
+            } else {
+                // Report the first two packages encountered in file order.
+                let mut entries = pkg_buckets
+                    .into_iter()
+                    .map(|(name, candidates)| {
+                        let first = candidates[0].path.file_name().unwrap_or_default();
+                        (name, rawarg::decode(first).into_owned())
+                    })
+                    .collect::<Vec<_>>();
+                entries.sort_unstable_by(|a, b| a.1.cmp(&b.1));
+                let (packages, files) = entries.into_iter().unzip();
+                return Err(LoaderError::MultiplePackages {
+                    dir: primary_dir,
+                    packages,
+                    files,
+                });
+            }
         }
 
         if pkg_buckets.is_empty() {
-            if spec.module_lookup && let Some(qualifier) = spec.requested_pkg {
+            if let DirectoryLookup::Local(_) = spec.lookup
+                && !ignored_files.is_empty()
+            {
+                let display = diagnostic_filename(session.working_dir, &primary_dir);
+                let target = if display == "./" { "." } else { &display };
+                return Err(excluded_package(
+                    session.working_dir,
+                    target,
+                    &mut ignored_files,
+                ));
+            }
+            if module_lookup && let Some(qualifier) = spec.requested_pkg {
                 if module_wildcard && ignored_files.iter().any(|file| {
                     !matches!(file.reason, ExcludeReason::UnderscoreFile)
                 }) {
-                    ignored_files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
-                    let mut reasons = String::new();
-                    for file in &ignored_files {
-                        let reason = match &file.reason {
-                            ExcludeReason::NotCueFile => continue,
-                            ExcludeReason::Dotfile => Cow::Borrowed("filename starts with a '.'"),
-                            ExcludeReason::UnderscoreFile => Cow::Borrowed("filename starts with a '_'"),
-                            ExcludeReason::TestFile => Cow::Borrowed("_test.cue files excluded in non-test mode"),
-                            ExcludeReason::ToolFile => Cow::Borrowed("_tool.cue files excluded in non-cmd mode"),
-                            ExcludeReason::IgnoreAttr => Cow::Borrowed("@ignore() attribute found"),
-                            ExcludeReason::BuildTagMismatch { expr } => Cow::Owned(format!("@if({expr}) did not match")),
-                            ExcludeReason::MissingPackageDecl => Cow::Borrowed("no package name"),
-                            ExcludeReason::PackageMismatch { found, expected } => {
-                                Cow::Owned(format!("package is {found}, want {expected}"))
-                            }
-                        };
-                        let path = diagnostic_filename(session.working_dir, &file.path);
-                        let _ = write!(reasons, "\n    {path}: {reason}");
-                    }
-                    return Err(LoaderError::PlainDiagnostic(format!(
-                        "build constraints exclude all CUE files in {}:{reasons}",
-                        spec.instance_import_path
-                    )));
+                    return Err(excluded_package(session.working_dir, spec.instance_import_path, &mut ignored_files));
                 }
                 let mut excluded = 0;
                 for file in &ignored_files {
@@ -1585,11 +1596,7 @@ where
             }
 
             // 3. Deterministic CUE sort order: parent directories before subdirectories, lexical within dir.
-            candidates.sort_by(|a, b| {
-                let da = path_depth(&a.path);
-                let db = path_depth(&b.path);
-                da.cmp(&db).then_with(|| a.path.cmp(&b.path))
-            });
+            candidates.sort_by(|a, b| file_order(&a.path, &b.path));
 
             // 4. Register files into `SourceMap` and collect imports.
             let mut loaded_files = Vec::with_capacity(candidates.len());
@@ -1788,7 +1795,7 @@ where
                         instance_import_path: &dep_import,
                         requested_pkg: Some(want_pkg),
                         in_main_module: dep_in_main,
-                        module_lookup: true,
+                        lookup: DirectoryLookup::Module,
                         resolved_module_version,
                     },
                 ).map_err(|mut error| {
@@ -1908,7 +1915,7 @@ where
                     instance_import_path: &instance_import,
                     requested_pkg,
                     in_main_module: true,
-                    module_lookup: false,
+                    lookup: DirectoryLookup::Wildcard,
                     resolved_module_version: None,
                 },
             ) {
@@ -2114,6 +2121,34 @@ impl<SM: SourceMap> LoadSession<'_, SM> {
     }
 }
 
+/// Only a literal local target can select a package by its final path
+/// element. A wildcard must report ambiguous directories and skip empty ones.
+#[derive(Clone, Copy)]
+enum DirectoryLookup<'a> {
+    Local(&'a str),
+    Wildcard,
+    Module,
+}
+
+fn excluded_package(working_dir: &Path, target: &str, files: &mut [IgnoredFile]) -> LoaderError {
+    files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    let mut message = format!("build constraints exclude all CUE files in {target}:");
+    for file in files {
+        if file.reason == ExcludeReason::NotCueFile {
+            continue;
+        }
+        let path = diagnostic_filename(working_dir, &file.path);
+        // A leading dot in the filename already makes it a relative path.
+        let path = if path.starts_with("./.") && !path[2..].contains('/') {
+            &path[2..]
+        } else {
+            &path
+        };
+        let _ = write!(message, "\n    {path}: {}", file.reason);
+    }
+    LoaderError::PlainDiagnostic(message)
+}
+
 struct PackageDirSpec<'a> {
     main_module: Option<&'a ModuleContext>,
     from_module: Option<&'a ModuleContext>,
@@ -2122,7 +2157,7 @@ struct PackageDirSpec<'a> {
     instance_import_path: &'a str,
     requested_pkg: Option<&'a str>,
     in_main_module: bool,
-    module_lookup: bool,
+    lookup: DirectoryLookup<'a>,
     resolved_module_version: Option<String>,
 }
 
@@ -2313,6 +2348,10 @@ where
         let is_local = is_local_relative_path(base_target)
             || Path::new(base_target).is_absolute()
             || base_target.ends_with('/')
+                && !base_target
+                    .split('/')
+                    .next()
+                    .is_some_and(|s| s.contains('.'))
             || self.registry.fs().is_dir(&resolved_dir);
 
         if is_local {
@@ -2350,7 +2389,7 @@ where
                         instance_import_path: &instance_import,
                         requested_pkg: explicit_pkg,
                         in_main_module: true,
-                        module_lookup: false,
+                        lookup: DirectoryLookup::Local(trimmed_dir),
                         resolved_module_version: None,
                     },
                 )?;
@@ -2363,6 +2402,10 @@ where
         }
 
         // External / module-qualified import path target (e.g. `github.com/cuenv/cuenv/schema` or `:pkg`).
+        // A trailing slash on the command line is harmless. Do not
+        // normalize it inside imports or before an explicit qualifier.
+        let target = target.trim_end_matches('/');
+        let import = parse_import_path(target);
         let main_mod = self.registry.find_module_root(&clean_wd)?;
         let has_main_module = main_mod.as_ref().and_then(|ctx| ctx.mod_file.as_ref())
             .is_some_and(|file| !file.module.is_empty());
@@ -2431,7 +2474,7 @@ where
                         instance_import_path: target,
                         requested_pkg: Some(import.qualifier),
                         in_main_module,
-                        module_lookup: true,
+                        lookup: DirectoryLookup::Module,
                         resolved_module_version,
                     },
                 )?;
@@ -2512,7 +2555,7 @@ where
                 instance_import_path: &import.to_string(),
                 requested_pkg: Some(import.qualifier),
                 in_main_module,
-                module_lookup: true,
+                lookup: DirectoryLookup::Module,
                 resolved_module_version: Some(version.to_owned()),
             },
         )?;
@@ -2584,7 +2627,11 @@ where
                             .unwrap_or("")
                             .to_owned();
                         return Err(LoaderError::MultiplePackages {
-                            dir: probe_dir.to_path_buf(),
+                            dir: if probe_dir == clean_wd {
+                                PathBuf::from(".")
+                            } else {
+                                probe_dir.to_path_buf()
+                            },
                             packages: vec![existing.clone(), p.clone()],
                             files: vec![first_pkg_file.unwrap_or_default(), cur_name],
                         });
@@ -2623,6 +2670,9 @@ where
             });
         }
 
+        // Keep argument order for the package mismatch diagnostic above.
+        // Comprehensions must see the same file order as directory loads.
+        loaded_files.sort_by(|a, b| file_order(&a.path, &b.path));
         let mut session = LoadSession::new(&clean_wd, options, source_map);
         let idx = self.finalize_package_with_imports(
             &mut session,
@@ -2853,8 +2903,13 @@ fn merge_load_results(dst: &mut LoadResult, src: LoadResult) {
     }
 }
 
-fn path_depth(p: &Path) -> usize {
-    p.components().count()
+/// CUE consumes parent files first, then compares the original path
+/// bytes. Path's component comparison differs on names like x/ and x-y/.
+fn file_order(a: &Path, b: &Path) -> std::cmp::Ordering {
+    a.components()
+        .count()
+        .cmp(&b.components().count())
+        .then_with(|| a.as_os_str().cmp(b.as_os_str()))
 }
 
 fn is_inside_cue_mod(abs_dir: &Path) -> bool {

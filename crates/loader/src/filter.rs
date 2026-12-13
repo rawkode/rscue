@@ -58,6 +58,22 @@ pub enum ExcludeReason {
     PackageMismatch { found: String, expected: String },
 }
 
+impl std::fmt::Display for ExcludeReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotCueFile => f.write_str("not a CUE file"),
+            Self::Dotfile => f.write_str("filename starts with a '.'"),
+            Self::UnderscoreFile => f.write_str("filename starts with a '_'"),
+            Self::TestFile => f.write_str("_test.cue files excluded in non-test mode"),
+            Self::ToolFile => f.write_str("_tool.cue files excluded in non-cmd mode"),
+            Self::IgnoreAttr => f.write_str("@ignore() attribute found"),
+            Self::BuildTagMismatch { expr } => write!(f, "@if({expr}) did not match"),
+            Self::MissingPackageDecl => f.write_str("no package name"),
+            Self::PackageMismatch { found, expected } => write!(f,"package is {found}, want {expected}"),
+        }
+    }
+}
+
 /// Decision returned by [`BuildFilter`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BuildDecision {
