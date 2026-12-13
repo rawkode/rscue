@@ -78,7 +78,7 @@ impl CliCommand for VetCommand {
                 ValidationAction::Discard
             }
         };
-        let batch = evaluate_command(
+        let mut batch = evaluate_command(
             ctx,
             &EvalRequest {
                 inputs: &self.args.inputs,
@@ -108,6 +108,7 @@ impl CliCommand for VetCommand {
                 hard_errors.truncate(1);
             }
             let count = hard_errors.len();
+            batch.locate_errors(&mut hard_errors);
             ctx.emit_diagnostics(&hard_errors, &batch.source_map)?;
             return Err(CliError::Reported { count });
         }

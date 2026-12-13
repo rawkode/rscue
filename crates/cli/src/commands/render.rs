@@ -98,7 +98,7 @@ struct RenderedItem {
 
 pub(super) fn render_batch(
     ctx: &mut CliContext<'_>,
-    batch: &EvalBatch,
+    batch: &mut EvalBatch,
     plan: &BatchRenderPlan<'_>,
     all_errors: bool,
     outfile: Option<&Path>,
@@ -133,6 +133,7 @@ pub(super) fn render_batch(
         if !all_errors {
             errors.truncate(1);
         }
+        batch.locate_errors(&mut errors);
         ctx.emit_diagnostics(&errors, &batch.source_map)?;
         return Err(CliError::Reported {
             count: errors.len(),

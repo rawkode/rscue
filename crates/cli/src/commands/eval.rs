@@ -66,7 +66,7 @@ impl CliCommand for EvalCommand {
             ..EvalOptions::default()
         };
 
-        let batch = evaluate_command(
+        let mut batch = evaluate_command(
             ctx,
             &EvalRequest {
                 inputs: &self.args.inputs,
@@ -101,7 +101,7 @@ impl CliCommand for EvalCommand {
 
         render_batch(
             ctx,
-            &batch,
+            &mut batch,
             &plan,
             self.all_errors,
             outfile,

@@ -76,14 +76,42 @@ impl DiagnosticRenderer for CommandRenderer<'_> {
             return self.rich.render(diag, source_map, out);
         }
         writeln!(out, "{}:", self.message(diag))?;
-        writeln!(out, "    {}", self.location(file, span))?;
-        for secondary in &diag.secondary {
-            if let Some(file) = source_map.dyn_file(secondary.span.file) {
-                write!(out, "    {}", self.location(file, secondary.span))?;
-                if let Some(label) = &secondary.message {
-                    write!(out, ": {label}")?;
+        if !diag.secondary.is_empty()
+            && diag.secondary.iter().all(|s| s.message.is_none())
+            && diag.message.contains("conflicting values ")
+        {
+            // Conflict operands are peers. Their presentation is independent
+            // of package load order. Bound and index failures have a primary
+            // location instead, which must stay first.
+            let mut locations = std::iter::once(span)
+                .chain(diag.secondary.iter().map(|s| s.span))
+                .filter_map(|s| {
+                    source_map
+                        .dyn_file(s.file)
+                        .map(|f| (s, self.location(f, s)))
+                })
+                .collect::<Vec<_>>();
+            locations.sort_by(|(a, x), (b, y)| {
+                if a.file == b.file {
+                    a.start.cmp(&b.start)
+                } else {
+                    x.trim_start_matches("./").cmp(y.trim_start_matches("./"))
                 }
-                writeln!(out)?;
+            });
+            locations.dedup_by(|a, b| a.1 == b.1);
+            for (_, location) in locations {
+                writeln!(out, "    {location}")?;
+            }
+        } else {
+            writeln!(out, "    {}", self.location(file, span))?;
+            for secondary in &diag.secondary {
+                if let Some(file) = source_map.dyn_file(secondary.span.file) {
+                    write!(out, "    {}", self.location(file, secondary.span))?;
+                    if let Some(label) = &secondary.message {
+                        write!(out, ": {label}")?;
+                    }
+                    writeln!(out)?;
+                }
             }
         }
         for note in &diag.notes {

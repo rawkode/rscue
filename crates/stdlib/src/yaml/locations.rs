@@ -6,13 +6,7 @@ use std::fmt::Write;
 use super::{ValidatorError, YamlParser};
 use rscue_core::diag::push_field;
 
-/// Start offsets of a field's key and value in the original UTF-8 input.
-/// The key of a list element or document root is the value itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Location {
-    pub key: usize,
-    pub value: usize,
-}
+use rscue_core::encoding::DataLocation as Location;
 
 /// Returns a table of CUE diagnostic paths for each document in a YAML stream.
 /// Only explicit occurrences are recorded. An alias points to its own use site.

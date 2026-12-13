@@ -52,6 +52,9 @@ impl SecondarySpan {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     pub severity: Severity,
+    /// CUE value path for a diagnostic produced by validation, if available.
+    /// Kept separate so consumers need not parse the formatted message.
+    pub value_path: Option<Box<str>>,
     pub code: Option<Cow<'static, str>>,
     pub span: Span,
     pub message: String,
@@ -64,12 +67,19 @@ impl Diagnostic {
     pub fn new(severity: Severity, span: Span, message: impl Into<String>) -> Self {
         Self {
             severity,
+            value_path: None,
             code: None,
             span,
             message: message.into(),
             secondary: Vec::new(),
             notes: Vec::new(),
         }
+    }
+
+    /// Attach a value path to a validation diagnostic.
+    pub fn with_value_path(mut self, path: &str) -> Self {
+        self.value_path = Some(path.into());
+        self
     }
 
     /// Shorthand for an error diagnostic.

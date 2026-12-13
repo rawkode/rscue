@@ -240,7 +240,8 @@ pub fn bottom_info_to_diagnostic(path: &str, info: &BottomInfo<'_>) -> Diagnosti
     } else {
         &info.message
     };
-    let mut diag = Diagnostic::error(info.span, format_path_message(path, message));
+    let mut diag =
+        Diagnostic::error(info.span, format_path_message(path, message)).with_value_path(path);
     for &span in info.related {
         diag = diag.with_secondary_span(span);
     }

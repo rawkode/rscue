@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 
 mod documents;
 mod interpret;
+mod origins;
 pub(crate) mod stdin;
 use std::path::{Path, PathBuf};
 
@@ -79,6 +80,8 @@ pub struct EvalBatch {
     pub diagnostics: Vec<Diagnostic>,
     /// Source map covering all loaded `.cue` and synthesized data files.
     pub source_map: InMemorySourceMap,
+    /// Original non-streaming documents for mapping failed values to input locations.
+    pub original_inputs: std::collections::BTreeMap<String, (DataFormat, String)>,
 }
 
 /// Execution configuration for target resolution and evaluation.
@@ -575,7 +578,11 @@ fn evaluate_inputs<F: FileSystem>(
     }
     let (classified, modes) = classify_with_modes(&ctx.work_dir, req.inputs, fs);
     let work_dir = ctx.work_dir.clone();
-    let (schemas, feeds) = interpret::prepare(&work_dir, &classified.data_files, &modes, fs)?;
+    let interpret::Prepared {
+        schemas,
+        feeds,
+        original_inputs,
+    } = interpret::prepare(&work_dir, &classified.data_files, &modes, fs)?;
     let mut input = feeds.into_iter().flat_map(|feed| feed.read(&work_dir, fs));
     let first = input.next().transpose()?;
     let has_data = first.is_some();
@@ -754,6 +761,7 @@ fn evaluate_inputs<F: FileSystem>(
                 Ok(())
             })??;
             return Ok(EvalBatch {
+                original_inputs,
                 items: Vec::new(),
                 diagnostics: diagnostics.items,
                 source_map,
@@ -822,6 +830,7 @@ fn evaluate_inputs<F: FileSystem>(
         }
 
         return Ok(EvalBatch {
+            original_inputs,
             items: all_items,
             diagnostics: all_diags.items,
             source_map: batch_map,
@@ -852,7 +861,7 @@ fn evaluate_inputs<F: FileSystem>(
     merged_loaded.packages[primary_idx]
         .files
         .rotate_left(schema_files);
-    let batch = eval_loaded_cue_only(
+    let mut batch = eval_loaded_cue_only(
         fs,
         ctx,
         evaluator,
@@ -862,6 +871,7 @@ fn evaluate_inputs<F: FileSystem>(
         &options,
         req.expressions,
     )?;
+    batch.original_inputs = original_inputs;
     if let Some(doc) = schema_input
         && let [(_, value)] = batch.items.as_slice()
     {
@@ -951,6 +961,7 @@ fn eval_loaded_cue_only(
         let out = run_eval_loaded(fs, ctx, evaluator, loaded, source_map, eval_options)?;
         base_diags.extend(out.diagnostics);
         return Ok(EvalBatch {
+            original_inputs: Default::default(),
             items: out.roots,
             diagnostics: base_diags.items,
             source_map: out.source_map,
@@ -966,6 +977,7 @@ fn eval_loaded_cue_only(
         .map(|((_, value), label)| (label.clone(), value))
         .collect();
     Ok(EvalBatch {
+        original_inputs: Default::default(),
         items,
         diagnostics: base_diags.items,
         source_map: out.source_map,
@@ -1043,6 +1055,7 @@ fn eval_data_against_schemas(
     }
 
     Ok(EvalBatch {
+        original_inputs: Default::default(),
         items,
         diagnostics: all_diags.items,
         source_map: batch_map,

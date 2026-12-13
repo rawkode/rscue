@@ -1,7 +1,11 @@
 //! TOML data conversions shared with the CLI.
 use crate::helpers::require_bytes_or_str;
 use crate::traits::{DefaultStdlibPackage, StdlibPackage};
+use rscue_core::encoding::DataLocation;
 use rscue_core::{BottomKind, MaterializedValue as Value, ValidatorError};
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use toml::de::{DeTable, DeValue};
 
 pub fn build_package() -> impl StdlibPackage {
     DefaultStdlibPackage::new("encoding/toml")
@@ -56,4 +60,53 @@ fn toml_value(v: toml::Value) -> Result<Value, ValidatorError> {
         }
         toml::Value::Float(_) => return Err(invalid("cannot import a non-finite TOML float")),
     })
+}
+
+/// Find original byte positions in a TOML document, including arrays of tables.
+pub fn source_locations(text: &str) -> Result<HashMap<String, DataLocation>, ValidatorError> {
+    let table = DeTable::parse(text).map_err(invalid)?;
+    let mut out = HashMap::new();
+    out.insert(String::new(), DataLocation { key: 0, value: 0 });
+    table_locations(table.get_ref(), &mut String::new(), &mut out);
+    Ok(out)
+}
+
+fn table_locations(
+    table: &DeTable<'_>,
+    path: &mut String,
+    out: &mut HashMap<String, DataLocation>,
+) {
+    let parent = path.len();
+    for (key, value) in table {
+        rscue_core::diag::push_field(path, key.get_ref());
+        record_location(value, key.span().start, path, out);
+        path.truncate(parent);
+    }
+}
+
+fn record_location(
+    value: &toml::Spanned<DeValue<'_>>,
+    key: usize,
+    path: &mut String,
+    out: &mut HashMap<String, DataLocation>,
+) {
+    out.insert(
+        path.clone(),
+        DataLocation {
+            key,
+            value: value.span().start,
+        },
+    );
+    match value.get_ref() {
+        DeValue::Table(table) => table_locations(table, path, out),
+        DeValue::Array(elements) => {
+            let parent = path.len();
+            for (i, elem) in elements.iter().enumerate() {
+                let _ = write!(path, ".{i}");
+                record_location(elem, elem.span().start, path, out);
+                path.truncate(parent);
+            }
+        }
+        _ => {}
+    }
 }

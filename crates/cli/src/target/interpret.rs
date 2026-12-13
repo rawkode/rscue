@@ -28,21 +28,25 @@ impl Feed<'_> {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Prepared<'a> {
+    pub schemas: Vec<Schema>,
+    pub feeds: Vec<Feed<'a>>,
+    pub original_inputs: origins::Inputs,
+}
+
 pub(super) fn prepare<'a>(
     dir: &Path,
     files: &'a [DataFileSpec],
     modes: &[Option<&str>],
     fs: &impl FileSystem,
-) -> Result<(Vec<Schema>, Vec<Feed<'a>>), CliError> {
-    let mut feeds = Vec::new();
-    let mut schemas = Vec::new();
+) -> Result<Prepared<'a>, CliError> {
+    let mut out = Prepared::default();
     for (spec, mode) in files.iter().zip(modes) {
-        let Some(mode) =
-            mode.filter(|_| matches!(spec.format, DataFormat::Json | DataFormat::Yaml))
-        else {
-            feeds.push(Feed::File(spec));
+        if spec.format == DataFormat::JsonLines {
+            out.feeds.push(Feed::File(spec));
             continue;
-        };
+        }
         let src = fs
             .read_source(&dir.join(&spec.path))
             .map_err(|err| CliError::DataParse {
@@ -50,8 +54,10 @@ pub(super) fn prepare<'a>(
                 message: err.to_string(),
             })?;
         let name = rawarg::decode(spec.path.as_os_str());
-        if let Some(schema) =
-            schema::read_schema(&src, &name, mode, spec.format == DataFormat::Yaml)?
+        if let Some(mode) =
+            mode.filter(|_| matches!(spec.format, DataFormat::Json | DataFormat::Yaml))
+            && let Some(schema) =
+                schema::read_schema(&src, &name, mode, spec.format == DataFormat::Yaml)?
         {
             let explicit = mode.split('+').any(|s| s == "openOnlyWhenExplicit");
             let source = schema::convert(
@@ -59,17 +65,20 @@ pub(super) fn prepare<'a>(
                 &ConversionArgs::default(),
                 explicit,
             )?;
-            schemas.push(Schema {
+            out.schemas.push(Schema {
                 path: spec.path.clone(),
                 source,
                 original: src,
                 schema: schema.0,
             });
         } else {
-            feeds.push(Feed::Parsed(parse_data_bytes(spec, src.as_bytes())?));
+            out.feeds
+                .push(Feed::Parsed(parse_data_bytes(spec, src.as_bytes())?));
+            out.original_inputs
+                .insert(name.into_owned(), (spec.format, src));
         }
     }
-    Ok((schemas, feeds))
+    Ok(out)
 }
 
 pub(super) fn attach(

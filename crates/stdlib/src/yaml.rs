@@ -7,7 +7,7 @@
 
 mod locations;
 use locations::Record;
-pub use locations::{Location, source_locations};
+pub use locations::source_locations;
 
 use std::collections::HashMap;
 use std::convert::Infallible;
