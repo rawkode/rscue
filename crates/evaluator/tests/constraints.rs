@@ -565,3 +565,30 @@ fn iteration_includes_later_comprehension_fields() {
         }
     }
 }
+
+#[test]
+fn local_and_referenced_conditionals_use_their_respective_order() {
+    let value = export(
+        r#"
+        import "encoding/json"
+        #S: {
+            items: [for x in [1] {
+                z: x
+                if true {a: 2}
+            }]
+            deps: {
+                if true {z: 1, b: 2}
+                if true {a: 3, c: 4}
+                for k, v in {e: 5} {(k): v}
+            }
+        }
+        local: json.Marshal({z: 1, if true {a: 2}})
+        svc: #S & {}
+        out: json.Marshal(svc.deps)
+        item: json.Marshal(svc.items[0])
+    "#,
+    );
+    assert_eq!(value["local"], r#"{"z":1,"a":2}"#);
+    assert_eq!(value["out"], r#"{"a":3,"c":4,"z":1,"b":2,"e":5}"#);
+    assert_eq!(value["item"], r#"{"a":2,"z":1}"#);
+}

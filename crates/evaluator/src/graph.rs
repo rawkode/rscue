@@ -604,10 +604,7 @@ impl StructData {
         }
 
         let mut chains: SmallVec<[&FieldChain; 8]> = self.field_chains.iter().collect();
-        // A comprehension contributes fields at its source position. Dynamic
-        // labels follow static declarations with the same position, in yield
-        // order. A new file starts an independent ordering chain.
-        chains.sort_by_key(|c| (c.file.raw(), c.pos, c.is_for));
+        chains.sort_by_key(|c| (c.is_comp, c.file.raw(), c.pos));
         // A shared definition can reach a vertex through several paths.
         // Treating repeated copies as distinct peers turns an implicit
         // unification into an explicit one and creates spurious order cycles.
@@ -623,31 +620,37 @@ impl StructData {
         let mut node_file: Vec<Option<FileId>> = vec![None; n];
         let mut previous: SmallVec<[usize; 4]> = SmallVec::new();
         let mut prev_file: Option<FileId> = None;
+        let mut comp_tails: SmallVec<[(FileId, u32, usize); 8]> = SmallVec::new();
+        let mut for_heads: SmallVec<[(FileId, u32, usize); 8]> = SmallVec::new();
 
         let mut idx = 0usize;
         while idx < chains.len() {
             let head = chains[idx];
             let mut end = idx + 1;
-            let mut cur_explicit = head.is_explicit;
-            while end < chains.len()
-                && chains[end].file == head.file
-                && ((chains[end].pos == head.pos && !chains[end].is_for)
-                    || (cur_explicit && chains[end].is_explicit))
-            {
-                cur_explicit |= chains[end].is_explicit;
-                end += 1;
+            if !head.is_comp {
+                let mut cur_explicit = head.is_explicit;
+                while end < chains.len()
+                    && !chains[end].is_comp
+                    && chains[end].file == head.file
+                    && (chains[end].pos == head.pos || (cur_explicit && chains[end].is_explicit))
+                {
+                    cur_explicit = cur_explicit || chains[end].is_explicit;
+                    end += 1;
+                }
             }
             let batch = &chains[idx..end];
             idx = end;
 
-            let batch_explicit = batch.len() > 1 || head.is_explicit;
-            if prev_file.is_some_and(|pf| pf != head.file) {
+            let batch_explicit =
+                head.is_comp || batch.len() > 1 || batch[0].is_explicit;
+            if prev_file.is_some_and(|pf| pf != head.file) || head.is_comp {
                 previous.clear();
             }
 
             let mut next_prev: SmallVec<[usize; 4]> = SmallVec::new();
             for chain in batch {
                 let mut seen_in_chain: SmallVec<[usize; 8]> = SmallVec::new();
+                let mut first_in_chain: Option<usize> = None;
                 let mut last: Option<usize> = None;
                 for &lbl in &chain.labels {
                     let Some(&cur) = lbl_to_idx.get(&lbl) else {
@@ -661,6 +664,9 @@ impl StructData {
                     }
                     seen_in_chain.push(cur);
                     node_file[cur] = Some(chain.file);
+                    if first_in_chain.is_none() {
+                        first_in_chain = Some(cur);
+                    }
                     if let Some(p) = last {
                         add_edge(p, cur);
                     } else {
@@ -670,7 +676,15 @@ impl StructData {
                     }
                     last = Some(cur);
                 }
+                if chain.is_for
+                    && let Some(fh) = first_in_chain
+                {
+                    for_heads.push((chain.file, chain.pos, fh));
+                }
                 if let Some(l) = last {
+                    if chain.is_comp && !chain.is_for {
+                        comp_tails.push((chain.file, chain.pos, l));
+                    }
                     if !next_prev.contains(&l) {
                         next_prev.push(l);
                     }
@@ -683,7 +697,14 @@ impl StructData {
                 }
             }
             previous = next_prev;
-            prev_file = Some(head.file);
+            prev_file = if head.is_comp { None } else { Some(head.file) };
+        }
+        for &(ff, fpos, fhead) in &for_heads {
+            for &(cf, cpos, ctail) in &comp_tails {
+                if cf == ff && cpos <= fpos {
+                    add_edge(ctail, fhead);
+                }
+            }
         }
 
         // Tarjan's Strongly Connected Components (matches Go CUE `toposort/scc.go` + `graph.go`)

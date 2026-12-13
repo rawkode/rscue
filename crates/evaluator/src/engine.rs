@@ -3032,21 +3032,9 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                     let encloses = c.span.file == expr_span.file
                         && c.span.start <= expr_span.start
                         && c.span.end >= expr_span.end;
-                    let site = if c.span != Span::dummy() && c.span != expr_span && !encloses {
-                        Some(c.span)
-                    } else if state.arena.vertex(id).is_explicit_unify
-                        && matches!(
-                            state.hir.expr(*eid),
-                            HirExpr::Ref { .. } | HirExpr::Selector { .. }
-                        )
-                    {
-                        Some(expr_span)
-                    } else {
-                        None
-                    };
-                    if let Some(site) = site {
+                    if c.span != Span::dummy() && c.span != expr_span && !encloses {
                         for r in &mut recipes[before_r..] {
-                            r.3 = site;
+                            r.3 = c.span;
                             r.5 = true;
                         }
                     }
@@ -4402,7 +4390,6 @@ fn expand_struct<R, B, C, CD, DR>(
 
     let target_ref_span = state.arena.vertex(target_vid).ref_span;
     let target_is_explicit = state.arena.vertex(target_vid).is_explicit_unify;
-    let mut single_site = None;
     for (idx, &(sid, parent_env, cm, r_span, is_emb, force_ref)) in recipes.iter().enumerate() {
         let prev_cs = match &state.arena.vertex(target_vid).value {
             VertexValue::Struct(s) => s.closed_sets.len(),
@@ -4421,9 +4408,6 @@ fn expand_struct<R, B, C, CD, DR>(
         } else {
             None
         };
-        if recipes.len() == 1 {
-            single_site = eff_ref_span;
-        }
         install_hir_struct(
             target_vid,
             sid,
@@ -5807,15 +5791,6 @@ fn expand_struct<R, B, C, CD, DR>(
                 }
             }
         }
-        // References in an explicit unification give the nested fields
-        // one source site. Their conditional declarations are peers and
-        // computed labels at that site follow the static fields.
-        if let Some(site) = single_site {
-            for chain in &mut st.field_chains {
-                chain.file = site.file;
-                chain.pos = site.start;
-            }
-        }
         let _ = has_for_dyn;
         for &os in &state.arena.vertex(target_vid).origin_structs {
             if !st.origin_structs.contains(&os) {
@@ -5849,6 +5824,28 @@ fn expand_struct<R, B, C, CD, DR>(
     }
 
     state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
+}
+
+/// Declarations reached through a reference in a conjunction share
+/// the reference site. Conditional fields there are peers. A local
+/// struct keeps each conditional at its own declaration position.
+fn shares_reference_site<R: StdlibRegistry>(env: EnvId, state: &EngineState<'_, R>) -> bool {
+    let mut scope = Some(env);
+    while let Some(id) = scope {
+        let frame = state.arena.env(id);
+        if let (Some(vertex), Some(sid)) = (frame.vertex, frame.hir_struct) {
+            let target = state.arena.vertex(vertex);
+            let site = target.span;
+            let source = state.hir.hir_struct(sid).span;
+            if target.is_explicit_unify
+                && (site.file != source.file || site.start > source.start || site.end < source.end)
+            {
+                return true;
+            }
+        }
+        scope = frame.parent;
+    }
+    false
 }
 
 struct FieldOrder {
@@ -6002,6 +5999,7 @@ fn install_hir_struct<R: StdlibRegistry>(
     };
 
     let mut local_regular_labels: SmallVec<[LabelId; 8]> = SmallVec::new();
+    let peer = order.comprehension && shares_reference_site(parent_env, state);
     let first_chain = st_data.field_chains.len();
     let field_count = state.hir.field_list(st_hir.fields).len();
     for f_idx in 0..field_count {
@@ -6027,7 +6025,7 @@ fn install_hir_struct<R: StdlibRegistry>(
                     file: site.file,
                     pos: site.start,
                     is_explicit: order.explicit,
-                    is_comp: order.comprehension,
+                    is_comp: peer,
                     is_for: false,
                     labels: smallvec::smallvec![hf_label],
                 });
