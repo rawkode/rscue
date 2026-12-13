@@ -1933,3 +1933,33 @@ fn partial_selections_keep_local_lets_distinct_and_share_dependencies() {
         assert!(again.status.success(), "{src}: {text}: {again:?}");
     }
 }
+
+#[test]
+fn selection_conflicts_follow_references_but_incompleteness_uses_the_requested_path() {
+    let dir = FixtureDir::new("shared-path");
+    dir.write(
+        "input.cue",
+        r#"x: {a: int & "bad", b: string}
+y: x
+z: y
+w: x & {}
+m: {n: x, o: n}
+"#,
+    );
+    for (selected, prefix) in [
+        ("z", "x.a:"),
+        ("y.a", "x.a:"),
+        ("m.o", "x.a:"),
+        ("w", "w.a:"),
+    ] {
+        let out = run_rscue(dir.path(), &["eval", "-e", selected, "input.cue"]);
+        assert!(!out.status.success(), "{out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.starts_with(prefix), "{selected}: {stderr}");
+    }
+    let out = run_rscue(dir.path(), &["eval", "-i", "-c", "-e", "z", "input.cue"]);
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("// x.a: conflicting values"), "{text}");
+    assert!(text.contains("// z.b: incomplete value string"), "{text}");
+}

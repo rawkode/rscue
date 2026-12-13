@@ -919,7 +919,24 @@ impl CueExporter {
         V: ValueView + ?Sized,
         W: FormatWriter + ?Sized,
     {
-        let path = (!prefix.is_empty()).then(|| PathNode::root(prefix));
+        self.export_at_paths(value, writer, prefix, prefix)
+    }
+
+    /// Keep conflicts on the original shared value while reporting incomplete
+    /// fields under the path selected by the caller.
+    pub fn export_at_paths<V, W>(
+        &self,
+        value: &V,
+        writer: &mut W,
+        selected: &str,
+        conflict: &str,
+    ) -> Result<(), ExportError>
+    where
+        V: ValueView + ?Sized,
+        W: FormatWriter + ?Sized,
+    {
+        let prefixes = crate::error::Prefixes { selected, conflict };
+        let path = (!selected.is_empty()).then(|| PathNode::root(&prefixes));
         self.write_value(value, writer, 0, path.as_ref(), true, false, true, true)?;
         if self.options.trailing_newline {
             writer.write_byte(b'\n')?;

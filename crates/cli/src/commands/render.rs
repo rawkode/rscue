@@ -210,7 +210,8 @@ fn render_item(
                 .selection()
                 .filter(|_| cue.inline_errors())
                 .map_or("", |(path, _)| path);
-            cue.export_at_path(value, &mut document, prefix)
+            let conflict = value.shared_path().unwrap_or(prefix);
+            cue.export_at_paths(value, &mut document, prefix, conflict)
                 .map(|()| document.finish())
         }
         exporter => {

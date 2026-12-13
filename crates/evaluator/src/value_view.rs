@@ -957,13 +957,20 @@ impl ValueView for EvalValueView<'_> {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct Selection {
+    pub path: String,
+    pub span: Span,
+    pub shared_path: Option<String>,
+}
+
 /// Complete evaluated CUE value returned by [`crate::CueEvaluator`] / [`crate::EvalSession`],
 /// directly implementing [`ValueView`] with zero cloning when inspected by `rscue-export` or `rscue-stdlib`.
 #[derive(Clone, Debug)]
 pub struct EvaluatedValue {
     root: Arc<EvalNode>,
     diagnostics: Arc<[Diagnostic]>,
-    selection: Option<Arc<(String, Span)>>,
+    selection: Option<Arc<Selection>>,
 }
 
 impl EvaluatedValue {
@@ -979,7 +986,7 @@ impl EvaluatedValue {
         }
     }
 
-    pub(crate) fn with_selection(mut self, selection: Option<(String, Span)>) -> Self {
+    pub(crate) fn with_selection(mut self, selection: Option<Selection>) -> Self {
         self.selection = selection.map(Arc::new);
         self
     }
@@ -987,9 +994,14 @@ impl EvaluatedValue {
     /// Original path and source location for a value selected by a field or
     /// constant index expression. Computed expressions have no unique origin.
     pub fn selection(&self) -> Option<(&str, Span)> {
-        self.selection
-            .as_deref()
-            .map(|(path, span)| (path.as_str(), *span))
+        self.selection.as_deref().map(|s| (s.path.as_str(), s.span))
+    }
+
+    /// Path to the original declaration when a selection shares a value
+    /// through one or more direct references. Use it for conflicting values.
+    /// Incompleteness belongs at the path returned by [Self::selection].
+    pub fn shared_path(&self) -> Option<&str> {
+        self.selection.as_deref()?.shared_path.as_deref()
     }
 
     /// Place this value under one field without copying or re-evaluating it.

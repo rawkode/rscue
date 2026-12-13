@@ -118,9 +118,15 @@ fn fmt_path_prefix(path: &str) -> String {
 /// Stack-allocated path segment used to build error paths without heap allocations on the hot path.
 #[derive(Copy, Clone)]
 pub(crate) enum PathSegment<'a> {
-    Prefix(&'a str),
+    Prefix(&'a Prefixes<'a>),
     Field(&'a str),
     Index(usize),
+}
+
+/// Keep both path prefixes at the root, leaving per-field stack frames small.
+pub(crate) struct Prefixes<'a> {
+    pub selected: &'a str,
+    pub conflict: &'a str,
 }
 
 /// Linked stack frame tracking the current traversal path with zero heap allocations unless an error occurs.
@@ -131,7 +137,7 @@ pub(crate) struct PathNode<'a> {
 }
 
 impl<'a> PathNode<'a> {
-    pub(crate) const fn root(prefix: &'a str) -> Self {
+    pub(crate) const fn root(prefix: &'a Prefixes<'a>) -> Self {
         Self {
             parent: None,
             segment: PathSegment::Prefix(prefix),
@@ -157,10 +163,14 @@ impl<'a> PathNode<'a> {
 
 /// Materializes a [`PathNode`] chain into a human-readable CUE path string (only called on error paths).
 pub(crate) fn format_path(node: Option<&PathNode<'_>>) -> String {
-    format_path_indices(node, false)
+    format_path_indices(node, false, false)
 }
 
-pub(crate) fn format_path_indices(node: Option<&PathNode<'_>>, dotted: bool) -> String {
+pub(crate) fn format_path_indices(
+    node: Option<&PathNode<'_>>,
+    dotted: bool,
+    conflict: bool,
+) -> String {
     let Some(mut cur) = node else {
         return String::new();
     };
@@ -177,7 +187,11 @@ pub(crate) fn format_path_indices(node: Option<&PathNode<'_>>, dotted: bool) -> 
     let mut out = String::new();
     for seg in segments {
         match seg {
-            PathSegment::Prefix(prefix) => out.push_str(prefix),
+            PathSegment::Prefix(prefix) => out.push_str(if conflict {
+                prefix.conflict
+            } else {
+                prefix.selected
+            }),
             PathSegment::Field(name) => rscue_core::diag::push_field(&mut out, name),
             PathSegment::Index(idx) if dotted => {
                 if !out.is_empty() {

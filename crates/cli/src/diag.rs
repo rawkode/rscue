@@ -333,24 +333,25 @@ pub fn collect_value_diagnostics(
     root: &dyn ValueView,
     all_errors: bool,
 ) -> CollectedValidation {
-    collect_at(root, all_errors, None)
+    collect_at(root, all_errors, None, None)
 }
 
 pub(crate) fn collect_selection_diagnostics(
     value: &rscue_evaluator::EvaluatedValue,
 ) -> CollectedValidation {
-    collect_at(value, true, value.selection())
+    collect_at(value, true, value.selection(), value.shared_path())
 }
 
 fn collect_at(
     root: &dyn ValueView,
     all_errors: bool,
     selection: Option<(&str, Span)>,
+    shared_path: Option<&str>,
 ) -> CollectedValidation {
     let mut out = CollectedValidation::default();
     let mut path = Vec::new();
     if let Some((prefix, _)) = selection {
-        path.push(PathSeg::Prefix(prefix));
+        path.push(PathSeg::Prefix(prefix, shared_path.unwrap_or(prefix)));
     }
     let mut visited = std::collections::HashSet::new();
     collect_rec(root, true, all_errors, &mut path, &mut visited, &mut out);
@@ -386,7 +387,7 @@ fn collect_rec<'a>(
                             .push(bottom_info_to_diagnostic(&p, &info));
                     }
                 } else {
-                    let p = format_segments(path);
+                    let p = format_segments_at(path, true);
                     if all_errors {
                         collect_failure(&p, &info, &mut out.hard_errors);
                     } else {
@@ -540,16 +541,20 @@ fn push_incomplete_scalar(
 }
 
 enum PathSeg<'a> {
-    Prefix(&'a str),
+    Prefix(&'a str, &'a str),
     Field(std::borrow::Cow<'a, str>),
     Index(usize),
 }
 
 fn format_segments(segs: &[PathSeg]) -> String {
+    format_segments_at(segs, false)
+}
+
+fn format_segments_at(segs: &[PathSeg], conflict: bool) -> String {
     let mut out = String::new();
     for seg in segs {
         match seg {
-            PathSeg::Prefix(path) => out.push_str(path),
+            PathSeg::Prefix(path, origin) => out.push_str(if conflict { origin } else { path }),
             PathSeg::Field(name) => rscue_core::diag::push_field(&mut out, name),
             PathSeg::Index(idx) => {
                 use std::fmt::Write;

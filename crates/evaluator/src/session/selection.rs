@@ -8,9 +8,10 @@ use rscue_parser::{
     CueParser, Parser, ParserConfig,
     ast::{AstArena, Decl, Expr, Field, FieldConstraint, FieldLabel, FieldLabelKind, File, Ident},
 };
-use rscue_hir::{HirArena, HirExpr, ResolvedRef};
+use rscue_hir::{HirArena, HirExpr, HirExprId, ResolvedRef};
 use smallvec::SmallVec;
 
+use crate::value_view::Selection;
 use crate::graph::{ConjunctSource, EvalArena, VertexId, VertexValue};
 
 enum Step<'a> {
@@ -21,8 +22,7 @@ enum Step<'a> {
 
 pub(super) struct Origin {
     pub target: VertexId,
-    pub path: String,
-    pub span: Span,
+    pub location: Selection,
 }
 
 pub(super) fn origin(
@@ -31,18 +31,53 @@ pub(super) fn origin(
     root: VertexId,
     selection: VertexId,
 ) -> Option<Origin> {
-    let ConjunctSource::Expr(mut expr) = arena.vertex(selection).conjuncts.first()?.source else {
+    let expr = single_expression(arena, selection)?;
+    let (at, path, shared) = trace(arena, hir, root, expr, false)?;
+    let shared_path = shared
+        .then(|| trace(arena, hir, root, expr, true))
+        .flatten()
+        .map(|(_, resolved, _)| resolved)
+        .filter(|resolved| resolved != &path);
+    let v = arena.vertex(at);
+    let span = v
+        .conjuncts
+        .iter()
+        .find_map(|c| match c.source {
+            ConjunctSource::Expr(e) => Some(hir.expr(e).span()),
+            _ => None,
+        })
+        .unwrap_or(v.span);
+    Some(Origin {
+        target: at,
+        location: Selection { path, shared_path, span },
+    })
+}
+
+fn single_expression(arena: &EvalArena, id: VertexId) -> Option<HirExprId> {
+    let [c] = &arena.vertex(id).conjuncts[..] else {
         return None;
     };
-    let mut steps = SmallVec::<[Step; 4]>::new();
+    match c.source {
+        ConjunctSource::Expr(expr) => Some(expr),
+        _ => None,
+    }
+}
+
+// Steps are pushed in reverse order and consumed from the back. An alias
+// expands before the remaining suffix of the user's selection.
+fn push_steps<'a>(
+    hir: &'a HirArena,
+    mut expr: HirExprId,
+    steps: &mut SmallVec<[Step<'a>; 4]>,
+) -> Option<u16> {
     loop {
         match hir.expr(expr) {
             HirExpr::Ref {
-                reference: ResolvedRef::Field { label, .. },
+                reference: ResolvedRef::Field { label, depth },
                 ..
             } => {
                 steps.push(Step::Field(*label));
-                break;
+                return Some(*depth);
             }
             HirExpr::Selector { base, label, .. } => {
                 steps.push(Step::Field(*label));
@@ -59,9 +94,29 @@ pub(super) fn origin(
             _ => return None,
         }
     }
+}
+
+/// A field with multiple conjuncts owns its conflict. A field whose only
+/// declaration is a reference shares the conflict with its target. Keep the
+/// spelling requested by the caller for incompleteness diagnostics.
+fn trace(
+    arena: &EvalArena,
+    hir: &HirArena,
+    root: VertexId,
+    expr: HirExprId,
+    follow: bool,
+) -> Option<(VertexId, String, bool)> {
+    let mut steps = SmallVec::new();
+    push_steps(hir, expr, &mut steps)?;
     let mut path = String::new();
     let mut at = root;
-    for step in steps.into_iter().rev() {
+    let mut shared = false;
+    let mut parents = SmallVec::<[_; 4]>::new();
+    let mut visited = rustc_hash::FxHashSet::default();
+    while let Some(step) = steps.pop() {
+        if follow {
+            parents.push((at, path.len()));
+        }
         at = match (&arena.vertex(at).value, step) {
             (VertexValue::Struct(s), Step::Field(label)) => {
                 push_field(&mut path, hir.label(label));
@@ -81,21 +136,39 @@ pub(super) fn origin(
             }
             _ => return None,
         };
+
+        let Some(expr) = single_expression(arena, at) else {
+            continue;
+        };
+        if !matches!(
+            hir.expr(expr),
+            HirExpr::Ref {
+                reference: ResolvedRef::Field { .. },
+                ..
+            } | HirExpr::Selector { .. }
+                | HirExpr::Index { .. }
+        ) {
+            continue;
+        }
+        shared = true;
+        if !follow {
+            continue;
+        }
+        let len = steps.len();
+        let Some(depth) = push_steps(hir, expr, &mut steps) else {
+            steps.truncate(len);
+            continue;
+        };
+        if !visited.insert(at) {
+            return None;
+        }
+        let base = parents.len().checked_sub(depth as usize + 1)?;
+        let (parent, offset) = parents[base];
+        parents.truncate(base);
+        at = parent;
+        path.truncate(offset);
     }
-    let v = arena.vertex(at);
-    let span = v
-        .conjuncts
-        .iter()
-        .find_map(|c| match c.source {
-            ConjunctSource::Expr(e) => Some(hir.expr(e).span()),
-            _ => None,
-        })
-        .unwrap_or(v.span);
-    Some(Origin {
-        target: at,
-        path,
-        span,
-    })
+    Some((at, path, shared))
 }
 
 /// A selector passed through EvalOptions historically returned ExprPath on

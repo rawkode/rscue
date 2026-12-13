@@ -755,14 +755,10 @@ impl CueEvaluator {
                             selected,
                             &engine.state,
                         )
-                        .unwrap_or_else(|| freeze_evaluated(
-                            vertex,
-                            &engine.state,
-                            &mut memo,
-                            false,
-                            &docs,
-                        ));
-                        let selection = selection.map(|origin| (origin.path, origin.span));
+                        .unwrap_or_else(|| {
+                            freeze_evaluated(vertex, &engine.state, &mut memo, false, &docs)
+                        });
+                        let selection = selection.map(|origin| origin.location);
                         roots.push((
                             loaded.packages[idx].import_path.clone(),
                             EvaluatedValue::with_diagnostics(node, Arc::clone(&shared))

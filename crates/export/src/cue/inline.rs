@@ -87,7 +87,7 @@ pub(super) fn write_bottom_comment<W: FormatWriter + ?Sized>(
     let mut full = if error.kind == BottomKind::UserError {
         String::new()
     } else {
-        format_path_indices(path, true)
+        format_path_indices(path, true, !error.kind.is_unresolved())
     };
     if let Some(group) = error.group {
         rscue_core::diag::push_relative_path(&mut full, &group.path);
@@ -119,7 +119,7 @@ pub(super) fn write_comment<W: FormatWriter + ?Sized>(
     path: Option<&PathNode<'_>>,
     message: &str,
 ) -> Result<(), ExportError> {
-    comment(w, &format_path_indices(path, true), message)
+    comment(w, &format_path_indices(path, true, false), message)
 }
 
 fn comment<W: FormatWriter + ?Sized>(
