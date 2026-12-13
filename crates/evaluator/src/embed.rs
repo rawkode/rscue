@@ -1,5 +1,9 @@
 //! `@extern(embed)` and `@embed(...)` attribute parsing, file loading, and HIR injection.
 
+mod positions;
+
+use positions::Positions;
+pub(crate) use positions::Sources;
 use rscue_core::attributes::{split_attribute_arguments, unquote_attribute_value};
 use std::path::{Component, Path, PathBuf};
 
@@ -16,6 +20,7 @@ use rscue_parser::ast::{AstArena, AttrId, File};
 use rscue_parser::visit::{AstVisitor, walk_file};
 use rscue_stdlib::{
     json_fmt,
+    pkg::encoding_toml,
     pkg::path::{clean_unix, match_unix},
     yaml,
 };
@@ -138,7 +143,7 @@ pub fn inject_embeds_in_package<F: FileSystem>(
     hir: &mut HirArena,
     hir_pkg: HirPackageId,
 ) -> Result<(), EvalError> {
-    match inject_embeds(fs, Some(module_root), source_map, hir, hir_pkg, None)
+    match inject_embeds(fs, Some(module_root), Sources::ReadOnly(source_map), hir, hir_pkg, None)
         .into_iter()
         .next()
     {
@@ -184,7 +189,7 @@ impl HirVisitor for EmbedSites {
 pub(crate) fn inject_embeds<F: FileSystem>(
     fs: &F,
     module_root: Option<&Path>,
-    source_map: &InMemorySourceMap,
+    source_map: Sources<'_>,
     hir: &mut HirArena,
     hir_pkg: HirPackageId,
     mut captured: Option<&mut EmbeddedValues>,
@@ -209,7 +214,7 @@ pub(crate) fn inject_embeds<F: FileSystem>(
                 .then_some(module.file_id)
         })
         .collect::<FxHashSet<_>>();
-    let injector = module_root.map(|module_root| PackageEmbedLoader {
+    let mut injector = module_root.map(|module_root| PackageEmbedLoader {
         fs,
         module_root,
         source_map,
@@ -226,16 +231,17 @@ pub(crate) fn inject_embeds<F: FileSystem>(
             ));
             continue;
         }
-        let Some(injector) = &injector else {
+        let Some(injector) = &mut injector else {
             errors.push(Diagnostic::error(
                 span,
                 "cannot embed files when not in a module",
             ));
             continue;
         };
-        match injector.resolve_embed(hir.str(attr.body), span) {
+        let mut positions = Positions::default();
+        match injector.resolve_embed(hir.str(attr.body), span, &mut positions) {
             Ok(value) => {
-                let expr = materialized_to_hir_expr(&value, span, hir);
+                let expr = lower_value(&value, positions.spans(span).1, hir, positions.tracked());
                 values.push((owner, decl, expr, span));
                 if let Some(captured) = captured.as_deref_mut() {
                     captured.insert(span, value);
@@ -318,18 +324,23 @@ fn without_embeds(attrs: IdxRange<HirAttrItemId>, hir: &mut HirArena) -> IdxRang
 struct PackageEmbedLoader<'ctx, F: FileSystem> {
     fs: &'ctx F,
     module_root: &'ctx Path,
-    source_map: &'ctx InMemorySourceMap,
+    source_map: Sources<'ctx>,
 }
 
 impl<F: FileSystem> PackageEmbedLoader<'_, F> {
-    fn resolve_embed(&self, body: &str, span: Span) -> Result<MaterializedValue, EvalError> {
+    fn resolve_embed(
+        &mut self,
+        body: &str,
+        span: Span,
+        positions: &mut Positions,
+    ) -> Result<MaterializedValue, EvalError> {
         let spec = parse_spec(body).map_err(|message| EvalError::Embed(message.to_owned()))?;
-        let Some(source_file) = self.source_map.get_file(span.file) else {
+        let Some(source_file) = self.source_map.get().get_file(span.file) else {
             return Err(EvalError::Embed(
                 "cannot resolve @embed source file path".to_owned(),
             ));
         };
-        let cue_file_path = rscue_core::rawarg::path(source_file.path());
+        let cue_file_path = rscue_core::rawarg::path(source_file.path()).into_owned();
         let base_dir = cue_file_path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -356,17 +367,18 @@ impl<F: FileSystem> PackageEmbedLoader<'_, F> {
                     .read_bytes(&target_path)
                     .map_err(|error| embed_io(rel_path, error))?;
                 let effective_kind = infer_embed_kind(&target_path, spec.kind.as_deref())?;
-                decode_embed_bytes(data, effective_kind)
+                self.decode(data, effective_kind, rel_path, positions, false)
             }
-            EmbedTarget::Glob(pattern) => self.resolve_embed_glob(base_dir, pattern, &spec),
+            EmbedTarget::Glob(pattern) => self.resolve_embed_glob(base_dir, pattern, &spec, positions),
         }
     }
 
     fn resolve_embed_glob(
-        &self,
+        &mut self,
         base_dir: &Path,
         pattern: &str,
         spec: &EmbedSpec,
+        positions: &mut Positions,
     ) -> Result<MaterializedValue, EvalError> {
         validate_relative_embed_spec(pattern)?;
         let segments: Vec<_> = pattern.split('/').collect();
@@ -402,7 +414,8 @@ impl<F: FileSystem> PackageEmbedLoader<'_, F> {
         for (name, path) in matched {
             let data = self.fs.read_bytes(&path).map_err(|e| embed_io(&name, e))?;
             let kind = infer_embed_kind(&path, spec.kind.as_deref())?;
-            files = files.with_field(name, decode_embed_bytes(data, kind)?);
+            let item = self.decode(data, kind, &name, positions, true)?;
+            files = files.with_field(name, item);
         }
         Ok(MaterializedValue::Struct(files))
     }
@@ -413,6 +426,7 @@ enum EmbedKind {
     Json,
     Yaml,
     Jsonl,
+    Toml,
     Text,
     Binary,
 }
@@ -527,6 +541,7 @@ fn infer_embed_kind(path: &Path, explicit: Option<&str>) -> Result<EmbedKind, Ev
             "json" => Ok(EmbedKind::Json),
             "yaml" | "yml" => Ok(EmbedKind::Yaml),
             "jsonl" | "ndjson" => Ok(EmbedKind::Jsonl),
+            "toml" => Ok(EmbedKind::Toml),
             "text" => Ok(EmbedKind::Text),
             "binary" => Ok(EmbedKind::Binary),
             other => Err(EvalError::Embed(format!(
@@ -542,6 +557,7 @@ fn infer_embed_kind(path: &Path, explicit: Option<&str>) -> Result<EmbedKind, Ev
         Some("json") => Ok(EmbedKind::Json),
         Some("yaml" | "yml") => Ok(EmbedKind::Yaml),
         Some("jsonl" | "ndjson") => Ok(EmbedKind::Jsonl),
+        Some("toml") => Ok(EmbedKind::Toml),
         Some("txt") => Ok(EmbedKind::Text),
         Some("cue") => Err(EvalError::Embed(
             "encoding \"cue\" not (yet) supported".to_owned(),
@@ -551,18 +567,61 @@ fn infer_embed_kind(path: &Path, explicit: Option<&str>) -> Result<EmbedKind, Ev
     }
 }
 
-fn decode_embed_bytes(bytes: Vec<u8>, kind: EmbedKind) -> Result<MaterializedValue, EvalError> {
-    match kind {
-        EmbedKind::Text => String::from_utf8(bytes)
-            .map(MaterializedValue::string)
-            .map_err(|e| EvalError::Embed(format!("text file is not valid UTF-8: {e}"))),
-        EmbedKind::Binary => Ok(MaterializedValue::bytes(bytes)),
-        EmbedKind::Json => json_fmt::unmarshal_json(decode_source(&bytes).as_bytes())
-            .map_err(|e| EvalError::Embed(format!("JSON parse error: {e}"))),
-        EmbedKind::Yaml => yaml::unmarshal_yaml(decode_source(&bytes).as_bytes())
-            .map_err(|e| EvalError::Embed(format!("YAML parse error: {e}"))),
-        EmbedKind::Jsonl => json_fmt::unmarshal_json_stream(decode_source(&bytes).as_bytes())
-            .map_err(|e| EvalError::Embed(format!("JSONL parse error: {e}"))),
+impl<F: FileSystem> PackageEmbedLoader<'_, F> {
+    fn decode(
+        &mut self,
+        bytes: Vec<u8>,
+        kind: EmbedKind,
+        name: &str,
+        positions: &mut Positions,
+        glob: bool,
+    ) -> Result<MaterializedValue, EvalError> {
+        let format = match kind {
+            EmbedKind::Text => return String::from_utf8(bytes)
+                .map(MaterializedValue::string)
+                .map_err(|e| EvalError::Embed(format!("text file is not valid UTF-8: {e}"))),
+            EmbedKind::Binary => return Ok(MaterializedValue::bytes(bytes)),
+            EmbedKind::Json => "JSON",
+            EmbedKind::Jsonl => "JSONL",
+            EmbedKind::Yaml => "YAML",
+            EmbedKind::Toml => "TOML",
+        };
+        let text = decode_source(&bytes);
+        let capture = matches!(self.source_map, Sources::Session(_));
+        let mut documents = Vec::new();
+        let mut record = |(value, locations)| {
+            documents.push(locations);
+            value
+        };
+        let value = match kind {
+            EmbedKind::Json if capture => json_fmt::parse_json_with_locations(&text)
+                .map(&mut record)
+                .map_err(|e| e.error),
+            EmbedKind::Json => json_fmt::parse_json(&text).map_err(|e| e.error),
+            EmbedKind::Yaml if capture => yaml::unmarshal_yaml_with_locations(&text).map(&mut record),
+            EmbedKind::Yaml => yaml::unmarshal_yaml(text.as_bytes()),
+            EmbedKind::Toml if capture => encoding_toml::unmarshal_with_locations(&text).map(&mut record),
+            EmbedKind::Toml => encoding_toml::unmarshal(text.as_bytes()),
+            EmbedKind::Jsonl if capture => json_fmt::parse_json_stream_with_locations(&text)
+                .map(|(values, locations)| {
+                    documents = locations;
+                    MaterializedValue::List(rscue_core::MaterializedList::closed(values))
+                })
+                .map_err(|e| e.error),
+            EmbedKind::Jsonl => json_fmt::unmarshal_json_stream_str(&text),
+            EmbedKind::Text | EmbedKind::Binary => unreachable!("handled before text decoding"),
+        }
+        .map_err(|e| EvalError::Embed(format!("{format} parse error: {e}")))?;
+        if let Sources::Session(map) = &mut self.source_map {
+            let file = map.add_embedded_file(name, text.into_owned());
+            positions.register(
+                map.get_file(file).expect("newly registered embed"),
+                kind,
+                glob,
+                documents,
+            );
+        }
+        Ok(value)
     }
 }
 
@@ -570,6 +629,15 @@ pub(crate) fn materialized_to_hir_expr(
     value: &MaterializedValue,
     span: Span,
     hir: &mut HirArena,
+) -> HirExprId {
+    lower_value(value, span, hir, None)
+}
+
+fn lower_value(
+    value: &MaterializedValue,
+    span: Span,
+    hir: &mut HirArena,
+    mut positions: Option<&mut Positions>,
 ) -> HirExprId {
     match value {
         MaterializedValue::Top => hir.alloc_expr(HirExpr::Ref {
@@ -601,7 +669,17 @@ pub(crate) fn materialized_to_hir_expr(
             let elem_ids: Vec<HirExprId> = list
                 .elements
                 .iter()
-                .map(|elem| materialized_to_hir_expr(elem, span, hir))
+                .enumerate()
+                .map(|(index, elem)| {
+                    let Some(table) = positions.as_deref_mut() else {
+                        return materialized_to_hir_expr(elem, span, hir);
+                    };
+                    let old = table.path.len();
+                    table.push_index(index);
+                    let child = lower_value(elem, table.spans(span).1, hir, Some(table));
+                    table.path.truncate(old);
+                    child
+                })
                 .collect();
             let elems = hir.alloc_expr_list(elem_ids);
             hir.alloc_expr(HirExpr::List {
@@ -616,7 +694,16 @@ pub(crate) fn materialized_to_hir_expr(
             let mut fields = Vec::with_capacity(st.fields.len());
             let mut decls = Vec::with_capacity(st.fields.len());
             for (key, (_meta, child)) in &st.fields {
-                let child_expr = materialized_to_hir_expr(child, span, hir);
+                let (span, child_expr) = if let Some(table) = positions.as_deref_mut() {
+                    let old = table.path.len();
+                    rscue_core::diag::push_field(&mut table.path, key);
+                    let (key_span, value_span) = table.spans(span);
+                    let expr = lower_value(child, value_span, hir, Some(table));
+                    table.path.truncate(old);
+                    (key_span, expr)
+                } else {
+                    (span, materialized_to_hir_expr(child, span, hir))
+                };
                 let label = hir
                     .interner_mut()
                     .intern_label(key, LabelKind::Regular, None);
@@ -779,6 +866,62 @@ mod tests {
             json,
             r#"{"j":{"port":8080,"ok":true},"y":{"name":"api","count":3},"l":[{"id":1},{"id":2}],"t":"hello embed","b":"AQL/"}"#
         );
+    }
+
+    #[test]
+    fn embed_toml_from_memory_by_name_and_explicit_type() {
+        let fs = MemoryFileSystem::new()
+            .with_file(
+                "/proj/main.cue",
+                r#"@extern(embed)
+package proj
+a: _ @embed(file=cfg.toml)
+b: _ @embed(file=cfg.data,type=toml)
+"#,
+            )
+            .with_file("/proj/cfg.toml", "[service]\nport=8080\n")
+            .with_file("/proj/cfg.data", "[[items]]\nname='db'\n");
+        assert_eq!(
+            eval_json(fs, "/proj").unwrap(),
+            r#"{"a":{"service":{"port":8080}},"b":{"items":[{"name":"db"}]}}"#
+        );
+    }
+
+    #[test]
+    fn embedded_origins_are_available_without_host_files_or_path_shadowing() {
+        use rscue_core::{SourceFile, SourceMap, ValueView};
+
+        let fs = MemoryFileSystem::new()
+            .with_file(
+                "/proj/main.cue",
+                r#"@extern(embed)
+package proj
+x: {nested: {missing!: int}} & _ @embed(file=input.json)
+"#,
+            )
+            .with_file("/proj/input.json", "{\n  \"nested\": {}\n}");
+        let out = CueEvaluator::new()
+            .eval_fs(
+                fs,
+                std::path::Path::new("/proj"),
+                &[],
+                &EvalOptions::default(),
+            )
+            .unwrap();
+        let parent = out
+            .value
+            .lookup_field("x")
+            .unwrap()
+            .lookup_field("nested")
+            .unwrap();
+        let origins = parent.input_origins();
+        assert_eq!(origins.len(), 1);
+        let span = origins[0];
+        let file = out.source_map.get_file(span.file).unwrap();
+        assert!(file.is_embedded());
+        assert_eq!(file.path(), "input.json");
+        assert_eq!(span.start as usize, "{\n  \"nested\": ".len());
+        assert!(out.source_map.file_by_path("input.json").is_none());
     }
 
     #[test]

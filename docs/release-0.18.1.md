@@ -27,7 +27,9 @@ workspace crates at the same version when migrating. See the checklist below.
   Review diffs before committing changes, especially after a language upgrade.
   `trim` compares results with the current defaults and build settings.
 - Use [file embeds and build variables](cli.md#read-configuration-files-and-build-variables)
-  through the same filesystem used for loading. `def` inlines embedded
+  through the same filesystem used for loading. Embed TOML as well as
+  JSON and YAML. Validation diagnostics include locations in the embedded
+  data, including files selected by a glob. `def` inlines embedded
   data and can keep named schema references when unifying data files.
   Use [file qualifiers](cli.md#restrict-input-and-output-forms) to enforce
   input restrictions before evaluation and select an output form.
@@ -106,6 +108,10 @@ overwrites. Use `-f` with `eval` or `export` when replacing existing output.
    CUE output, enable `EvalOptions::retain_field_docs` and
    `CueExporter::with_documentation(true)`. The `ValueView` method
    `field_documentation` defaults to returning `None`.
+   `ValueView::input_origins` provides the embedded object positions
+   associated with missing fields. Use the returned file IDs to look up
+   their text in the evaluation's source map. Relative embedded names
+   can recur across packages, so they have no global path entry.
 5. Review exhaustive matches on `BoundOp` (equality), `ExportFormat` and
    `AnyExporter` (TOML and binary), `EvalNode` (deferred expressions,
    annotated values and struct diagnostics), `ArenaView` (shared validators and bottom details)

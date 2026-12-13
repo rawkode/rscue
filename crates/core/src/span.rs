@@ -189,6 +189,11 @@ pub trait SourceFile: Send + Sync {
     fn id(&self) -> FileId;
     /// Returns the logical or filesystem path of the file.
     fn path(&self) -> &str;
+    /// Whether the source was supplied by an embed directive. Its name
+    /// is relative to the declaring file and may recur in another package.
+    fn is_embedded(&self) -> bool {
+        false
+    }
     /// Returns the full UTF-8 source text.
     fn source(&self) -> &str;
     /// Returns sorted byte offsets where each line begins (always starting with `0`).
@@ -290,6 +295,7 @@ impl<M: SourceMap> DynSourceMap for M {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InMemorySourceFile {
     id: FileId,
+    embedded: bool,
     path: String,
     source: String,
     line_starts: Vec<u32>,
@@ -308,6 +314,7 @@ impl InMemorySourceFile {
         let line_starts = compute_line_starts(&source);
         Self {
             id,
+            embedded: false,
             path,
             source,
             line_starts,
@@ -316,6 +323,11 @@ impl InMemorySourceFile {
 }
 
 impl SourceFile for InMemorySourceFile {
+    #[inline]
+    fn is_embedded(&self) -> bool {
+        self.embedded
+    }
+
     #[inline]
     fn id(&self) -> FileId {
         self.id
@@ -377,6 +389,16 @@ impl InMemorySourceMap {
         FileId::new(idx as u32)
     }
 
+    /// Register an embedded input without shadowing a package file or
+    /// another input with the same relative path in the path index.
+    pub fn add_embedded_file(&mut self, name: &str, text: String) -> FileId {
+        let id = self.next_file_id();
+        let mut file = InMemorySourceFile::new(id, name, text);
+        file.embedded = true;
+        self.files.push(file);
+        id
+    }
+
     /// Replace a file in a working copy of a source map without invalidating
     /// the IDs in an already loaded package graph. Recompute line offsets so
     /// diagnostics always refer to the replacement text.
@@ -384,7 +406,9 @@ impl InMemorySourceMap {
         let Some(file) = self.files.get_mut(id.raw() as usize) else {
             return false;
         };
+        let embedded = file.embedded;
         *file = InMemorySourceFile::new(id, std::mem::take(&mut file.path), text);
+        file.embedded = embedded;
         true
     }
 

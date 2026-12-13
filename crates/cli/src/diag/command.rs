@@ -18,7 +18,7 @@ impl CommandRenderer<'_> {
             "<eval-expr>" => Cow::Borrowed("--expression"),
             "<schema-expr>" => Cow::Borrowed("--schema"),
             "-" | "<stdin>" => Cow::Borrowed("-"),
-            name if name.starts_with('<') => Cow::Borrowed(name),
+            name if file.is_embedded() || name.starts_with('<') => Cow::Borrowed(name),
             name => {
                 let path = rawarg::path(name);
                 let relative = relative_path(self.cwd, &path);
@@ -80,18 +80,22 @@ impl DiagnosticRenderer for CommandRenderer<'_> {
                 .filter_map(|s| {
                     source_map
                         .dyn_file(s.file)
-                        .map(|f| (s, self.location(f, s)))
+                        .map(|f| (f.is_embedded(), s, self.location(f, s)))
                 })
                 .collect::<Vec<_>>();
-            locations.sort_by(|(a, x), (b, y)| {
-                if a.file == b.file {
+            // CUE orders the absolute paths of loaded files before the
+            // relative names supplied by the embed decoder.
+            locations.sort_by(|(embedded_a, a, x), (embedded_b, b, y)| {
+                if embedded_a != embedded_b {
+                    embedded_a.cmp(embedded_b)
+                } else if a.file == b.file {
                     a.start.cmp(&b.start)
                 } else {
                     x.trim_start_matches("./").cmp(y.trim_start_matches("./"))
                 }
             });
-            locations.dedup_by(|a, b| a.1 == b.1);
-            for (_, location) in locations {
+            locations.dedup_by(|a, b| a.2 == b.2);
+            for (_, _, location) in locations {
                 writeln!(out, "    {location}")?;
             }
         } else {

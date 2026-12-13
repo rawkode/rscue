@@ -455,10 +455,18 @@ fn collect_node<'a>(
                     if presence == rscue_core::FieldPresence::Required {
                         if in_exported_data {
                             let p = format_segments(path);
-                            out.incomplete_errors.push(Diagnostic::error(
+                            let mut missing = Diagnostic::error(
                                 val.incomplete_field_span(i).unwrap_or_else(Span::dummy),
                                 format!("{p}: field is required but not present"),
-                            ).with_value_path(&p));
+                            )
+                            .with_value_path(&p);
+                            missing.secondary.extend(
+                                val.input_origins()
+                                    .iter()
+                                    .copied()
+                                    .map(rscue_core::SecondarySpan::bare),
+                            );
+                            out.incomplete_errors.push(missing);
                         }
                     } else {
                         let before = out.incomplete_errors.len();

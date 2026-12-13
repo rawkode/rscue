@@ -7466,6 +7466,16 @@ fn check_struct_closedness_with_policies<R, B, C, CD, DR>(
         });
         if !allowed {
             let name = state.hir.label(label);
+            let field_span = state.arena.vertex(field.value).span;
+            let span = if state
+                .sources
+                .and_then(|map| map.dyn_file(field_span.file))
+                .is_some_and(|file| file.is_embedded())
+            {
+                field_span
+            } else {
+                span
+            };
             field.value = state.arena.alloc_val(
                 VertexValue::bottom(
                     BottomKind::NotAllowedField,

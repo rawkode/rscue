@@ -356,6 +356,7 @@ pub(crate) fn format_float_cue(f: &CueFloat) -> String {
 pub struct StructDiagnostics {
     pending: Option<Arc<BottomData>>,
     incomplete: Vec<(usize, Span)>,
+    input_origins: Box<[Span]>,
     docs: Vec<(usize, Arc<FieldDoc>)>,
 }
 
@@ -644,6 +645,17 @@ impl ValueView for EvalNode {
         Some(&diags.docs[i].1)
     }
 
+    fn input_origins(&self) -> &[Span] {
+        match self.unannotated() {
+            Self::Struct {
+                diagnostics: Some(meta),
+                ..
+            } => &meta.input_origins,
+            _ => &[],
+        }
+    }
+
+    #[inline]
     fn incomplete_field_span(&self, index: usize) -> Option<Span> {
         let Self::Struct {
             diagnostics: Some(diags),
@@ -915,6 +927,10 @@ impl ValueView for EvalValueView<'_> {
         self.node.pending_fields()
     }
 
+    fn input_origins(&self) -> &[Span] {
+        self.node.input_origins()
+    }
+    #[inline]
     fn incomplete_field_span(&self, index: usize) -> Option<Span> {
         self.node.incomplete_field_span(index)
     }
@@ -1187,6 +1203,10 @@ impl ValueView for EvaluatedValue {
         self.root.pending_fields()
     }
 
+    fn input_origins(&self) -> &[Span] {
+        self.root.input_origins()
+    }
+    #[inline]
     fn incomplete_field_span(&self, index: usize) -> Option<Span> {
         self.root.incomplete_field_span(index)
     }
@@ -1741,6 +1761,20 @@ fn freeze_contents(
                 let val_node = Arc::new(EvalNode::Top);
                 patterns.push((pat_node, val_node));
             }
+            let input_origins = if !incomplete.is_empty()
+                && let Some(origin) = origin
+                && let Some(sources) = origin.sources
+            {
+                st.origin_structs
+                    .iter()
+                    .filter_map(|&id| {
+                        let span = origin.hir.hir_struct(id).span;
+                        sources.dyn_file(span.file)?.is_embedded().then_some(span)
+                    })
+                    .collect::<Box<[_]>>()
+            } else {
+                Box::default()
+            };
             EvalNode::Struct {
                 fields,
                 field_index,
@@ -1750,6 +1784,7 @@ fn freeze_contents(
                 .then(|| {
                     Arc::new(StructDiagnostics {
                         pending: st.pending_fields.clone(),
+                        input_origins,
                         incomplete,
                         docs,
                     })

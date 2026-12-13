@@ -572,6 +572,13 @@ pub trait ValueView {
         None
     }
 
+    /// Source objects that could have provided a missing required field.
+    /// Empty when no embedded data contributes to this struct.
+    #[inline]
+    fn input_origins(&self) -> &[Span] {
+        &[]
+    }
+
     /// Returns the number of fields in a struct (0 for non-structs).
     #[inline]
     fn struct_len(&self) -> usize {

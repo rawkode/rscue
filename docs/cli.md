@@ -228,9 +228,15 @@ rscue def -t env=dev -T build.cue
 The exported `configs` object has a `config/regions/dev.json` field.
 A glob is relative to the source file and skips nested modules. Use
 `allowEmptyGlob` to accept an empty result. For one file, use
-`@embed(file="config/regions/dev.json")`. JSON, YAML, text, binary and
-JSON Lines inputs are supported. Recursive globs and JSON Lines are rscue
-extensions. `def` includes the embedded data in its output.
+`@embed(file="config/regions/dev.json")`. JSON, YAML, TOML, text, binary and
+JSON Lines inputs are supported. Use `type=toml` to read a TOML file with
+a different extension. `def` includes the embedded data in its output.
+
+For structured data, validation errors can point to the key or value in
+the embedded file. A missing field can point to both the schema and the
+containing object. Recursive globs and JSON Lines are rscue extensions.
+rscue reads JSON Lines as a list. Go CUE v0.18.0 rejects a file containing
+multiple streamed records in an embed.
 
 `-t` supplies a build tag or an explicit field value. A typed tag such as
 `port: int @tag(port,type=int)` takes `-t port=8080`. An unused tag is an

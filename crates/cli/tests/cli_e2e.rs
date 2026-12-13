@@ -561,6 +561,61 @@ fn yaml_document_markers_round_trip_as_strings() {
 }
 
 #[test]
+fn embedded_diagnostics_distinguish_keys_values_and_missing_fields() {
+    let dir = FixtureDir::new("embed");
+    dir.write(
+        "cue.mod/module.cue",
+        "module: \"test.example\"\nlanguage: version: \"v0.18.0\"\n",
+    );
+    dir.write("cfg/a.json", "{\n  \"\\u0069d\": 3,\n  \"items\": [{}]\n}");
+    dir.write("cfg/b.yaml", "tag: true\n");
+    dir.write("cfg/c.toml", "[service]\nport=8080\n");
+    let run = |body: &str| {
+        dir.write(
+            "main.cue",
+            &format!("@extern(embed)\npackage p\n\n{body}\n"),
+        );
+        let result = run_rscue(dir.path(), &["vet", "-c", "."]);
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        String::from_utf8(result.stderr).unwrap()
+    };
+    for (body, locations) in [
+        (
+            r#"x: {items:[...{id!: int}]} & _ @embed(file="cfg/a.json")"#,
+            &["cfg/a.json:3:13"][..],
+        ),
+        (
+            r#"x: {id:string} & _ @embed(file="cfg/a.json")"#,
+            &["cfg/a.json:2:14"][..],
+        ),
+        (
+            r#"x: close({items?: _}) & _ @embed(file="cfg/a.json")"#,
+            &["cfg/a.json:2:4"][..],
+        ),
+        (
+            r#"x: {service: port:string} & _ @embed(file="cfg/c.toml")"#,
+            &["cfg/c.toml:2:6"][..],
+        ),
+        (
+            r#"x: {missing!: int}
+x: _ @embed(file="cfg/a.json")
+x: _ @embed(file="cfg/b.yaml")"#,
+            &["cfg/a.json:1:1", "cfg/b.yaml:1:1"][..],
+        ),
+        (
+            r#"x: [string]: {missing!: int}
+x: _ @embed(glob="cfg/*.yaml")"#,
+            &["cfg/b.yaml:1:1"][..],
+        ),
+    ] {
+        let stderr = run(body);
+        for location in locations {
+            assert_eq!(stderr.matches(location).count(), 1, "{body}\n{stderr}");
+        }
+    }
+}
+
+#[test]
 fn vet_collects_errors_across_independent_rows() {
     let dir = FixtureDir::new("row-errors");
     dir.write("schema.cue", "x: int\n#Row: {x: int}\n");

@@ -646,7 +646,7 @@ impl CueEvaluator {
                 for error in crate::embed::inject_embeds(
                     fs,
                     root,
-                    source_map,
+                    crate::embed::Sources::Session(source_map),
                     &mut hir,
                     hir_pkg,
                     request.embeds.as_deref_mut(),
