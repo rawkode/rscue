@@ -60,6 +60,10 @@ pub(super) fn format(src: &str, raw: &[Token<'_>], layout: &Layout, options: Opt
     let mut last_end = 0usize;
     let mut force_break = false;
     let mut paragraph = false;
+    let mut line_start = 0;
+    // Each explicit continuation lasts through its RHS, including nested
+    // groups. A chain of operators at one precedence stays at one indent.
+    let mut continuations = Vec::<u32>::new();
     for (i, &token) in tokens.iter().enumerate() {
         let start = token.span.start;
         let next = tokens.get(i + 1);
@@ -106,14 +110,22 @@ pub(super) fn format(src: &str, raw: &[Token<'_>], layout: &Layout, options: Opt
             paragraph |= newlines > 1 || (is_paragraph && !after_comment);
         }
         if line.text.is_empty() {
-            line.indent = depth;
+            line_start = start;
+            while continuations.last().is_some_and(|end| *end <= start) {
+                continuations.pop();
+            }
+            if let Some(&end) = layout.continuations.get(&start) {
+                continuations.push(end);
+            }
+            line.indent = depth + continuations.len();
             line.blank_before = paragraph && !lines.is_empty();
             paragraph = false;
         }
         force_break = false;
         let multiline = opening && groups[i].multiline;
         if !line.text.is_empty() && prev.is_some_and(|p| space(p, token, group, layout)) {
-            if let Some(&count) = layout.values.get(&start)
+            if let Some(&(field_start, count)) = layout.values.get(&start)
+                && field_start == line_start
                 && line.value.is_none()
                 && !line.text.starts_with("let ")
                 && !multiline
@@ -122,7 +134,8 @@ pub(super) fn format(src: &str, raw: &[Token<'_>], layout: &Layout, options: Opt
             {
                 line.value = Some((line.text.len(), count));
             }
-            if matches!(kind, K::Comment | K::Attr) && line.comment.is_none()
+            if matches!(kind, K::Comment | K::Attr)
+                && line.comment.is_none()
                 && !line.text.ends_with(':')
             {
                 line.comment = Some(line.text.len());
@@ -138,7 +151,7 @@ pub(super) fn format(src: &str, raw: &[Token<'_>], layout: &Layout, options: Opt
                 number(&mut line.text, text);
             }
             K::String | K::Bytes if text.contains('\n') => {
-                multiline_string(&mut line.text, text, depth)
+                multiline_string(&mut line.text, text, line.indent)
             }
             _ => line.text.push_str(text.trim_end()),
         }

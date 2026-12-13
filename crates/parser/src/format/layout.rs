@@ -16,7 +16,8 @@ pub(super) struct Layout {
     pub top_level: Set<u32>,
     pub paragraph: Set<u32>,
     pub interpolation: Map<u32, u32>,
-    pub values: Map<u32, usize>,
+    pub values: Map<u32, (u32, usize)>,
+    pub continuations: Map<u32, u32>,
     pub replacements: Map<u32, String>,
     pub lists: Map<u32, bool>,
     pub calls: Set<u32>,
@@ -50,7 +51,14 @@ impl Layout {
             let labels = arena.field_labels(field.labels);
             let value = arena.expr(field.value).span();
             if !src[value.start as usize..value.end as usize].contains('\n') {
-                layout.values.insert(value.start, labels.len());
+                layout
+                    .values
+                    .insert(value.start, (field.span.start, labels.len()));
+            }
+            if let Some(last) = labels.last()
+                && src[last.span.end as usize..value.start as usize].contains('\n')
+            {
+                layout.continuations.insert(value.start, value.end);
             }
             for label in labels {
                 if let Some(alias) = label.postfix_alias
@@ -145,7 +153,17 @@ impl Layout {
                         layout.replacements.insert(lit.span.start, replacement);
                     }
                 }
-                Expr::Binary { lhs, rhs, op, .. } => {
+                Expr::Binary {
+                    lhs,
+                    rhs,
+                    op,
+                    op_span,
+                    ..
+                } => {
+                    let right = arena.expr(*rhs).span();
+                    if src[op_span.end as usize..right.start as usize].contains('\n') {
+                        layout.continuations.insert(right.start, right.end);
+                    }
                     for child in [*lhs, *rhs] {
                         if let Expr::Binary {
                             op: nested,

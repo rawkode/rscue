@@ -37,3 +37,15 @@ fn simplify_keeps_hidden_and_definition_strings_quoted() {
     .unwrap();
     assert_eq!(result, "a:    1\n\"_b\": 2\n\"#c\": 3\n");
 }
+
+#[test]
+fn continuations_end_at_the_last_operand() {
+    check(
+        "x:\n\"a\" |\n\"b\" |\n\"c\"\ny: a |\n{\nv: 2\n} |\nc\nz: true\n",
+        "x:\n\t\"a\" |\n\t\t\"b\" |\n\t\t\"c\"\ny: a |\n\t{\n\t\tv: 2\n\t} |\n\tc\nz: true\n",
+    );
+    check(
+        "#T: {\"ONE\", #enumValue:1} |\n{\"TWO\", #enumValue:2}\n",
+        "#T: {\"ONE\", #enumValue: 1} |\n\t{\"TWO\", #enumValue: 2}\n",
+    );
+}
