@@ -5,6 +5,10 @@
 //! streams (`---` / `...`), anchors/aliases, flow collections, block scalars
 //! (`|`, `>`), and `!!binary` byte sequences.
 
+mod locations;
+use locations::Record;
+pub use locations::{Location, source_locations};
+
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fmt::Write as _;
@@ -77,7 +81,7 @@ pub fn parse_yaml_documents(src: &[u8]) -> Result<Vec<MaterializedValue>, Valida
     let s = std::str::from_utf8(src).map_err(|_| {
         ValidatorError::new(BottomKind::EvalError, "yaml: invalid UTF-8 input")
     })?;
-    let mut parser = YamlParser::new(s);
+    let mut parser = YamlParser::new(s, ());
     parser.parse_stream()
 }
 
@@ -307,16 +311,18 @@ fn looks_like_yaml_number(s: &str) -> bool {
 // YAML 1.2 Parser
 // ============================================================================
 
-struct YamlParser<'a> {
+struct YamlParser<'a, R> {
+    records: R,
     src: &'a str,
     bytes: &'a [u8],
     pos: usize,
     anchors: HashMap<String, MaterializedValue>,
 }
 
-impl<'a> YamlParser<'a> {
-    fn new(src: &'a str) -> Self {
+impl<'a, R: Record> YamlParser<'a, R> {
+    fn new(src: &'a str, records: R) -> Self {
         Self {
+            records,
             src,
             bytes: src.as_bytes(),
             pos: 0,
@@ -499,6 +505,7 @@ impl<'a> YamlParser<'a> {
                 }
             }
 
+            self.records.document(self.pos);
             self.anchors.clear();
             saw_any_doc = true;
             self.skip_blank_and_comment_lines()?;
@@ -600,6 +607,7 @@ impl<'a> YamlParser<'a> {
             return Ok(MaterializedValue::Null);
         }
 
+        self.records.value(self.src, self.pos);
         let (tag, anchor) = self.parse_properties()?;
 
         if ctx == NodeCtx::Block {
@@ -790,6 +798,7 @@ impl<'a> YamlParser<'a> {
             if !self.is_seq_entry_start() {
                 break;
             }
+            self.records.element(items.len(), self.pos);
             self.pos += 1; // consume '-'
             self.skip_spaces_and_comment();
 
@@ -814,6 +823,7 @@ impl<'a> YamlParser<'a> {
                 let item_col = self.current_col();
                 items.push(self.parse_node(item_col, NodeCtx::Block)?);
             }
+            self.records.end();
         }
         Ok(MaterializedValue::List(MaterializedList::closed(items)))
     }
@@ -847,7 +857,9 @@ impl<'a> YamlParser<'a> {
                 break;
             }
 
+            let start = self.pos;
             let key = self.parse_block_map_key()?;
+            self.records.key(&key, start);
             self.skip_spaces();
             if self.peek() != Some(b':') {
                 return Err(self.err("expected ':' after mapping key"));
@@ -885,6 +897,7 @@ impl<'a> YamlParser<'a> {
                 self.parse_node(map_indent + 1, NodeCtx::Block)?
             };
 
+            self.records.end();
             if key == "<<" {
                 apply_merge_key(&mut st, val)?;
             } else {
@@ -967,7 +980,9 @@ impl<'a> YamlParser<'a> {
             if self.at_eof() {
                 return Err(self.err("unterminated flow sequence '['"));
             }
+            self.records.element(items.len(), self.pos);
             items.push(self.parse_node(0, NodeCtx::Flow)?);
+            self.records.end();
             self.skip_flow_ws();
             match self.peek() {
                 Some(b',') => self.pos += 1,
@@ -992,7 +1007,9 @@ impl<'a> YamlParser<'a> {
             if self.at_eof() {
                 return Err(self.err("unterminated flow mapping '{'"));
             }
+            let start = self.pos;
             let key_val = self.parse_flow_map_key()?;
+            self.records.key(&key_val, start);
             self.skip_flow_ws();
             let val = if self.peek() == Some(b':') {
                 self.pos += 1;
@@ -1005,6 +1022,7 @@ impl<'a> YamlParser<'a> {
             } else {
                 MaterializedValue::Null
             };
+            self.records.end();
             if key_val == "<<" {
                 apply_merge_key(&mut st, val)?;
             } else {
@@ -1491,7 +1509,7 @@ fn apply_tag(
     tag: Option<&str>,
     val: MaterializedValue,
     _quoted: bool,
-    parser: &YamlParser<'_>,
+    parser: &YamlParser<'_, impl Record>,
 ) -> Result<MaterializedValue, ValidatorError> {
     let Some(tag) = tag else {
         return Ok(val);
