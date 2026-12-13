@@ -169,3 +169,40 @@ copy: b.port
     assert!(run(root, &["trim", "./..."]).status.success());
     assert_eq!(fs::read_to_string(&file).unwrap(), text);
 }
+
+#[test]
+fn simplify_does_not_capture_references_or_hide_fields_in_comments() {
+    let dir = module();
+    let root = dir.path();
+    let file = root.join("main.cue");
+    fs::write(
+        &file,
+        r#"package example
+
+x: 1
+child: {
+    "x": 2
+    read: x
+}
+items: {
+    a: 1 // keep
+    [_]: _, t: 5
+}
+"#,
+    )
+    .unwrap();
+    let before = run(root, &["export", "."]);
+    assert!(before.status.success(), "{before:?}");
+    let data: serde_json::Value = serde_json::from_slice(&before.stdout).unwrap();
+    assert_eq!(data["child"]["read"], 1);
+    assert_eq!(data["items"]["t"], 5);
+    let result = run(root, &["fmt", "-s", "."]);
+    assert!(result.status.success(), "{result:?}");
+    let after = run(root, &["export", "."]);
+    assert!(after.status.success(), "{after:?}");
+    assert_eq!(before.stdout, after.stdout);
+    let once = fs::read_to_string(&file).unwrap();
+    assert!(once.contains("// keep\n"), "{once}");
+    assert!(run(root, &["fmt", "-s", "."]).status.success());
+    assert_eq!(fs::read_to_string(&file).unwrap(), once);
+}

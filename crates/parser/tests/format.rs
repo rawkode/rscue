@@ -68,3 +68,242 @@ c: -2
     assert_eq!(compact_source(expected).unwrap(), expected);
     assert!(compact_source("field: {").is_err());
 }
+
+fn check_simplify(input: &str, expected: &str) {
+    let opts = Options {
+        simplify: true,
+        ..Options::default()
+    };
+    let once = format_source(input, opts).unwrap();
+    assert_eq!(once, expected);
+    assert_eq!(format_source(&once, opts).unwrap(), once);
+}
+
+#[test]
+fn attribute_and_comment_columns() {
+    check(
+        r##"a:1 @foo() // one
+longer:300 @test(a) // two
+b:2 // three
+child: { inner: 3 @other() }
+
+values:[
+1, // one
+22, // two
+]
+"##,
+        r##"a:      1   @foo()   // one
+longer: 300 @test(a) // two
+b:      2            // three
+child:  {inner: 3 @other()}
+
+values: [
+	1,  // one
+	22, // two
+]
+"##,
+    );
+}
+
+#[test]
+fn bracket_edges_and_documented_chain() {
+    check(
+        r##"a:{
+}
+b:[
+]
+c: {x: {
+y:1
+}}
+l: [
+for v in s {
+ v
+}]
+d: p:
+ // belongs to q
+ q: 1
+"##,
+        r##"a: {}
+b: []
+c: {
+	x: {
+		y: 1
+	}
+}
+l: [
+	for v in s {
+		v
+	}
+]
+d: p: {
+	// belongs to q
+	q: 1
+}
+"##,
+    );
+}
+
+#[test]
+fn interpolation_boundaries() {
+    check(
+        r##"a: "  \( 2 * x ) and  \( [ a, b ] )   "
+b: "keep \(
+    1 +
+  2) here"
+c: #"lit \#(  f( " (  \( 1 + 4 )  ) " , x ) ) end"#
+d: """
+   before
+   \(
+
+   4)
+   after
+   """
+"##,
+        r##"a: "  \(2*x) and  \([a, b])   "
+b: "keep \(1+2) here"
+c: #"lit \#(f(" (  \(1+4)  ) ", x)) end"#
+d: """
+	before
+	\(
+
+		4
+	)
+	after
+	"""
+"##,
+    );
+}
+
+#[test]
+fn keyed_comprehensions_and_fallbacks() {
+    check(
+        r##"@experiment(try)
+
+package p
+fallback: true
+for key, value in obj { (key):value }
+x:[for k,
+v in obj { k+v }]
+y: [for k,v in obj if k == "x" {v} fallback {0}]
+"##,
+        r##"@experiment(try)
+
+package p
+
+fallback: true
+for key, value in obj {(key): value}
+x: [for k, v in obj {k + v}]
+y: [for k, v in obj if k == "x" {v} otherwise {0}]
+"##,
+    );
+}
+
+#[test]
+fn operators_keep_token_boundaries() {
+    check(
+        r##"f: f(1 + 2)
+r: a | f(x + y)
+m: 1 + 2 * 3 * 4
+s: b[1+2:3+4]
+v: [a[1+2]]
+b: f(x + +a, n - -b)
+"##,
+        r##"f: f(1 + 2)
+r: a | f(x+y)
+m: 1 + 2*3*4
+s: b[1+2 : 3+4]
+v: [a[1+2]]
+b: f(x + +a, n - -b)
+"##,
+    );
+}
+
+#[test]
+fn simplify_doc_markers_and_inline_comments() {
+    check_simplify(
+        r##"x: {
+ a:1 // keep
+ [_]: _, t:5
+}
+y: {
+ // open
+ [string]: _ // marker
+ // field
+ f: 1
+}
+z: {
+ b: {c: {d:1}}
+}
+// keep doc
+doc: {prefix: 2}
+"##,
+        r##"x: {
+	a: 1 // keep
+	t: 5
+	...
+}
+y: {
+	// field
+	f: 1
+	// open
+	... // marker
+}
+z: b: c: d: 1
+// keep doc
+doc: {prefix: 2}
+"##,
+    );
+}
+
+#[test]
+fn simplify_respects_scope() {
+    check_simplify(
+        r##"package p
+x: 7
+obj: {"x":2, got:x}
+sel: { "x":3, got: obj.x }
+nest: { "x":4, got: {x:5, it:x} }
+pattern: ["key"]: string
+"package": 9
+"import": 8
+"##,
+        r##"package p
+
+x:    7
+obj:  {"x": 2, got: x}
+sel:  {x: 3, got: obj.x}
+nest: {x: 4, got: {x: 5, it: x}}
+pattern: key?: string
+"package": 9
+"import":  8
+"##,
+    );
+}
+
+#[test]
+fn simplify_shadowed_markers() {
+    check_simplify(
+        r##"a: {let string = "allowed", key: {[string]: _}}
+b: {[string]: _, value: 1}
+c: {[_]: _, value: 2, ...}
+d: { for string in names {key:{[string]:_}}}
+"##,
+        r##"a: {let string = "allowed", key: [string]: _}
+b: {[string]: _, value: 1}
+c: {value: 2, ...}
+d: {for string in names {key: [string]: _}}
+"##,
+    );
+}
+
+#[test]
+fn moving_an_open_marker_cannot_comment_out_a_closing_brace() {
+    check_simplify(
+        "x: {[_]: _, // open\nv: 1}",
+        "x: {\n\tv: 1\n\t... // open\n}\n",
+    );
+    check_simplify(
+        "x: {[_]: _, // open\nv: 1,\n}",
+        "x: {\n\tv: 1\n\t... // open\n}\n",
+    );
+}

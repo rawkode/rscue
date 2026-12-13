@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use rscue_core::MaterializedValue as Value;
+use rscue_parser::format::{Options, format_source};
 use rscue_stdlib::json_fmt::unmarshal_json;
 
 use super::{
@@ -250,5 +251,14 @@ pub(super) fn render(
         }
     }
     let header = literals.preamble(package);
-    schema::format(&format!("{header}{}", declarations.join("\n")))
+    // Data imports use the simplified field chains of the CUE encoder,
+    // including when a YAML line comment separates two labels.
+    format_source(
+        &format!("{header}{}", declarations.join("\n")),
+        Options {
+            simplify: true,
+            ..Options::default()
+        },
+    )
+    .map_err(|d| plain(format!("cannot format CUE: {}", d[0].message)))
 }

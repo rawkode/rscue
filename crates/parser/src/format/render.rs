@@ -1,7 +1,7 @@
 use std::fmt::Write;
 
 use super::{Options, layout::Layout};
-use crate::{Token, TokenKind as K};
+use crate::{AstArena, InterpLit, InterpPart, Token, TokenKind as K};
 
 #[derive(Default)]
 struct Line {
@@ -10,6 +10,7 @@ struct Line {
     blank_before: bool,
     // Byte offset of the space before the RHS and the number of chained labels.
     value: Option<(usize, usize)>,
+    attr: Option<usize>,
     comment: Option<usize>,
 }
 
@@ -31,15 +32,12 @@ struct Group {
     has_comma: bool,
     alias: bool,
     bracket: bool,
+    open_break: bool,
+    close_break: bool,
+    comma_after: Option<u32>,
 }
 
-pub(super) fn format(
-    src: &str,
-    raw: &[Token<'_>],
-    layout: &Layout,
-    options: Options,
-    compact: bool,
-) -> String {
+fn fold_strings<'a>(src: &'a str, raw: &[Token<'a>], layout: &Layout) -> Vec<Token<'a>> {
     // Keep interpolation segments together, including nested strings. Their
     // literal whitespace cannot be inferred from the spacing between tokens.
     let mut tokens = Vec::with_capacity(raw.len());
@@ -49,7 +47,8 @@ pub(super) fn format(
             continue;
         }
         let mut token = token;
-        if let Some(&until) = layout.interpolation.get(&token.span.start) {
+        if let Some(lit) = layout.interpolation.get(&token.span.start) {
+            let until = lit.span.end;
             token.slice = &src[token.span.start as usize..until as usize];
             token.kind = K::String;
             token.span.end = until;
@@ -57,6 +56,130 @@ pub(super) fn format(
         }
         tokens.push(token);
     }
+    tokens
+}
+
+/// Work from the innermost strings out. Each interpolation is a single
+/// operand of its enclosing expression, including its literal whitespace.
+pub(super) fn interpolations(src: &str, raw: &[Token<'_>], arena: &AstArena, layout: &mut Layout) {
+    for token in raw.iter().rev().filter(|t| t.kind == K::Interpolation) {
+        let start = token.span.start;
+        if let Some(&lit) = layout.interpolation.get(&start)
+            && let Some(text) = interpolation(src, raw, arena, layout, lit)
+            && text != src[start as usize..lit.span.end as usize]
+        {
+            layout.replacements.insert(start, text);
+        }
+    }
+}
+
+fn interpolation(
+    src: &str,
+    raw: &[Token<'_>],
+    arena: &AstArena,
+    layout: &Layout,
+    lit: InterpLit,
+) -> Option<String> {
+    let start = lit.span.start as usize;
+    let end = lit.span.end as usize;
+    let literal = &src[start..end];
+    let quotes = literal.trim_start_matches('#');
+    let multi = quotes.starts_with("\"\"\"") || quotes.starts_with("'''");
+    let indent = if multi {
+        let (_, last) = literal.rsplit_once('\n')?;
+        Some(&last[..last.len() - last.trim_start().len()])
+    } else {
+        None
+    };
+
+    let mut out = String::with_capacity(literal.len());
+    let mut cursor = start;
+    for part in arena.interp_parts(lit.parts) {
+        let InterpPart::Expr { span, .. } = part else {
+            continue;
+        };
+        let left = &src[cursor..span.start as usize];
+        let right = &src[span.end as usize..end];
+        let before = left.trim_end();
+        let after = right.trim_start();
+        // Preserve comments at either delimiter and expressions where
+        // flattening would discard an implicit comma.
+        if !before.ends_with('(') || !after.starts_with(')') {
+            return None;
+        }
+        let leading = &left[before.len()..];
+        let trailing = &right[..right.len() - after.len()];
+        let balanced = multi && (leading.contains('\n') || trailing.contains('\n'));
+        out.push_str(before);
+        let first = raw.partition_point(|t| t.span.start < span.start);
+        let last = raw.partition_point(|t| t.span.start < span.end);
+        let tokens = fold_strings(src, &raw[first..last], layout);
+        let groups = groups(src, &tokens, layout);
+        let mut stack = Vec::new();
+        let mut prev: Option<Token<'_>> = None;
+        for (i, &token) in tokens.iter().enumerate() {
+            if token.kind == K::Comment || token.slice.contains('\n') {
+                return None;
+            }
+            let group = stack.last().copied().unwrap_or_default();
+            if let Some(p) = prev {
+                let gap = &src[p.span.end as usize..token.span.start as usize];
+                if gap.contains('\n') && p.kind.triggers_comma() {
+                    return None;
+                }
+                if gap.contains('\n')
+                    && let Some(indent) = indent
+                {
+                    out.push('\n');
+                    out.push_str(indent);
+                    out.push_str(if balanced { "\t\t" } else { "\t" });
+                } else if space(p, token, group, layout) {
+                    out.push(' ');
+                }
+            } else if balanced {
+                if leading.matches('\n').nth(1).is_some() {
+                    out.push('\n');
+                }
+                out.push('\n');
+                out.push_str(indent?);
+                out.push('\t');
+            }
+            match token.kind {
+                K::LParen | K::LBracket | K::LBrace => stack.push(groups[i]),
+                K::RParen | K::RBracket | K::RBrace => {
+                    stack.pop();
+                }
+                _ => {}
+            }
+            out.push_str(
+                layout
+                    .replacements
+                    .get(&token.span.start)
+                    .map_or(token.slice, String::as_str),
+            );
+            prev = Some(token);
+        }
+        if balanced {
+            if trailing.matches('\n').nth(1).is_some() {
+                out.push('\n');
+            }
+            out.push('\n');
+            out.push_str(indent?);
+        }
+        cursor = end - after.len();
+    }
+    out.push_str(&src[cursor..end]);
+    Some(out)
+}
+
+pub(super) fn format(
+    src: &str,
+    raw: &[Token<'_>],
+    layout: &Layout,
+    options: Options,
+    compact: bool,
+) -> String {
+    let tokens = fold_strings(src, raw, layout);
     let groups = groups(src, &tokens, layout);
     if compact {
         return compact_tokens(&tokens, &groups, layout);
@@ -70,6 +193,7 @@ pub(super) fn format(
     let mut force_break = false;
     let mut paragraph = false;
     let mut line_start = 0;
+    let mut line_level = 0;
     // Each explicit continuation lasts through its RHS, including nested
     // groups. A chain of operators at one precedence stays at one indent.
     let mut continuations = Vec::<u32>::new();
@@ -79,12 +203,27 @@ pub(super) fn format(
         let kind = token.kind;
         let group = stack.last().copied().unwrap_or_default();
         let gap = &src[last_end..start as usize];
-        let newlines = gap.bytes().filter(|&b| b == b'\n').count();
+        let empty = matches!(
+            (prev.map(|p| p.kind), kind),
+            (Some(K::LBrace), K::RBrace) | (Some(K::LBracket), K::RBracket)
+        );
+        let after_key = prev.is_some_and(|t| layout.for_keys.contains(&t.span.start));
+        let newlines = if empty || after_key && kind != K::Comment {
+            0
+        } else {
+            gap.bytes().filter(|&b| b == b'\n').count()
+        };
         let closing = matches!(kind, K::RParen | K::RBracket | K::RBrace);
         let opening = matches!(kind, K::LParen | K::LBracket | K::LBrace);
         let next_line =
             next.is_none_or(|n| src[token.span.end as usize..n.span.start as usize].contains('\n'));
         last_end = token.span.end as usize;
+        if after_key && kind == K::Comma {
+            continue;
+        }
+        if after_key {
+            line.text.push(',');
+        }
         if kind == K::Comma {
             let trailing =
                 next.is_none_or(|n| matches!(n.kind, K::RParen | K::RBrace | K::RBracket));
@@ -95,7 +234,9 @@ pub(super) fn format(
             }
             let preserve =
                 group.call || (group.list && group.has_comma && !options.remove_list_commas);
-            if trailing && !next_line || (next_line || before_comment) && !preserve {
+            if trailing && !(next_line || group.close_break)
+                || (next_line || before_comment || trailing) && !preserve
+            {
                 continue;
             }
         }
@@ -112,14 +253,19 @@ pub(super) fn format(
             || newlines > 0 && !matches!(kind, K::Colon | K::Comma)
             || starts_decl
             || is_paragraph
-            || (group.imports && closing)
+            || (group.close_break && closing)
         {
             let after_comment = prev.is_some_and(|p| p.kind == K::Comment);
             line.finish(&mut lines);
-            paragraph |= newlines > 1 || (is_paragraph && !after_comment);
+            let doc = kind == K::Comment
+                && newlines > 0
+                && prev.is_some_and(|t| layout.section_after.contains(&t.span.end))
+                && leads_decl(src, &tokens[i..]);
+            paragraph |= newlines > 1 || (is_paragraph && !after_comment) || doc;
         }
         if line.text.is_empty() {
             line_start = start;
+            line_level = stack.len();
             while continuations.last().is_some_and(|end| *end <= start) {
                 continuations.pop();
             }
@@ -131,6 +277,10 @@ pub(super) fn format(
             paragraph = false;
         }
         force_break = false;
+        let text = layout
+            .replacements
+            .get(&start)
+            .map_or(token.slice, String::as_str);
         let multiline = opening && groups[i].multiline;
         if !line.text.is_empty() && prev.is_some_and(|p| space(p, token, group, layout)) {
             if let Some(&(field_start, count)) = layout.values.get(&start)
@@ -138,23 +288,22 @@ pub(super) fn format(
                 && line.value.is_none()
                 && !line.text.starts_with("let ")
                 && !multiline
-                && !token.slice.contains('\n')
+                && !text.contains('\n')
                 && (options.align || !matches!(kind, K::LBracket | K::LBrace))
             {
                 line.value = Some((line.text.len(), count));
             }
-            if matches!(kind, K::Comment | K::Attr)
-                && line.comment.is_none()
-                && !line.text.ends_with(':')
-            {
-                line.comment = Some(line.text.len());
+            if stack.len() == line_level && !line.text.ends_with(':') {
+                match kind {
+                    K::Attr if line.value.is_some() && line.attr.is_none() => {
+                        line.attr = Some(line.text.len())
+                    }
+                    K::Comment => line.comment = Some(line.text.len()),
+                    _ => {}
+                }
             }
             line.text.push(' ');
         }
-        let text = layout
-            .replacements
-            .get(&start)
-            .map_or(token.slice, String::as_str);
         match kind {
             K::Int | K::Float if text.contains('.') || kind == K::Float => {
                 number(&mut line.text, text);
@@ -169,14 +318,13 @@ pub(super) fn format(
             if new.indent {
                 depth += 1;
             }
-            force_break = new.imports && (next_line || !next.is_some_and(|n| n.kind == K::Comment));
+            force_break = (new.open_break || new.imports)
+                && (next_line || !next.is_some_and(|n| n.kind == K::Comment));
             stack.push(new);
         }
         let outer = stack.last().copied().unwrap_or_default();
         if (outer.list && outer.has_comma && !options.remove_list_commas || outer.call)
-            && !opening
-            && !matches!(kind, K::Comma | K::Comment)
-            && next.is_some_and(|n| matches!(n.kind, K::RBracket | K::RParen) && next_line)
+            && outer.comma_after == Some(start)
         {
             line.text.push(',');
         }
@@ -186,8 +334,7 @@ pub(super) fn format(
         prev = Some(token);
     }
     line.finish(&mut lines);
-    align(&mut lines, false);
-    align(&mut lines, true);
+    align(&mut lines);
     let mut out = String::with_capacity(src.len());
     for line in lines {
         if line.blank_before {
@@ -248,7 +395,9 @@ fn groups(src: &str, tokens: &[Token<'_>], layout: &Layout) -> Vec<Group> {
                 g.list = layout.lists.contains_key(&t.span.start);
                 g.has_comma = layout.lists.get(&t.span.start).copied().unwrap_or_default();
                 g.call = layout.calls.contains(&t.span.start);
+                g.open_break = layout.open_breaks.contains(&t.span.start);
                 g.indent = g.imports
+                    || g.open_break
                     || tokens.get(i + 1).is_some_and(|next| {
                         next.kind == K::Comment
                             || src[t.span.end as usize..next.span.start as usize].contains('\n')
@@ -259,8 +408,27 @@ fn groups(src: &str, tokens: &[Token<'_>], layout: &Layout) -> Vec<Group> {
             }
             K::RParen | K::RBracket | K::RBrace => {
                 if let Some(start) = stack.pop() {
-                    groups[start].multiline |=
-                        src[tokens[start].span.end as usize..t.span.start as usize].contains('\n');
+                    let g = &mut groups[start];
+                    let inner = &tokens[start + 1..i];
+                    g.multiline |= !inner.is_empty()
+                        && src[tokens[start].span.end as usize..t.span.start as usize]
+                            .contains('\n');
+                    let close_line =
+                        src[tokens[i - 1].span.end as usize..t.span.start as usize].contains('\n');
+                    let hug = inner.first().is_some_and(|first| {
+                        matches!(first.kind, K::LParen | K::LBracket | K::LBrace)
+                    }) && inner.last().is_some_and(|last| {
+                        matches!(last.kind, K::RParen | K::RBracket | K::RBrace)
+                    });
+                    g.close_break = g.imports || (!inner.is_empty() && g.indent && !hug);
+                    g.indent |= layout.indents.contains(&tokens[start].span.start);
+                    if (g.call || g.list)
+                        && (g.close_break || close_line)
+                        && let Some(last) = inner.iter().rev().find(|t| t.kind != K::Comment)
+                        && last.kind != K::Comma
+                    {
+                        g.comma_after = Some(last.span.start);
+                    }
                 }
             }
             _ => {}
@@ -271,7 +439,11 @@ fn groups(src: &str, tokens: &[Token<'_>], layout: &Layout) -> Vec<Group> {
 
 fn space(left: Token<'_>, right: Token<'_>, group: Group, layout: &Layout) -> bool {
     let (a, b) = (left.kind, right.kind);
-    if b == K::Comment {
+    if b == K::Comment
+        || b == K::Colon && layout.spaced_colons.contains(&right.span.start)
+        || a == K::Colon && layout.spaced_colons.contains(&left.span.start)
+        || a == K::Eq && matches!(b, K::EqEq | K::Match)
+    {
         return true;
     }
     if matches!(
@@ -315,56 +487,118 @@ fn space(left: Token<'_>, right: Token<'_>, group: Group, layout: &Layout) -> bo
     true
 }
 
-fn align(lines: &mut [Line], comments: bool) {
-    let cell = |line: &Line| {
-        if comments {
-            line.comment.map(|pos| (pos, 0))
-        } else {
-            line.value
+// An own-line comment separated from the next declaration by a blank
+// line, or left at the end of a group, is not a doc comment.
+fn leads_decl(src: &str, tokens: &[Token<'_>]) -> bool {
+    for pair in tokens.windows(2) {
+        let next = pair[1];
+        if src[pair[0].span.end as usize..next.span.start as usize]
+            .bytes()
+            .filter(|b| *b == b'\n')
+            .nth(1)
+            .is_some()
+        {
+            return false;
         }
-    };
+        if next.kind != K::Comment {
+            return !matches!(next.kind, K::RBrace | K::RBracket | K::RParen | K::KwImport);
+        }
+    }
+    false
+}
+
+fn align(lines: &mut [Line]) {
     let mut start = 0;
     while start < lines.len() {
-        let Some((pos, count)) = cell(&lines[start]) else {
-            start += 1;
+        let Some((_, count)) = lines[start].value else {
+            let mut end = start;
+            while let Some(line) = lines.get(end)
+                && (start == end || !line.blank_before)
+                && line.indent == lines[start].indent
+                && line.value.is_none()
+                && line.comment.is_some()
+            {
+                end += 1;
+            }
+            if end > start + 1 {
+                let group = &mut lines[start..end];
+                let width = group
+                    .iter()
+                    .map(|row| row.text[..row.comment.unwrap()].chars().count())
+                    .max()
+                    .unwrap();
+                for row in group {
+                    let end = row.comment.unwrap();
+                    row.text
+                        .insert_str(end, &" ".repeat(width - row.text[..end].chars().count()));
+                }
+            }
+            start = end.max(start + 1);
             continue;
         };
-        let mut width = lines[start].text[..pos].chars().count();
         let mut end = start + 1;
-        while let Some(line) = lines.get(end) {
-            if line.blank_before || line.indent != lines[start].indent {
-                break;
-            }
-            let Some((pos, n)) = cell(line) else {
-                if comments && line.value.is_some() {
-                    end += 1;
-                    continue;
-                }
-                break;
-            };
-            if n != count
-                || comments
-                    && line.text[pos..].starts_with(" @")
-                        != lines[start].text[cell(&lines[start]).unwrap().0..].starts_with(" @")
-            {
-                break;
-            }
-            width = width.max(line.text[..pos].chars().count());
+        while let Some(line) = lines.get(end)
+            && !line.blank_before
+            && line.indent == lines[start].indent
+            && line.value.is_some_and(|(_, n)| n == count)
+        {
             end += 1;
         }
-        for line in &mut lines[start..end] {
-            let Some((pos, _)) = cell(line) else {
-                continue;
-            };
-            let extra = width - line.text[..pos].chars().count();
-            if extra > 0 {
-                line.text.insert_str(pos, &" ".repeat(extra));
-                if let Some(index) = &mut line.comment {
-                    *index += extra;
-                }
-            }
+        if end > start + 1 {
+            align_fields(&mut lines[start..end]);
         }
         start = end;
+    }
+}
+
+fn align_fields(lines: &mut [Line]) {
+    let mut label_width = 0;
+    let mut value_width = 0;
+    let mut attr_width = 0;
+    let mut attrs = 0;
+    let mut comments = 0;
+    for row in lines.iter() {
+        let (start, _) = row.value.unwrap();
+        label_width = label_width.max(row.text[..start].chars().count());
+        if let Some(end) = row.attr.or(row.comment) {
+            value_width = value_width.max(row.text[start..end].chars().count());
+        }
+        attrs += usize::from(row.attr.is_some());
+        comments += usize::from(row.comment.is_some());
+        if let (Some(attr), Some(comment)) = (row.attr, row.comment) {
+            attr_width = attr_width.max(row.text[attr..comment].chars().count());
+        }
+    }
+    for row in lines {
+        let (start, _) = row.value.unwrap();
+        if let Some(comment) = row.comment {
+            let extra = if let Some(attr) = row.attr {
+                if comments > 1 {
+                    attr_width - row.text[attr..comment].chars().count()
+                } else {
+                    0
+                }
+            } else if attrs > 0 {
+                if comments > 1 { attr_width.max(1) } else { 1 }
+            } else {
+                0
+            };
+            if extra > 0 {
+                row.text.insert_str(comment, &" ".repeat(extra));
+            }
+        }
+        if (attrs > 1 || comments > 1)
+            && let Some(end) = row.attr.or(row.comment)
+        {
+            let extra = value_width - row.text[start..end].chars().count();
+            if extra > 0 {
+                row.text.insert_str(end, &" ".repeat(extra));
+            }
+        }
+        let extra = label_width - row.text[..start].chars().count();
+        if extra > 0 {
+            row.text.insert_str(start, &" ".repeat(extra));
+        }
     }
 }
 

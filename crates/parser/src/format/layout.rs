@@ -1,32 +1,51 @@
-use rscue_core::Spanned;
+use rscue_core::{Idx, Spanned};
 use rustc_hash::{FxHashMap as Map, FxHashSet as Set};
 
 use super::Options;
-use crate::{AstArena, Expr, ExprId, FieldId, FieldLabelKind, File};
+use crate::{
+    AstArena, Comprehension, Decl, DeclId, EmbeddingKind, Expr, ExprId, FallbackKind, FieldId,
+    FieldLabelKind, File, InterpLit, InterpPart, Stmt, StmtId,
+};
 
 /// Byte offsets give both the AST and token printer a common coordinate system.
-/// A compact set of exceptions keeps formatting independent of arena allocation order.
+/// Most tokens use the default spacing. These offsets identify exceptions.
 #[derive(Default)]
 pub(super) struct Layout {
     pub unary: Set<u32>,
     pub postfix: Set<u32>,
     pub tight: Set<u32>,
+    pub spaced_colons: Set<u32>,
     pub alias: Set<u32>,
     pub imports: Set<u32>,
     pub top_level: Set<u32>,
     pub paragraph: Set<u32>,
-    pub interpolation: Map<u32, u32>,
+    pub interpolation: Map<u32, InterpLit>,
     pub values: Map<u32, (u32, usize)>,
     pub continuations: Map<u32, u32>,
     pub replacements: Map<u32, String>,
     pub lists: Map<u32, bool>,
     pub calls: Set<u32>,
+    pub for_keys: Set<u32>,
+    pub open_breaks: Set<u32>,
+    pub indents: Set<u32>,
+    pub section_after: Set<u32>,
 }
 
 impl Layout {
     pub fn new(src: &str, file: &File, arena: &AstArena, options: Options) -> Self {
         let mut layout = Self::default();
+        let unquotable = options
+            .simplify
+            .then(|| super::labels::unquotable(file, arena));
         let mut preamble = file.package.is_some();
+        if file.package.is_none()
+            && let Some(&id) = arena.attr_list(file.attrs).last()
+        {
+            layout.section_after.insert(arena.attr(id).span.end);
+        }
+        if let Some(&id) = arena.import_decls(file.imports).last() {
+            layout.section_after.insert(arena.import_decl(id).span.end);
+        }
         for &decl in arena.import_decls(file.imports) {
             let decl = arena.import_decl(decl);
             if preamble {
@@ -46,11 +65,40 @@ impl Layout {
                 layout.paragraph.insert(offset);
             }
         }
+        for index in 0..arena.stmt_count() {
+            if let Stmt::For(clause) = arena.stmt(StmtId::from_raw(index as u32))
+                && let Some(key) = clause.key
+            {
+                layout.for_keys.insert(key.span.start);
+            }
+        }
+        for index in 0..arena.decl_count() {
+            let decl = arena.decl(DeclId::from_raw(index as u32));
+            if !matches!(decl, Decl::Field(_)) {
+                layout.section_after.insert(decl.resolve_span(arena).end);
+            }
+            if let Decl::Embedding(embedding) = decl
+                && let EmbeddingKind::Comprehension(comp) = &embedding.kind
+            {
+                layout.fallback(comp);
+            }
+        }
         for index in 0..arena.field_count() {
             let field = arena.field(FieldId::from_raw(index as u32));
             let labels = arena.field_labels(field.labels);
+            if let Some(first) = labels.first()
+                && let FieldLabelKind::Ident(id) = first.kind
+                && (arena.str(id.name).starts_with('#') || arena.str(id.name).starts_with("_#"))
+            {
+                layout.section_after.insert(field.span.end);
+            }
             let value = arena.expr(field.value).span();
-            if !src[value.start as usize..value.end as usize].contains('\n') {
+            let value_src = &src[value.start as usize..value.end as usize];
+            if matches!(arena.expr(field.value), Expr::Interpolation(_))
+                || !value_src.contains('\n')
+                || (value_src.starts_with(['{', '['])
+                    && value_src[1..].trim_start().starts_with(['}', ']']))
+            {
                 layout
                     .values
                     .insert(value.start, (field.span.start, labels.len()));
@@ -59,6 +107,13 @@ impl Layout {
                 && src[last.span.end as usize..value.start as usize].contains('\n')
             {
                 layout.continuations.insert(value.start, value.end);
+            }
+            for pair in labels.windows(2) {
+                let a = pair[0].span.end;
+                let b = pair[1].span.start;
+                if !options.simplify && src[a as usize..b as usize].contains('\n') {
+                    layout.continuations.insert(b, value.end);
+                }
             }
             for label in labels {
                 if let Some(alias) = label.postfix_alias
@@ -77,28 +132,60 @@ impl Layout {
                     layout.alias.insert(prefix.span.end + eq as u32);
                 }
                 if let FieldLabelKind::Interpolation(lit) = label.kind {
-                    layout.interpolation.insert(lit.span.start, lit.span.end);
+                    layout.interpolation.insert(lit.span.start, lit);
                 }
                 if options.simplify
                     && let FieldLabelKind::String(lit) = label.kind
                 {
                     let name = arena.str(lit.value);
-                    if plain_identifier(name) {
+                    if unquotable
+                        .as_ref()
+                        .is_some_and(|set| set.contains(&lit.span.start))
+                    {
                         layout.replacements.insert(lit.span.start, name.to_owned());
                     }
                 }
             }
         }
-        for index in 0..arena.expr_count() {
-            match arena.expr(ExprId::from_raw(index as u32)) {
-                Expr::Unary { op_span, .. } => {
+        // The parser allocates operands before their parents. A reverse
+        // pass propagates nesting without recursion or repeated tree walks.
+        let mut depth = vec![0usize; arena.expr_count()];
+        for index in (0..arena.expr_count()).rev() {
+            let level = depth[index];
+            let expr = arena.expr(ExprId::from_raw(index as u32));
+            match expr {
+                Expr::Comprehension(comp) => layout.fallback(comp),
+                Expr::Unary { op_span, expr, .. } => {
                     layout.unary.insert(op_span.start);
+                    depth[expr.index()] = level;
                 }
-                Expr::Postfix { op_span, .. } => {
+                Expr::Postfix { op_span, expr, .. } => {
                     layout.postfix.insert(op_span.start);
+                    depth[expr.index()] = level;
                 }
+                Expr::Selector { base, .. } => depth[base.index()] = level,
+                Expr::Paren { inner, .. } => depth[inner.index()] = level.saturating_sub(1),
                 Expr::Alias { eq_span, .. } => {
                     layout.alias.insert(eq_span.start);
+                }
+                Expr::Struct(st) => {
+                    if arena.decl_list(st.decls).windows(2).any(|pair| {
+                        let a = arena.decl(pair[0]).resolve_span(arena).end;
+                        let b = arena.decl(pair[1]).resolve_span(arena).start;
+                        src[a as usize..b as usize].contains('\n')
+                    }) {
+                        layout.indents.insert(st.span.start);
+                    }
+                    // A field label between two openers needs its own line
+                    // when the value spans multiple lines.
+                    if let Some(&first) = arena.decl_list(st.decls).first()
+                        && let Decl::Field(field) = arena.decl(first)
+                        && let value = arena.expr(arena.field(*field).value)
+                        && matches!(value, Expr::List(_) | Expr::Struct(_))
+                        && !layout.values.contains_key(&value.span().start)
+                    {
+                        layout.open_breaks.insert(st.span.start);
+                    }
                 }
                 Expr::List(list) => {
                     let mut elements = arena
@@ -121,36 +208,11 @@ impl Layout {
                     layout.lists.insert(list.span.start, commas);
                 }
                 Expr::Interpolation(lit) => {
-                    layout.interpolation.insert(lit.span.start, lit.span.end);
-                    // Only remove whitespace immediately inside the syntactic
-                    // interpolation delimiters. Keep literal bytes untouched.
-                    let start = lit.span.start as usize;
-                    let end = lit.span.end as usize;
-                    let mut cursor = start;
-                    let mut replacement = String::new();
+                    layout.interpolation.insert(lit.span.start, *lit);
                     for part in arena.interp_parts(lit.parts) {
-                        let crate::InterpPart::Expr { span, .. } = part else {
-                            continue;
-                        };
-                        let left = &src[cursor..span.start as usize];
-                        let right = &src[span.end as usize..end];
-                        let trimmed = left.trim_end_matches([' ', '\t']);
-                        replacement.push_str(if trimmed.ends_with('(') {
-                            trimmed
-                        } else {
-                            left
-                        });
-                        replacement.push_str(&src[span.start as usize..span.end as usize]);
-                        let trimmed = right.trim_start_matches([' ', '\t']);
-                        cursor = if trimmed.starts_with(')') {
-                            end - trimmed.len()
-                        } else {
-                            span.end as usize
-                        };
-                    }
-                    replacement.push_str(&src[cursor..end]);
-                    if replacement != src[start..end] {
-                        layout.replacements.insert(lit.span.start, replacement);
+                        if let InterpPart::Expr { expr, .. } = part {
+                            depth[expr.index()] = level + 1;
+                        }
                     }
                 }
                 Expr::Binary {
@@ -164,15 +226,18 @@ impl Layout {
                     if src[op_span.end as usize..right.start as usize].contains('\n') {
                         layout.continuations.insert(right.start, right.end);
                     }
-                    for child in [*lhs, *rhs] {
-                        if let Expr::Binary {
-                            op: nested,
-                            op_span,
-                            ..
-                        } = arena.expr(child)
-                            && nested.precedence() >= 6
-                            && nested.precedence() > op.precedence()
-                        {
+                    // Same-precedence chains share their parent's spacing.
+                    let chain = matches!(arena.expr(*lhs), Expr::Binary { op: nested, .. }
+                        if nested.precedence() == op.precedence());
+                    depth[lhs.index()] = level + usize::from(!chain);
+                    depth[rhs.index()] = level + 1;
+                    if level > 0 && op.precedence() >= 6 {
+                        // Joining a sign to the operator can change the token.
+                        let rhs = &src[right.start as usize..right.end as usize];
+                        if !matches!(
+                            (op.symbol(), rhs.as_bytes().first()),
+                            ("+", Some(b'+')) | ("-", Some(b'-')) | ("/", Some(b'*'))
+                        ) {
                             layout.tight.insert(op_span.start);
                         }
                     }
@@ -182,17 +247,29 @@ impl Layout {
                     if let Some(open) = src[end as usize..].find('(') {
                         layout.calls.insert(end + open as u32);
                     }
-                    if arena.expr_list(*args).len() <= 1 {
-                        continue;
-                    }
-                    for id in arena.expr_list(*args) {
-                        layout.compact_expression(arena, *id);
+                    let args = arena.expr_list(*args);
+                    let child_level = level + usize::from(args.len() > 1);
+                    depth[func.index()] = child_level;
+                    for id in args {
+                        depth[id.index()] = child_level;
                     }
                 }
-                Expr::Index { index, .. } => layout.compact_expression(arena, *index),
+                Expr::Index { index, .. } => depth[index.index()] = level + 1,
                 Expr::Slice { low, high, .. } => {
                     for id in [*low, *high].into_iter().flatten() {
-                        layout.compact_expression(arena, id);
+                        depth[id.index()] = level + 1;
+                    }
+                    if level == 0
+                        && let (Some(lo), Some(hi)) = (*low, *high)
+                        && [lo, hi]
+                            .iter()
+                            .any(|&id| matches!(arena.expr(id), Expr::Binary { .. }))
+                    {
+                        let left = arena.expr(lo).span().end;
+                        let right = arena.expr(hi).span().start;
+                        if let Some(offset) = src[left as usize..right as usize].find(':') {
+                            layout.spaced_colons.insert(left + offset as u32);
+                        }
                     }
                 }
                 _ => {}
@@ -201,27 +278,12 @@ impl Layout {
         layout
     }
 
-    fn compact_expression(&mut self, arena: &AstArena, id: ExprId) {
-        let mut pending = vec![id];
-        while let Some(id) = pending.pop() {
-            if let Expr::Binary {
-                op,
-                lhs,
-                rhs,
-                op_span,
-                ..
-            } = arena.expr(id)
-                && op.precedence() >= 6
-                && self.tight.insert(op_span.start)
-            {
-                pending.extend([*lhs, *rhs]);
-            }
+    fn fallback(&mut self, comp: &Comprehension) {
+        if let Some(clause) = comp.fallback
+            && clause.kind == FallbackKind::Fallback
+        {
+            self.replacements
+                .insert(clause.span.start, "otherwise".to_owned());
         }
     }
-}
-
-fn plain_identifier(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_alphabetic() || c == '$')
-        && chars.all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
 }
