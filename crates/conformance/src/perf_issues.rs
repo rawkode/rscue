@@ -299,7 +299,8 @@ pub fn measure_curve_with_cutoff<S: PerfScenario, R: ScalingRunner>(
 }
 
 /// Runs `warmup` unmeasured iterations followed by `samples` measured iterations and returns
-/// the median-elapsed [`ScalingMeasurement`].
+/// the median-elapsed [`ScalingMeasurement`]. A timeout or unexpected
+/// result in any iteration is returned immediately, including during warmup.
 pub fn measure_depth_median<S: PerfScenario, R: ScalingRunner>(
     runner: &R,
     scenario: &S,
@@ -308,20 +309,26 @@ pub fn measure_depth_median<S: PerfScenario, R: ScalingRunner>(
     warmup: usize,
     samples: usize,
 ) -> Result<ScalingMeasurement, ConformanceError> {
-    let sample_count = samples.max(1);
-    for _ in 0..warmup {
-        let m = runner.measure_depth(scenario, depth, timeout)?;
-        if m.timed_out {
+    sample_median(warmup, samples, scenario.expect_success(), || {
+        runner.measure_depth(scenario, depth, timeout)
+    })
+}
+
+fn sample_median(
+    warmup: usize,
+    samples: usize,
+    expected: bool,
+    mut measure: impl FnMut() -> Result<ScalingMeasurement, ConformanceError>,
+) -> Result<ScalingMeasurement, ConformanceError> {
+    let samples = samples.max(1);
+    let mut runs = Vec::with_capacity(samples);
+    for iteration in 0..warmup + samples {
+        let m = measure()?;
+        if m.timed_out || m.passed != expected {
             return Ok(m);
         }
-    }
-    let mut runs = Vec::with_capacity(sample_count);
-    for _ in 0..sample_count {
-        let m = runner.measure_depth(scenario, depth, timeout)?;
-        let timed_out = m.timed_out;
-        runs.push(m);
-        if timed_out {
-            break;
+        if iteration >= warmup {
+            runs.push(m);
         }
     }
     runs.sort_by(|a, b| a.elapsed_ms.total_cmp(&b.elapsed_ms));
@@ -1045,6 +1052,54 @@ mod tests {
             suite.cases().iter().filter(|c| c.go_v018_misses_conflict).count(),
             6
         );
+    }
+
+    #[test]
+    fn median_cannot_hide_a_timeout_or_a_wrong_answer() {
+        let normal = ScalingMeasurement {
+            scenario_id: "x".into(),
+            runner_name: "test".into(),
+            depth: 10,
+            elapsed_ms: 1.0,
+            passed: true,
+            timed_out: false,
+            stdout_bytes: 1,
+            failure_reason: None,
+        };
+        let timeout = ScalingMeasurement {
+            elapsed_ms: 5000.0,
+            passed: false,
+            timed_out: true,
+            ..normal.clone()
+        };
+        let rejected = ScalingMeasurement {
+            passed: false,
+            ..normal.clone()
+        };
+        for (expected, valid, bad) in [
+            (true, &normal, &timeout),
+            (true, &normal, &rejected),
+            (false, &rejected, &normal),
+            (false, &rejected, &timeout),
+        ] {
+            for position in [0, 1, 3] {
+                let mut i = 0;
+                let result = sample_median(1, 3, expected, || {
+                    let m = if i == position { bad } else { valid };
+                    i += 1;
+                    Ok(m.clone())
+                })
+                .unwrap();
+                assert_eq!(&result, bad);
+                assert_eq!(i, position + 1);
+            }
+        }
+        let mut elapsed = [99.0, 4.0, 5.0, 2.0].into_iter();
+        let median = sample_median(1, 3, true, || Ok(ScalingMeasurement {
+            elapsed_ms: elapsed.next().unwrap(),
+            ..normal.clone()
+        })).unwrap();
+        assert_eq!(median.elapsed_ms, 4.0);
     }
 
     #[test]

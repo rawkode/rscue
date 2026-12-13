@@ -60,7 +60,14 @@ fn measure_eval_curve_median<S: PerfScenario>(
     depths
         .iter()
         .map(|&d| {
-            measure_depth_median(runner, scenario, d, timeout, 1, 3)
+            // The last point is also compared across declaration orders.
+            // Cover more scheduler slices for short release measurements.
+            let samples = if !cfg!(debug_assertions) && Some(&d) == depths.last() {
+                11
+            } else {
+                3
+            };
+            measure_depth_median(runner, scenario, d, timeout, 1, samples)
                 .expect("RscueEvalRunner measurement should execute")
         })
         .collect()
