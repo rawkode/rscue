@@ -38,7 +38,13 @@ pub fn build_package() -> impl StdlibPackage {
         ))
         .with_fn("Drop", 2, 2, drop_elems)
         .with_fn("FlattenN", 2, 2, flatten_n)
-        .with_fn("IsSorted", 2, 2, is_sorted)
+        .with_builtin(ParameterizedValidatorBuiltin::new(
+            "list",
+            "IsSorted",
+            1,
+            false,
+            |args| Ok(Arc::new(IsSortedValidator(detect_builtin_comparator(args[0])?))),
+        ))
         .with_builtin(ZeroArgValidatorBuiltin::new(
             "list",
             "IsSortedStrings",
@@ -616,7 +622,7 @@ fn sort_strings(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorE
     Ok(MaterializedValue::List(MaterializedList::closed(elems)))
 }
 
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
 enum BuiltinComparatorKind {
     Ascending,
     Descending,
@@ -647,27 +653,51 @@ fn detect_builtin_comparator(cmp: &dyn ValueView) -> Result<BuiltinComparatorKin
     ))
 }
 
-fn sort(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
-    let kind = detect_builtin_comparator(args[1])?;
-    sort_with_comparator(args[0], |a, b| {
-        let ord = cue_values_cmp(a, b)?;
-        Ok(match kind {
-            BuiltinComparatorKind::Ascending => ord == Ordering::Less,
-            BuiltinComparatorKind::Descending => ord == Ordering::Greater,
+impl BuiltinComparatorKind {
+    fn less(self, a: &dyn ValueView, b: &dyn ValueView) -> Result<bool, ValidatorError> {
+        // Only an out-of-order pair is a negative validator result.
+        // Incomparable values are an error even in a boolean call.
+        let ord = cue_values_cmp(a, b).map_err(|mut e| {
+            if e.kind == BottomKind::Conflict {
+                e.kind = BottomKind::EvalError;
+            }
+            e
+        })?;
+        Ok(match self {
+            Self::Ascending => ord == Ordering::Less,
+            Self::Descending => ord == Ordering::Greater,
         })
-    })
+    }
 }
 
-fn is_sorted(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
+fn sort(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let kind = detect_builtin_comparator(args[1])?;
-    let sorted = is_sorted_with_comparator(args[0], |a, b| {
-        let ord = cue_values_cmp(a, b)?;
-        Ok(match kind {
-            BuiltinComparatorKind::Ascending => ord == Ordering::Less,
-            BuiltinComparatorKind::Descending => ord == Ordering::Greater,
-        })
-    })?;
-    Ok(MaterializedValue::bool(sorted))
+    sort_with_comparator(args[0], |a, b| kind.less(a, b))
+}
+
+#[derive(Debug)]
+struct IsSortedValidator(BuiltinComparatorKind);
+
+impl ValidatorConstraint for IsSortedValidator {
+    fn name(&self) -> &str {
+        "list.IsSorted"
+    }
+
+    fn expected_kind(&self) -> ValueKind {
+        ValueKind::List
+    }
+
+    fn describe(&self) -> String {
+        format!("list.IsSorted(list.{:?})", self.0)
+    }
+
+    fn validate(&self, value: &dyn ValueView) -> Result<(), ValidatorError> {
+        if is_sorted_with_comparator(value, |a, b| self.0.less(a, b))? {
+            Ok(())
+        } else {
+            Err(ValidatorError::conflict("list is not sorted"))
+        }
+    }
 }
 
 /// Evaluates `list.Sort` using an arbitrary `less(x, y)` comparator callback
@@ -684,8 +714,17 @@ where
     for elem in elems {
         items.push(materialize_view(elem)?);
     }
-    // Stable insertion/merge sort propagating comparator errors cleanly.
-    let mut err: Option<ValidatorError> = None;
+    try_sort_by(&mut items, |a, b| less(a, b))?;
+    Ok(MaterializedValue::List(MaterializedList::closed(items)))
+}
+
+/// Sort in place and stop invoking the comparator on its first error.
+/// The evaluator can sort vertex IDs here without copying CUE values.
+pub fn try_sort_by<T, E>(
+    items: &mut [T],
+    mut less: impl FnMut(&T, &T) -> Result<bool, E>,
+) -> Result<(), E> {
+    let mut err = None;
     items.sort_by(|a, b| {
         if err.is_some() {
             return Ordering::Equal;
@@ -706,10 +745,7 @@ where
             }
         }
     });
-    if let Some(e) = err {
-        return Err(e);
-    }
-    Ok(MaterializedValue::List(MaterializedList::closed(items)))
+    err.map_or(Ok(()), Err)
 }
 
 /// Evaluates `list.IsSorted` using an arbitrary `less(x, y)` comparator callback.

@@ -1052,3 +1052,38 @@ fn dynamic_labels_distinguish_unknown_keys_from_invalid_values() {
         assert!(export_json(&result.value).is_err(), "{src}");
     }
 }
+
+#[test]
+fn list_comparators_support_boolean_checks_and_deferred_constraints() {
+    let source = r#"
+        import "list"
+        _by: {x: _, y: _, less: x.n < y.n}
+        _items: [{n:2, v:"a"}, {n:1, v:"b"}, {n:2, v:"c"}]
+        ordered: list.Sort(_items, _by) & list.IsSorted(_by)
+        check: list.IsSorted(_items, _by)
+        reversed: list.IsSorted(list.Descending) & [3, 2, 2]
+        small: [1] & list.IsSorted({x:int, y:int, less:x>y})
+    "#;
+    assert_eq!(
+        export(source),
+        json!({
+            "ordered":[{"n":1,"v":"b"},{"n":2,"v":"a"},{"n":2,"v":"c"}],
+            "check":false, "reversed":[3,2,2], "small":[1]
+        })
+    );
+    for expression in [
+        "[2,1] & list.IsSorted(list.Ascending)",
+        "list.IsSorted({x:int, y:int, less:x<y}) & [2,1]",
+        r#"list.IsSorted([1,"a"], list.Ascending)"#,
+        "list.Sort([], {less:false})",
+        "list.IsSorted([], {x:_,y:_,less?:bool})",
+        "[1] & list.IsSorted({x:_, y!:int, less:true})",
+        "[] & list.IsSorted({})",
+    ] {
+        let src = format!("import \"list\"\nx: {expression}");
+        assert!(evaluate(&src).has_errors(), "{src}");
+    }
+    let open = evaluate("import \"list\"\nx: list.IsSorted({x:int, y:int, less:x<y})");
+    assert!(!open.has_errors());
+    assert!(export_json(&open.value).is_err());
+}

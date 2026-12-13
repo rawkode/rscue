@@ -15,9 +15,7 @@ use rscue_hir::{
     HirArena, HirBinaryOp, HirClause, HirComprehensionId, HirExpr, HirExprId, HirInterpPart,
     HirStructId, HirUnaryOp, ResolvedRef, ScopeKind, UniverseSymbol,
 };
-use rscue_stdlib::{
-    BuiltinMode, StdlibMember, StdlibRegistry, is_sorted_with_comparator, sort_with_comparator,
-};
+use rscue_stdlib::{BuiltinMode, StdlibMember, StdlibRegistry};
 use rscue_parser::FieldConstraint;
 use smallvec::SmallVec;
 
@@ -2170,14 +2168,16 @@ where
         ),
         VertexValue::Builtin(BuiltinTarget::StdlibFn(builtin)) => {
             let qname = builtin.name();
-            if matches!(qname, "list.Sort" | "list.SortStable" | "list.IsSorted")
-                && arg_vids.len() == 2
-                && !has_builtin_cmp_attr(&state.arena.vertex(arg_vids[1]).value)
+            let is_sorted = qname == "list.IsSorted";
+            if (is_sorted && matches!(arg_vids.len(), 1 | 2)
+                || matches!(qname, "list.Sort" | "list.SortStable") && arg_vids.len() == 2)
+                && let Some(&comparator) = arg_vids.last()
+                && !has_builtin_cmp_attr(&state.arena.vertex(comparator).value)
             {
-                return eval_custom_list_sort(
-                    qname == "list.IsSorted",
-                    arg_vids[0],
-                    arg_vids[1],
+                return crate::engine::comparator::apply(
+                    is_sorted,
+                    (arg_vids.len() == 2).then_some(arg_vids[0]),
+                    comparator,
                     span,
                     state,
                     unifier,
@@ -2252,7 +2252,6 @@ where
                     state.arena.alloc_val(vv, span)
                 }
                 Err(e) => {
-                    let _ = builtin.mode() == BuiltinMode::Validator;
                     state
                         .arena
                         .alloc_val(VertexValue::bottom(e.kind, e.message, span), span)
@@ -2275,130 +2274,6 @@ fn has_builtin_cmp_attr(val: &VertexValue) -> bool {
         st.attrs.iter().any(|a| a.name == "rscue_cmp")
     } else {
         false
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn eval_custom_list_sort<R, B, C, CD, DR>(
-    is_check_only: bool,
-    list_vid: VertexId,
-    cmp_vid: VertexId,
-    span: Span,
-    state: &mut EngineState<'_, R>,
-    unifier: &dyn Unifier,
-    bound_checker: &B,
-    closedness: &C,
-    cycle_detector: &mut CD,
-    default_resolver: &DR,
-) -> VertexId
-where
-    R: StdlibRegistry,
-    B: BoundChecker,
-    C: ClosednessPolicy,
-    CD: CycleDetector,
-    DR: DefaultResolver,
-{
-    materialize_vertex_with_policies(
-        list_vid,
-        0,
-        state,
-        unifier,
-        bound_checker,
-        closedness,
-        cycle_detector,
-        default_resolver,
-    );
-
-    let list_mat_res = {
-        let list_view = ArenaView::from_vertex(list_vid, &state.arena, state.hir.interner());
-        rscue_stdlib::helpers::materialize_view(&list_view)
-    };
-    let list_mat = match list_mat_res {
-        Ok(m) => m,
-        Err(e) => {
-            return state
-                .arena
-                .alloc_val(VertexValue::bottom(e.kind, e.message, span), span);
-        }
-    };
-
-    let less_fn = |a: &dyn rscue_core::ValueView, b: &dyn rscue_core::ValueView| {
-        let ma = rscue_stdlib::helpers::materialize_view(a)?;
-        let mb = rscue_stdlib::helpers::materialize_view(b)?;
-        let va = materialized_to_vertex_value(ma, &mut state.arena, state.hir.interner_mut(), span);
-        let vb = materialized_to_vertex_value(mb, &mut state.arena, state.hir.interner_mut(), span);
-        let lx = state
-            .hir
-            .interner_mut()
-            .intern_label("x", LabelKind::Regular, None);
-        let ly = state
-            .hir
-            .interner_mut()
-            .intern_label("y", LabelKind::Regular, None);
-        let mut pair_st = StructData::default();
-        let vx = state.arena.alloc_val(va, span);
-        let vy = state.arena.alloc_val(vb, span);
-        pair_st.ensure_field(lx, FieldConstraint::None, || vx);
-        pair_st.ensure_field(ly, FieldConstraint::None, || vy);
-        let pair_vid = state.arena.alloc_val(VertexValue::struct_val(pair_st), span);
-        let unified = unify_vertices_with_policies(
-            cmp_vid,
-            pair_vid,
-            span,
-            state,
-            unifier,
-            bound_checker,
-            closedness,
-            cycle_detector,
-            default_resolver,
-        );
-        let less_lbl = state
-            .hir
-            .interner_mut()
-            .intern_label("less", LabelKind::Regular, None);
-        let res_vid = eval_struct_field_lookup(
-            unified,
-            less_lbl,
-            true,
-            span,
-            state,
-            unifier,
-            bound_checker,
-            closedness,
-            cycle_detector,
-            default_resolver,
-        );
-        match unwrap_default_val(&state.arena.vertex(res_vid).value, &state.arena) {
-            VertexValue::Bool(Some(res)) => Ok(*res),
-            VertexValue::Bottom(e) => Err(rscue_core::ValidatorError::new(e.kind, e.message.clone())),
-            _ => Err(rscue_core::ValidatorError::incomplete(
-                "comparator 'less' must evaluate to concrete bool",
-            )),
-        }
-    };
-
-    if is_check_only {
-        match is_sorted_with_comparator(&list_mat, less_fn) {
-            Ok(sorted) => state.arena.alloc_val(VertexValue::Bool(Some(sorted)), span),
-            Err(e) => state
-                .arena
-                .alloc_val(VertexValue::bottom(e.kind, e.message, span), span),
-        }
-    } else {
-        match sort_with_comparator(&list_mat, less_fn) {
-            Ok(sorted_mv) => {
-                let vv = materialized_to_vertex_value(
-                    sorted_mv,
-                    &mut state.arena,
-                    state.hir.interner_mut(),
-                    span,
-                );
-                state.arena.alloc_val(vv, span)
-            }
-            Err(e) => state
-                .arena
-                .alloc_val(VertexValue::bottom(e.kind, e.message, span), span),
-        }
     }
 }
 

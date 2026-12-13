@@ -2827,11 +2827,20 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
             let v = v.evaluator_constraint()
                 .and_then(|a| a.downcast_ref::<PendingValidator>())
                 .map_or(v, |p| &p.constraint);
-            let matcher = v.evaluator_constraint()
-                .and_then(|c| c.downcast_ref::<crate::schema_match::SchemaValidator>());
-            let result = match matcher {
-                Some(matcher) => matcher.check(val, span, ctx),
-                None => v.validate(&ArenaView::from_value(val, ctx.arena(), ctx.interner())),
+            let result = match v.evaluator_constraint() {
+                Some(custom)
+                    if let Some(matcher) =
+                        custom.downcast_ref::<crate::schema_match::SchemaValidator>() =>
+                {
+                    matcher.check(val, span, ctx)
+                }
+                Some(custom)
+                    if let Some(sorted) =
+                        custom.downcast_ref::<crate::engine::comparator::IsSorted>() =>
+                {
+                    sorted.check(val, span, ctx)
+                }
+                _ => v.validate(&ArenaView::from_value(val, ctx.arena(), ctx.interner())),
             };
             match result {
                 Err(e) if !e.kind.is_incomplete() => {

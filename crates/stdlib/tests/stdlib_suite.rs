@@ -417,6 +417,15 @@ fn list_and_struct_packages() {
         MaterializedValue::bool(true)
     );
     assert_eq!(
+        call_pkg(&reg, "list", "IsSorted", &[&unsorted, asc]),
+        MaterializedValue::bool(false)
+    );
+    let ascending = make_validator(&reg, "list", "IsSorted", &[asc]);
+    assert!(ascending.validate(&sorted).is_ok());
+    assert!(ascending.validate(&unsorted).is_err());
+    let descending = make_validator(&reg, "list", "IsSorted", &[desc]);
+    assert!(descending.validate(&sorted).is_err());
+    assert_eq!(
         call_pkg(&reg, "list", "Sort", &[&unsorted, desc]),
         list_v(vec![int_v(3), int_v(2), float_v("1.5")])
     );

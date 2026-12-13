@@ -4428,8 +4428,9 @@ struct PendingComp {
 }
 
 mod choices;
-mod dynamic;
+pub(crate) mod comparator;
 mod comprehensions;
+mod dynamic;
 mod diagnostics;
 
 #[allow(clippy::too_many_arguments)]
