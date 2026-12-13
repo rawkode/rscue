@@ -4303,6 +4303,7 @@ where
 // Struct Recipe Expansion
 // ============================================================================
 
+#[derive(Clone)]
 struct PendingEmb {
     /// An ellipsis in this literal opens the shared pre-v0.18 boundary,
     /// without affecting closed values in other conjuncts.
@@ -4313,6 +4314,45 @@ struct PendingEmb {
     owner_cs: Option<usize>,
     sibling_fields: SmallVec<[LabelId; 8]>,
     span: Span,
+}
+
+impl PendingEmb {
+    /// A bare field of this struct may receive further conjuncts from
+    /// another embedding. Its recipes must then contribute to the host too.
+    fn local_source<R>(&self, host: VertexId, state: &EngineState<'_, R>) -> Option<VertexId> {
+        let &HirExpr::Ref {
+            reference: ResolvedRef::Field { depth, label },
+            ..
+        } = state.hir.expr(self.expr)
+        else {
+            return None;
+        };
+        let owner = walk_env_depth(self.env, depth, &state.arena)?;
+        if state.arena.env(owner).vertex != Some(host) {
+            return None;
+        }
+        let VertexValue::Struct(st) = &state.arena.vertex(host).value else {
+            return None;
+        };
+        Some(st.get_field(label)?.value)
+    }
+}
+
+struct LocalEmbedding {
+    index: usize,
+    source: VertexId,
+    installed: usize,
+}
+
+impl LocalEmbedding {
+    fn changed(&mut self, arena: &EvalArena) -> Option<usize> {
+        let len = arena.vertex(self.source).conjuncts.len();
+        if len <= self.installed {
+            return None;
+        }
+        self.installed = len;
+        Some(self.index)
+    }
 }
 
 struct PendingComp {
@@ -4567,6 +4607,7 @@ fn expand_struct<R, B, C, CD, DR>(
     let mut comp_done = vec![false; pending_comps.len()];
     let mut dyn_done_count = 0usize;
     let mut emb_idx = 0usize;
+    let mut local_embeddings = SmallVec::<[LocalEmbedding; 2]>::new();
     let mut deferred_embedding = None;
     let mut embedded_scalars: Vec<VertexValue> = Vec::new();
     struct DisjunctionSplit {
@@ -4598,17 +4639,23 @@ fn expand_struct<R, B, C, CD, DR>(
         let mut progress = false;
 
         // 1. Expand pending embeddings
-        while emb_idx < pending_embs.len() {
-            let emb = PendingEmb {
-                open_literal: pending_embs[emb_idx].open_literal,
-                expr: pending_embs[emb_idx].expr,
-                env: pending_embs[emb_idx].env,
-                close_mode: pending_embs[emb_idx].close_mode,
-                owner_cs: pending_embs[emb_idx].owner_cs,
-                sibling_fields: pending_embs[emb_idx].sibling_fields.clone(),
-                span: pending_embs[emb_idx].span,
+        loop {
+            // Drain new embeddings first, then revisit sources that grew.
+            // installed_sids ensures each new literal is installed only once.
+            let revisit = emb_idx == pending_embs.len();
+            let index = if revisit {
+                let Some(i) = local_embeddings
+                    .iter_mut()
+                    .find_map(|e| e.changed(&state.arena))
+                else {
+                    break;
+                };
+                i
+            } else {
+                emb_idx += 1;
+                emb_idx - 1
             };
-            emb_idx += 1;
+            let emb = pending_embs[index].clone();
             // A comprehension reuses the same embedding expression with different bindings.
             let iteration = state
                 .arena
@@ -4616,7 +4663,7 @@ fn expand_struct<R, B, C, CD, DR>(
                 .parent
                 .filter(|&env| state.arena.env(env).kind == ScopeKind::ComprehensionClause);
             let embedding_key = (emb.expr, iteration, emb.owner_cs);
-            if seen_embs.contains(&embedding_key) {
+            if !revisit && seen_embs.contains(&embedding_key) {
                 continue;
             }
             // A strict closed embedding allocates a fresh boundary each time.
@@ -4641,7 +4688,9 @@ fn expand_struct<R, B, C, CD, DR>(
                 closed_cycles.push((owner, ancestor));
                 continue;
             }
-            seen_embs.push(embedding_key);
+            if !revisit {
+                seen_embs.push(embedding_key);
+            }
             progress = true;
 
             let emb_is_and = matches!(
@@ -4670,6 +4719,15 @@ fn expand_struct<R, B, C, CD, DR>(
                 cycle_detector,
                 default_resolver,
             ) {
+                if !revisit && sub_extra.is_empty()
+                    && let Some(source) = emb.local_source(target_vid, state)
+                {
+                    local_embeddings.push(LocalEmbedding {
+                        index,
+                        source,
+                        installed: state.arena.vertex(source).conjuncts.len(),
+                    });
+                }
                 let allow_sib = match emb.close_mode {
                     CloseMode::RecursiveClosed {
                         allow_embedding_siblings,
@@ -4903,7 +4961,7 @@ fn expand_struct<R, B, C, CD, DR>(
                 }
             }
             let emb_vid = if let Some((_, branch)) =
-                selections.iter().find(|(index, _)| *index == emb_idx - 1)
+                selections.iter().find(|(i, _)| *i == index)
             {
                 *branch
             } else {
@@ -5002,7 +5060,7 @@ fn expand_struct<R, B, C, CD, DR>(
                     let branch_ids: Vec<(bool, VertexId)> =
                         disj.variants.iter().map(|b| (b.is_default, b.vertex)).collect();
                     disjunction_splits.push(DisjunctionSplit {
-                        embedding: emb_idx - 1,
+                        embedding: index,
                         expr: emb.expr,
                         branches: branch_ids,
                         has_default: disj.has_marked_default,

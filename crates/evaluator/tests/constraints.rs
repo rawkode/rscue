@@ -756,3 +756,17 @@ fn conditions_depending_on_their_own_field_set_remain_incomplete() {
     );
     assert_eq!(export("a:{x:1, if len(a)>0 {x:1}}"), json!({"a":{"x":1}}));
 }
+
+#[test]
+fn embeddings_propagate_late_conjuncts_in_both_directions() {
+    let expected = json!({
+        "a": {"b":{"v":1, "a":{"w":2}, "y":5}, "x":2, "w":2},
+        "b": {"a":{"x":2, "b":{"y":5}, "w":2}, "v":1, "y":5},
+        "v": 1, "w": 2, "x": 2, "y": 5,
+    });
+    for order in ["a, b", "b, a"] {
+        let src = format!("a: {{b: {{v: 1, a: w: 2}}}}\nb: {{a: {{x: 2, b: y: 5}}}}\n{order}");
+        assert_eq!(export(&src), expected);
+        assert!(evaluate(&format!("{src}\ny: 3")).has_errors());
+    }
+}
