@@ -128,3 +128,79 @@ impl PendingKeys {
         Ok(progress)
     }
 }
+
+/// A guard nested in a loop can finish in a later pass. Group the labels
+/// it contributes with that iteration, without changing the traversal order
+/// seen by expressions that iterate over the struct.
+pub(super) fn record_chains(
+    st: &mut StructData,
+    target: VertexId,
+    arena: &EvalArena,
+    hir: &mut HirArena,
+) {
+    if st.dynamic_fields.is_empty() {
+        return;
+    }
+    type OrderedField = (SmallVec<[u32; 2]>, usize, LabelId);
+    let mut by_span = FxHashMap::default();
+    let mut chains: Vec<(Span, bool, Vec<OrderedField>)> = Vec::new();
+    for field in &st.dynamic_fields {
+        let Some(key) = field.resolved_key.as_deref() else {
+            continue;
+        };
+        // This regular label was already interned when its field was installed.
+        let label = hir
+            .interner_mut()
+            .intern_label(key, LabelKind::Regular, None);
+        let position = match &st.field_index {
+            Some(index) => index.get(&label).copied(),
+            None => st.fields.iter().position(|slot| slot.label == label),
+        };
+        let Some(position) = position else { continue };
+        let mut path = SmallVec::new();
+        if let Some(root) = field.comp_root_span {
+            // Each yielded struct gets its own frame. Frame IDs increase in
+            // iteration order, even when the fields themselves arrive in batches.
+            let mut env = Some(field.env);
+            while let Some(id) = env {
+                let frame = arena.env(id);
+                if let Some(sid) = frame.hir_struct {
+                    let span = hir.hir_struct(sid).span;
+                    if frame.vertex != Some(target)
+                        || span.file != root.file
+                        || !root.contains_offset(span.start)
+                    {
+                        break;
+                    }
+                    path.push(id.raw());
+                }
+                env = frame.parent;
+            }
+            path.reverse();
+        }
+        let root = field.comp_root_span.unwrap_or(field.span);
+        let is_for = field.comp_root_span.is_some();
+        let index = *by_span
+            .entry((root.file, root.start, is_for))
+            .or_insert_with(|| {
+                chains.push((root, is_for, Vec::new()));
+                chains.len() - 1
+            });
+        chains[index].2.push((path, position, label));
+    }
+    for (root, is_for, mut items) in chains {
+        if !items.is_sorted() {
+            items.sort_unstable();
+        }
+        // Topological sorting already skips duplicate labels in a chain.
+        let labels = items.into_iter().map(|(_, _, label)| label).collect();
+        st.field_chains.push(crate::graph::FieldChain {
+            file: root.file,
+            pos: root.start,
+            is_explicit: false,
+            is_comp: false,
+            is_for,
+            labels,
+        });
+    }
+}

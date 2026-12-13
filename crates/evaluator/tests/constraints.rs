@@ -1242,3 +1242,33 @@ fn an_instantiated_projection_can_fill_a_field_with_its_own_schema() {
         assert!(evaluate(&src).has_errors(), "{src}");
     }
 }
+
+#[test]
+fn delayed_fields_keep_the_position_of_the_iteration_that_produced_them() {
+    let value = export(
+        r#"
+        import "encoding/json"
+        out: json.Marshal({
+            for n in ["web", "docs"] {
+                "\(n)_inputs": 0
+                if n == "web" {"\(n)_touched": 1}
+            }
+            base: 2
+        })
+        solo: json.Marshal({
+            for n in ["web", "docs"] {
+                "\(n)_inputs": 0
+                if n == "web" {"\(n)_touched": 1}
+            }
+        })
+        "#,
+    );
+    assert_eq!(
+        value["out"],
+        r#"{"web_inputs":0,"web_touched":1,"docs_inputs":0,"base":2}"#
+    );
+    assert_eq!(
+        value["solo"],
+        r#"{"web_inputs":0,"web_touched":1,"docs_inputs":0}"#
+    );
+}

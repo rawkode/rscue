@@ -6074,51 +6074,7 @@ fn expand_struct<R, B, C, CD, DR>(
             cycle_detector,
             default_resolver,
         );
-        // Collect resolved dynamic-field chains grouped by declaration span in st.fields order.
-        let mut has_for_dyn = false;
-        if !st.dynamic_fields.is_empty() {
-            type DynGroupEntry = (Span, bool, Vec<(usize, LabelId)>);
-            let mut dyn_groups: Vec<DynGroupEntry> = Vec::new();
-            for df in &st.dynamic_fields {
-                let Some(key_str) = df.resolved_key.as_deref() else {
-                    continue;
-                };
-                let is_for = df.comp_root_span.is_some();
-                if is_for {
-                    has_for_dyn = true;
-                }
-                let gspan = df.comp_root_span.unwrap_or(df.span);
-                if let Some((fidx, lbl)) = st.fields.iter().enumerate().find_map(|(i, f)| {
-                    (f.label.is_regular() && state.hir.label(f.label) == key_str).then_some((i, f.label))
-                }) {
-                    if let Some(g) = dyn_groups
-                        .iter_mut()
-                        .find(|(s, f, _)| s.file == gspan.file && s.start == gspan.start && *f == is_for)
-                    {
-                        if !g.2.iter().any(|&(_, l)| l == lbl) {
-                            g.2.push((fidx, lbl));
-                        }
-                    } else {
-                        dyn_groups.push((gspan, is_for, vec![(fidx, lbl)]));
-                    }
-                }
-            }
-            for (dspan, is_for, mut items) in dyn_groups {
-                items.sort_by_key(|&(idx, _)| idx);
-                let labels: SmallVec<[LabelId; 8]> = items.into_iter().map(|(_, l)| l).collect();
-                if !labels.is_empty() {
-                    st.field_chains.push(crate::graph::FieldChain {
-                        file: dspan.file,
-                        pos: dspan.start,
-                        is_explicit: false,
-                        is_comp: false,
-                        is_for,
-                        labels,
-                    });
-                }
-            }
-        }
-        let _ = has_for_dyn;
+        dynamic::record_chains(&mut st, target_vid, &state.arena, state.hir);
         for &os in &state.arena.vertex(target_vid).origin_structs {
             if !st.origin_structs.contains(&os) {
                 st.origin_structs.push(os);

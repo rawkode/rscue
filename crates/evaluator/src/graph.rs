@@ -607,8 +607,12 @@ impl StructData {
     pub fn compute_export_order(&self, interner: &rscue_core::FxInterner) -> Vec<usize> {
         use rscue_core::{FileId, Interner};
 
-        if self.field_chains.len() <= 1 {
-            return Vec::new();
+        // A single loop can still contribute nested fields on later
+        // passes. Other single chains are in insertion order already.
+        match self.field_chains.as_slice() {
+            [] => return Vec::new(),
+            [chain] if !chain.is_for || chain.labels.iter().copied().eq(self.fields.iter().map(|f| f.label)) => return Vec::new(),
+            _ => {}
         }
         // Definitions and hidden labels participate in the source order too.
         // Visibility is decided when the result is rendered.

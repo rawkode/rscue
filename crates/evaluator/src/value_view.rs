@@ -1502,7 +1502,7 @@ fn freeze_contents(
             } else {
                 None
             };
-            let order = if st.field_chains.len() > 1 && st.export_order.len() != st.fields.len() {
+            let order = if st.export_order.len() != st.fields.len() {
                 st.compute_export_order(interner)
             } else {
                 Vec::new()
@@ -1877,7 +1877,7 @@ impl<'a> ArenaView<'a> {
                     ));
                 }
                 let mut fields = Vec::with_capacity(st.fields.len());
-                let order = if st.field_chains.len() > 1 && st.export_order.len() != st.fields.len() {
+                let order = if st.export_order.len() != st.fields.len() {
                     st.compute_export_order(interner)
                 } else {
                     Vec::new()
