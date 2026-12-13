@@ -3388,6 +3388,12 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                     });
                 }
                 for (ei, &ev) in extra_vals.iter().enumerate() {
+                    // A repeated reference to the same evaluated choice is
+                    // idempotent. Splitting it again would enumerate every
+                    // combination before testing the struct constraints.
+                    if ei != disj_idx && ev == extra_vals[disj_idx] {
+                        continue;
+                    }
                     let use_ev = if ei == disj_idx { b.vertex } else { ev };
                     let ev_env = state
                         .arena

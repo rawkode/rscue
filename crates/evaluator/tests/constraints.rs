@@ -962,3 +962,42 @@ fn deferred_optional_constraints_may_be_equivalent_or_forbid_a_field() {
         assert!(export_json(&result.value).is_err());
     }
 }
+
+#[test]
+fn repeated_choices_are_selected_once_without_conflating_different_values() {
+    let repeated = "x: #Kind\n".repeat(15);
+    let source = |kind| {
+        format!(
+            r#"#Kind: *{{kind: "a"}} | {{kind: "b"}}
+x: {{kind: "{kind}"}}
+{repeated}"#
+        )
+    };
+    assert_eq!(export(&source("b")), json!({"x":{"kind":"b"}}));
+    assert!(evaluate(&source("c")).has_errors());
+    let independent = r#"
+        #A: {kind:"a"} | {kind:"b"}
+        #B: {kind:"b"} | {kind:"c"}
+        x: {} & #A & #B & #A
+    "#;
+    assert_eq!(export(independent), json!({"x":{"kind":"b"}}));
+}
+
+#[test]
+fn repeated_recursive_patterns_constrain_all_fields_at_each_level() {
+    // CUE issue 1684. The second declaration adds a distinct constraint
+    // to the leaf. Repeated references to the resulting choice are shared.
+    let schema = r#"
+        #Leaf: {id: string}
+        #Tree: #Leaf | {[string]: #Tree}
+        #Leaf: {checksum: int}
+        #Tree: #Leaf | {[string]: #Tree}
+        out: #Tree & {a: b: c: {id: "foo", checksum: 42}}
+    "#;
+    assert_eq!(
+        export(schema),
+        json!({"out":{"a":{"b":{"c":{"id":"foo","checksum":42}}}}})
+    );
+    assert!(evaluate(&schema.replace("checksum: 42", "checksum: false")).has_errors());
+    assert!(evaluate(&schema.replace("id: \"foo\"", "id: 42")).has_errors());
+}
