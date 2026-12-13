@@ -6551,7 +6551,7 @@ fn check_struct_closedness_with_policies<R, B, C, CD, DR>(
             field.value = state.arena.alloc_val(
                 VertexValue::bottom(
                     BottomKind::NotAllowedField,
-                    format!("field '{name}' not allowed"),
+                    format!("{name}: field not allowed"),
                     span,
                 ),
                 span,

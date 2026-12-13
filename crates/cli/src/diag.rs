@@ -224,7 +224,12 @@ pub fn export_error_to_diagnostic(err: &ExportError) -> Diagnostic {
 
 /// Converts a [`BottomInfo`] at `path` into a [`Diagnostic`].
 pub fn bottom_info_to_diagnostic(path: &str, info: &BottomInfo<'_>) -> Diagnostic {
-    let mut diag = Diagnostic::error(info.span, format_path_message(path, &info.message));
+    let message = if info.kind == rscue_core::BottomKind::NotAllowedField && !path.is_empty() {
+        "field not allowed"
+    } else {
+        &info.message
+    };
+    let mut diag = Diagnostic::error(info.span, format_path_message(path, message));
     if let Some(code) = &info.code {
         diag = diag.with_code(code.as_ref().to_string());
     }

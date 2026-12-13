@@ -2,7 +2,8 @@
 use std::sync::Arc;
 
 use rscue_core::{
-    BottomKind, CueInt, CueNumericOps, Span, ValidatorConstraint, ValidatorError, ValueView,
+    BottomKind, CueInt, CueNumericOps, Interner, Span, ValidatorConstraint, ValidatorError,
+    ValueView,
 };
 use rscue_hir::UniverseSymbol;
 use rscue_parser::FieldConstraint;
@@ -279,21 +280,39 @@ fn compatible(
     if let Some(b) = pending_error(val) {
         return Err(ValidatorError::new(b.kind, b.message.clone()));
     }
-    if has_required(val, arena, &mut FxHashSet::default()) {
-        return Err(ValidatorError::incomplete("required field not present"));
+    if let Some(label) = missing_required(val, arena, &mut FxHashSet::default()) {
+        return Err(ValidatorError::incomplete(format!(
+            "{}: field is required but not present",
+            ctx.interner().resolve(label)
+        )));
     }
     Ok(())
 }
 
-fn has_required(val: &VertexValue, arena: &EvalArena, seen: &mut FxHashSet<VertexId>) -> bool {
-    let mut child = |id| seen.insert(id) && has_required(&arena.vertex(id).value, arena, seen);
+fn missing_required(
+    val: &VertexValue,
+    arena: &EvalArena,
+    seen: &mut FxHashSet<VertexId>,
+) -> Option<rscue_core::LabelId> {
+    let mut child = |id| {
+        if seen.insert(id) {
+            missing_required(&arena.vertex(id).value, arena, seen)
+        } else {
+            None
+        }
+    };
     match val {
-        VertexValue::Struct(st) => st.fields.iter().any(|f| match f.constraint {
-            FieldConstraint::Optional => false,
-            FieldConstraint::Required => true,
-            _ => child(f.value),
-        }),
-        VertexValue::List(list) => list.elems.iter().copied().any(child),
-        _ => false,
+        VertexValue::Struct(st) => {
+            st.fields
+                .iter()
+                .filter(|f| f.label.is_regular())
+                .find_map(|f| match f.constraint {
+                    FieldConstraint::Optional => None,
+                    FieldConstraint::Required => Some(f.label),
+                    _ => child(f.value),
+                })
+        }
+        VertexValue::List(list) => list.elems.iter().copied().find_map(child),
+        _ => None,
     }
 }

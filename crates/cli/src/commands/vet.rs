@@ -105,7 +105,9 @@ impl CliCommand for VetCommand {
         }
 
         if !incomplete_errors.is_empty() {
-            match self.args.concrete {
+            // An independent data document is a final instance. Report
+            // its missing fields directly, including a selected schema.
+            match self.args.concrete.or_else(|| batch.items.is_empty().then_some(true)) {
                 Some(false) => return Ok(0),
                 Some(true) => {
                     if !self.all_errors {

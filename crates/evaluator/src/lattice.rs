@@ -2827,7 +2827,9 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                 }
             }
             VertexValue::Struct(st) => {
-                let fids: Vec<VertexId> = st.fields.iter().map(|f| f.value).collect();
+                let fids: Vec<VertexId> = st.fields.iter()
+                    .filter(|f| f.label.is_regular() && f.constraint == FieldConstraint::None)
+                    .map(|f| f.value).collect();
                 for fid in fids {
                     ctx.eval_vertex_id(fid);
                 }

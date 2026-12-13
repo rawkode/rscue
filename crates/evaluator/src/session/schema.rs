@@ -119,7 +119,9 @@ impl SchemaSession<'_, '_> {
             let env = engine.state.packages[index].root_env;
             let vertex = engine.state.arena.vertex_mut(target);
             vertex.is_explicit_unify = !schema.program.selectors.is_empty();
-            vertex.conjuncts.push(Conjunct {
+            // Root evaluation may have forced a selector via an embedding
+            // or validator. Invalidate that value before attaching the row.
+            vertex.push_conjunct(Conjunct {
                 env,
                 source: ConjunctSource::Expr(expr),
                 close_mode: CloseMode::Open,
