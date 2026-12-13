@@ -1146,6 +1146,81 @@ fn write_bound_op<W: FormatWriter + ?Sized>(w: &mut W, op: BoundOp) -> Result<()
     w.write_str(s)
 }
 
+/// Render a short CUE argument for a validator diagnostic. Stop writing
+/// at 256 bytes, even for a shared value whose full expansion is large.
+/// This preview may be truncated and is not meant for re-evaluation.
+#[cold]
+pub fn diagnostic_argument(value: &dyn ValueView) -> String {
+    struct Preview(String);
+    impl FormatWriter for Preview {
+        fn write_str(&mut self, text: &str) -> Result<(), ExportError> {
+            if self.0.len().saturating_add(text.len()) > 256 {
+                return Err(ExportError::Io(String::new()));
+            }
+            self.0.push_str(text);
+            Ok(())
+        }
+    }
+    fn write(value: &dyn ValueView, preview: &mut Preview) -> Result<(), ExportError> {
+        if value.kind() == ValueKind::List {
+            preview.write_str("[")?;
+            for index in 0..value.list_len() {
+                if index != 0 {
+                    preview.write_str(",")?;
+                }
+                if let Some(item) = value.list_elem(index) {
+                    write(item, preview)?;
+                }
+            }
+            preview.write_str("]")
+        } else if value.kind() == ValueKind::Struct {
+            preview.write_str("{")?;
+            let mut first = true;
+            for index in 0..value.struct_len() {
+                let Some((field, child)) = value.struct_field_ref(index) else {
+                    continue;
+                };
+                if !first {
+                    preview.write_str(",")?;
+                }
+                first = false;
+                write_cue_label(preview, &field.label, field.label_kind)?;
+                if field.is_optional {
+                    preview.write_str("?")?;
+                } else if field.is_required {
+                    preview.write_str("!")?;
+                }
+                preview.write_str(":")?;
+                write(child, preview)?;
+            }
+            preview.write_str("}")
+        } else if value.kind() == ValueKind::Disjunction {
+            for index in 0..value.disjunction_len() {
+                if index != 0 {
+                    preview.write_str(" | ")?;
+                }
+                if let Some((default, variant)) = value.disjunction_variant(index) {
+                    if default {
+                        preview.write_str("*")?;
+                    }
+                    write(variant, preview)?;
+                }
+            }
+            Ok(())
+        } else {
+            let options = CueOptions::eval()
+                .with_top_level_braces(true)
+                .with_trailing_newline(false);
+            CueExporter::new(options).export_to(value, preview)
+        }
+    }
+    let mut preview = Preview(String::new());
+    if write(value, &mut preview).is_err() {
+        preview.0.push_str("...");
+    }
+    preview.0
+}
+
 fn write_cue_label<W: FormatWriter + ?Sized>(
     w: &mut W,
     label: &str,

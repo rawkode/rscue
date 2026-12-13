@@ -81,6 +81,59 @@ pub fn is_incomplete_kind(kind: ValueKind) -> bool {
     )
 }
 
+/// Explain an unresolved builtin operand using CUE's kind order. The
+/// disjunction of int and float has the combined kind number.
+#[cold]
+pub(crate) fn unresolved_disjunction(value: &dyn ValueView) -> ValidatorError {
+    use ValueKind as K;
+    let mut kinds = Vec::new();
+    for (_, branch) in value.iter_disjunction() {
+        let kind = match branch.kind() {
+            K::Validator => branch.validator().map_or(K::Top, |v| v.expected_kind()),
+            K::Bound => match branch.bound_info().map(|(_, rhs)| rhs.kind()) {
+                Some(K::Int | K::Float | K::Number) => K::Number,
+                Some(k) => k,
+                None => K::Top,
+            },
+            k => k,
+        };
+        if !kinds.contains(&kind) {
+            kinds.push(kind);
+        }
+    }
+    let kind = if kinds.contains(&K::Top) {
+        "_".to_owned()
+    } else {
+        if kinds.contains(&K::Number) || (kinds.contains(&K::Int) && kinds.contains(&K::Float)) {
+            kinds.retain(|k| !matches!(k, K::Int | K::Float));
+            kinds.push(K::Number);
+        }
+        let names: Vec<_> = [
+            (K::Null, "null"),
+            (K::Bool, "bool"),
+            (K::Int, "int"),
+            (K::Float, "float"),
+            (K::String, "string"),
+            (K::Bytes, "bytes"),
+            (K::List, "list"),
+            (K::Struct, "struct"),
+            (K::Number, "number"),
+        ]
+        .into_iter()
+        .filter_map(|(k, name)| kinds.contains(&k).then_some(name))
+        .collect();
+        match names.as_slice() {
+            [] => "_|_".to_owned(),
+            [one] => (*one).to_owned(),
+            _ => format!("({})", names.join("|")),
+        }
+    };
+    ValidatorError::incomplete(format!(
+        "unresolved disjunction {} (type {kind})",
+        rscue_export::cue::diagnostic_argument(value)
+    ))
+}
+
 /// Extracts a concrete `bool` argument.
 pub fn require_bool(v: &dyn ValueView, arg_desc: &str) -> Result<bool, ValidatorError> {
     let v = unwrap_default(v);
@@ -260,11 +313,19 @@ pub fn require_list_raw<'a>(
     v: &'a dyn ValueView,
     arg_desc: &str,
 ) -> Result<(Vec<&'a dyn ValueView>, bool), ValidatorError> {
+    let v = require_list_view(v, arg_desc)?;
+    Ok((v.iter_list().collect(), v.list_is_open()))
+}
+
+/// Check the argument type without allocating a vector of element pointers.
+pub(crate) fn require_list_view<'a>(
+    v: &'a dyn ValueView,
+    arg_desc: &str,
+) -> Result<&'a dyn ValueView, ValidatorError> {
     let v = unwrap_default(v);
     check_not_bottom(v)?;
     if v.kind() == ValueKind::List {
-        let elems: Vec<&dyn ValueView> = v.iter_list().collect();
-        return Ok((elems, v.list_is_open()));
+        return Ok(v);
     }
     if is_incomplete_kind(v.kind()) {
         return Err(ValidatorError::incomplete(format!(
@@ -390,20 +451,96 @@ pub fn require_concrete(v: &dyn ValueView, ctx: &str) -> Result<(), ValidatorErr
 
 /// Compares two concrete CUE values for structural equality (`==` semantics).
 ///
-/// Matches Go CUE `Value.Equals`: numbers compare mathematically (`1 == 1.0`),
+/// Numbers compare mathematically (`1 == 1.0`),
 /// structs compare exported regular non-optional fields ignoring key order,
-/// lists compare element-wise. Returns `None` if either value is non-concrete.
+/// lists compare element-wise. Unresolved operands produce an incomplete error.
 pub fn cue_values_equal(a: &dyn ValueView, b: &dyn ValueView) -> Result<bool, ValidatorError> {
+    compare_values(a, b, Equality::Concrete)
+}
+
+/// Compare regular fields, including symbolic operands, for list validators.
+pub(crate) fn regular_values_equal(
+    a: &dyn ValueView,
+    b: &dyn ValueView,
+) -> Result<bool, ValidatorError> {
+    compare_values(a, b, Equality::Regular)
+}
+
+/// Like Go CUE Value.Equals. Hidden fields and definitions participate,
+/// while optional fields are ignored.
+pub(crate) fn all_fields_equal(
+    a: &dyn ValueView,
+    b: &dyn ValueView,
+) -> Result<bool, ValidatorError> {
+    compare_values(a, b, Equality::All)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Equality {
+    Concrete,
+    Regular,
+    All,
+}
+
+fn compare_values(
+    a: &dyn ValueView,
+    b: &dyn ValueView,
+    mode: Equality,
+) -> Result<bool, ValidatorError> {
     let a = unwrap_default(a);
     let b = unwrap_default(b);
     check_not_bottom(a)?;
     check_not_bottom(b)?;
 
-    if !a.is_concrete() && !matches!(a.kind(), ValueKind::Struct | ValueKind::List) {
-        return Err(ValidatorError::incomplete("non-concrete value in equality"));
-    }
-    if !b.is_concrete() && !matches!(b.kind(), ValueKind::Struct | ValueKind::List) {
-        return Err(ValidatorError::incomplete("non-concrete value in equality"));
+    if (!matches!(a.kind(), ValueKind::Struct | ValueKind::List) && !a.is_concrete())
+        || (!matches!(b.kind(), ValueKind::Struct | ValueKind::List) && !b.is_concrete())
+    {
+        if mode == Equality::Concrete {
+            return Err(ValidatorError::incomplete("non-concrete value in equality"));
+        }
+        if a.kind() != b.kind() || a.is_concrete() != b.is_concrete() {
+            return Ok(false);
+        }
+        // The regular-field comparison used by list.UniqueItems admits
+        // identical schemas. Disjunction order matters, bound order does not.
+        match a.kind() {
+            ValueKind::Disjunction => {
+                if a.disjunction_len() != b.disjunction_len() {
+                    return Ok(false);
+                }
+                for ((da, va), (db, vb)) in a.iter_disjunction().zip(b.iter_disjunction()) {
+                    if da != db || !compare_values(va, vb, mode)? {
+                        return Ok(false);
+                    }
+                }
+            }
+            ValueKind::Bound => {
+                if a.bound_len() != b.bound_len() {
+                    return Ok(false);
+                }
+                let mut rest: Vec<_> = b.iter_bounds().collect();
+                for (op, val) in a.iter_bounds() {
+                    let mut matched = None;
+                    for (i, &(other, rhs)) in rest.iter().enumerate() {
+                        if op == other && compare_values(val, rhs, mode)? {
+                            matched = Some(i);
+                            break;
+                        }
+                    }
+                    let Some(index) = matched else { return Ok(false) };
+                    rest.swap_remove(index);
+                }
+            }
+            ValueKind::Validator => {
+                return Ok(a.validator().zip(b.validator()).is_some_and(|(x, y)| {
+                    x.name() == y.name()
+                        && x.expected_kind() == y.expected_kind()
+                        && x.describe() == y.describe()
+                }));
+            }
+            _ => {}
+        }
+        return Ok(true);
     }
 
     let ops = CueNumericOps::default();
@@ -428,37 +565,56 @@ pub fn cue_values_equal(a: &dyn ValueView, b: &dyn ValueView) -> Result<bool, Va
             for i in 0..a.list_len() {
                 let ea = a.list_elem(i).expect("index in range");
                 let eb = b.list_elem(i).expect("index in range");
-                if !cue_values_equal(ea, eb)? {
+                if !compare_values(ea, eb, mode)? {
                     return Ok(false);
                 }
             }
             Ok(true)
         }
         (ValueKind::Struct, ValueKind::Struct) => {
-            let fa: Vec<_> = a
-                .iter_fields()
-                .filter(|(info, _)| info.is_exported_data())
-                .collect();
-            let fb: Vec<_> = b
-                .iter_fields()
-                .filter(|(info, _)| info.is_exported_data())
-                .collect();
-            if fa.len() != fb.len() {
-                return Ok(false);
-            }
-            for (info_a, val_a) in fa {
-                let Some(val_b) = fb
+            let include = |f: &rscue_core::FieldInfo| {
+                f.is_exported_data()
+                    || (mode == Equality::All && !f.is_optional && (f.is_definition || f.is_hidden))
+            };
+            // Borrow labels, avoid copying attributes, and index wide
+            // objects only once. Private names also have package identity.
+            let key = |info: &rscue_core::FieldInfo| {
+                (
+                    info.label_kind,
+                    if info.is_hidden { info.label_id } else { None },
+                    info.is_required,
+                )
+            };
+            let fields = (0..b.struct_len())
+                .filter_map(|i| b.struct_field_ref(i))
+                .filter(|(f, _)| include(f))
+                .collect::<Vec<_>>();
+            let index = (fields.len() > 8).then(|| {
+                fields
                     .iter()
-                    .find(|(info_b, _)| info_b.label == info_a.label)
-                    .map(|(_, v)| *v)
-                else {
-                    return Ok(false);
+                    .map(|(f, value)| ((key(f), f.label.as_str()), *value))
+                    .collect::<rustc_hash::FxHashMap<_, _>>()
+            });
+            let mut matched = 0;
+            for (f, left) in (0..a.struct_len()).filter_map(|i| a.struct_field_ref(i)) {
+                if !include(&f) {
+                    continue;
+                }
+                let right = if let Some(index) = &index {
+                    index.get(&(key(&f), f.label.as_str())).copied()
+                } else {
+                    fields
+                        .iter()
+                        .find(|(g, _)| g.label == f.label && key(g) == key(&f))
+                        .map(|(_, v)| *v)
                 };
-                if !cue_values_equal(val_a, val_b)? {
+                let Some(right) = right else { return Ok(false) };
+                if !compare_values(left, right, mode)? {
                     return Ok(false);
                 }
+                matched += 1;
             }
-            Ok(true)
+            Ok(matched == fields.len())
         }
         _ => Ok(false),
     }

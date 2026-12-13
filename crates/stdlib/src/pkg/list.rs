@@ -1,17 +1,20 @@
 //! CUE `"list"` standard library package.
 
+mod unique;
+
 use std::cmp::Ordering;
 use std::sync::Arc;
 
 use rscue_core::num::{CueInt, CueNumber, CueNumericOps, NumericOps};
 use rscue_core::value::{
     Attr, BottomKind, MaterializedList, MaterializedStruct, MaterializedValue, ValidatorConstraint,
-    ValidatorError, ValueKind, ValueView,
+    ValidatorError, ValueKind, ValueView, ValueViewExt,
 };
 
+use rscue_export::cue::diagnostic_argument;
 use crate::helpers::{
-    check_not_bottom, cue_values_cmp, cue_values_equal, materialize_view, require_closed_list,
-    require_i64, require_list_raw, require_number, require_number_list, require_string_list,
+    all_fields_equal, check_not_bottom, cue_values_cmp, materialize_view, require_closed_list,
+    require_i64, require_list_view, require_number, require_number_list, require_string_list,
     unwrap_default, validate_against_schema,
 };
 use crate::traits::{
@@ -194,8 +197,9 @@ impl ValidatorConstraint for ItemCountValidator {
     }
 
     fn validate(&self, value: &dyn ValueView) -> Result<(), ValidatorError> {
-        let (elems, is_open) = require_list_raw(value, self.name())?;
-        let count = elems.len() as i64;
+        let list = require_list_view(value, self.name())?;
+        let count = list.list_len() as i64;
+        let is_open = list.list_is_open();
         if self.is_min {
             if count >= self.limit {
                 Ok(())
@@ -206,16 +210,22 @@ impl ValidatorConstraint for ItemCountValidator {
                 )))
             } else {
                 Err(ValidatorError::conflict(format!(
-                    "len(list) < MinItems({}) ({count} < {})",
-                    self.limit, self.limit
+                    "invalid value {} (does not satisfy {}): len(list) < MinItems({}) ({count} < {})",
+                    diagnostic_argument(value),
+                    self.describe(),
+                    self.limit,
+                    self.limit
                 )))
             }
         } else if count <= self.limit {
             Ok(())
         } else {
             Err(ValidatorError::conflict(format!(
-                "len(list) > MaxItems({}) ({count} > {})",
-                self.limit, self.limit
+                "invalid value {} (does not satisfy {}): len(list) > MaxItems({}) ({count} > {})",
+                diagnostic_argument(value),
+                self.describe(),
+                self.limit,
+                self.limit
             )))
         }
     }
@@ -237,16 +247,34 @@ impl ValidatorConstraint for UniqueItemsValidator {
         ValueKind::List
     }
 
+    fn predicate(&self, value: &dyn ValueView) -> Result<bool, ValidatorError> {
+        let elems = require_closed_list(value, self.name())?;
+        Ok(unique::duplicate(&elems)?.is_none())
+    }
+
     fn validate(&self, value: &dyn ValueView) -> Result<(), ValidatorError> {
-        let elems = require_closed_list(value, "list.UniqueItems")?;
-        for i in 0..elems.len() {
-            for j in (i + 1)..elems.len() {
-                if cue_values_equal(elems[i], elems[j])? {
-                    return Err(ValidatorError::conflict(format!(
-                        "equal values at position {i} and {j}"
-                    )));
-                }
-            }
+        let elems = require_closed_list(value, self.name())?;
+        if let Some((i, j)) = unique::duplicate(&elems)? {
+            let duplicate = if elems[i].is_concrete()
+                && !matches!(elems[i].kind(), ValueKind::List | ValueKind::Struct)
+            {
+                format!("equal value ({})", diagnostic_argument(elems[i]))
+            } else {
+                "equal values".to_owned()
+            };
+            let kind = if unique::is_final(elems[j]) {
+                BottomKind::Conflict
+            } else {
+                BottomKind::Incomplete
+            };
+            return Err(ValidatorError::new(
+                kind,
+                format!(
+                    "invalid value {} (does not satisfy {}): {duplicate} at position {i} and {j}",
+                    diagnostic_argument(value),
+                    self.name(),
+                ),
+            ));
         }
         Ok(())
     }
@@ -261,6 +289,16 @@ struct ContainsValidator {
     target: MaterializedValue,
 }
 
+impl ContainsValidator {
+    fn target_is_incomplete(&self) -> bool {
+        let target = unwrap_default(&self.target);
+        !matches!(
+            target.kind(),
+            ValueKind::Struct | ValueKind::List | ValueKind::Bottom | ValueKind::Disjunction
+        ) && !target.is_concrete()
+    }
+}
+
 impl ValidatorConstraint for ContainsValidator {
     fn name(&self) -> &str {
         "list.Contains"
@@ -270,20 +308,50 @@ impl ValidatorConstraint for ContainsValidator {
         ValueKind::List
     }
 
-    fn validate(&self, value: &dyn ValueView) -> Result<(), ValidatorError> {
-        let elems = require_closed_list(value, "list.Contains")?;
-        for elem in elems {
-            if cue_values_equal(elem, &self.target)? {
-                return Ok(());
+    fn predicate(&self, value: &dyn ValueView) -> Result<bool, ValidatorError> {
+        let list = require_list_view(value, self.name())?;
+        let target = unwrap_default(&self.target);
+        check_not_bottom(target)?;
+        if target.kind() == ValueKind::Disjunction {
+            return Err(crate::helpers::unresolved_disjunction(target));
+        }
+        // A list or struct can be compared before every member becomes
+        // concrete. A scalar target needs a resolved value.
+        if self.target_is_incomplete() {
+            return Err(ValidatorError::incomplete(
+                "error in call to list.Contains: non-concrete argument 1",
+            ));
+        }
+        for elem in list.iter_list() {
+            if all_fields_equal(elem, target)? {
+                return Ok(true);
             }
         }
-        Err(ValidatorError::conflict(
-            "list does not contain required element",
-        ))
+        Ok(false)
+    }
+
+    fn validate(&self, value: &dyn ValueView) -> Result<(), ValidatorError> {
+        let message = || format!(
+            "invalid value {} (does not satisfy list.Contains({}))",
+            diagnostic_argument(value),
+            diagnostic_argument(&self.target)
+        );
+        match self.predicate(value) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(ValidatorError::conflict(message())),
+            Err(err) if err.kind.is_incomplete() && self.target_is_incomplete() => Err(
+                ValidatorError::incomplete(format!("{}: non-concrete argument 1", message())),
+            ),
+            Err(err) => Err(err),
+        }
     }
 
     fn describe(&self) -> String {
-        "list.Contains(...)".to_string()
+        let options = rscue_export::CueOptions::eval().with_top_level_braces(true);
+        match rscue_export::export_cue_with(&self.target, options) {
+            Ok(argument) => format!("list.Contains({})", argument.trim()),
+            Err(_) => "list.Contains(...)".into(),
+        }
     }
 }
 

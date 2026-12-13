@@ -2367,3 +2367,203 @@ f: x: "ok" @f()
 "#
     );
 }
+
+#[test]
+fn unique_items_defers_open_duplicates_and_rechecks_after_refinement() {
+    let dir = FixtureDir::new("unique-items");
+    dir.write(
+        "pending.cue",
+        r#"import "list"
+v: [{x:1}, {x:1}] & list.UniqueItems()
+w: [[1], [1]] & list.UniqueItems()
+z: [{x:1},{x:1},[1],[1]] & list.UniqueItems()
+"#,
+    );
+    let schema = run_rscue(dir.path(), &["vet", "-c=false", "pending.cue"]);
+    assert!(
+        schema.status.success(),
+        "{}",
+        String::from_utf8_lossy(&schema.stderr)
+    );
+    let concrete = run_rscue(dir.path(), &["vet", "-c", "pending.cue"]);
+    assert!(!concrete.status.success());
+    let message = String::from_utf8(concrete.stderr).unwrap();
+    assert_eq!(message.matches("list.UniqueItems").count(), 3, "{message}");
+    assert!(
+        message.contains("equal values at position 2 and 3"),
+        "{message}"
+    );
+    dir.write(
+        "refined.cue",
+        r#"import "list"
+_pair: [{x:1,...}, {x:1,...}] & list.UniqueItems()
+v: _pair & [{y:2}, {}]
+#Pair: [int, int] & list.UniqueItems()
+w: #Pair & [1, 2]
+"#,
+    );
+    let out = run_rscue(dir.path(), &["export", "refined.cue"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
+        serde_json::json!({"v":[{"x":1, "y":2},{"x":1}], "w":[1, 2]})
+    );
+}
+
+#[test]
+fn unique_items_reports_first_definite_pair_even_after_symbolic_values() {
+    let dir = FixtureDir::new("unique-fixed");
+    dir.write(
+        "fixed.cue",
+        r#"import "list"
+#L: [1]
+a: [{x:1}, {x:1}, 1, 1] & list.UniqueItems()
+b: [int, 0, 0] & list.UniqueItems()
+c: [{x:1}, close({x:1})] & list.UniqueItems()
+d: [#L, #L] & list.UniqueItems()
+e: [0, 1, 2, 3, 4, 5, 6, 7, 1, 0.0] & list.UniqueItems()
+f: [close({x:1}), {x:1}] & list.UniqueItems()
+g: [close({x:1,...}), close({x:1,...})] & list.UniqueItems()
+"#,
+    );
+    let result = run_rscue(dir.path(), &["vet", "-c=false", "fixed.cue"]);
+    assert!(!result.status.success());
+    let stderr = String::from_utf8(result.stderr).unwrap();
+    let failures: Vec<_> = stderr
+        .lines()
+        .filter(|s| s.contains("list.UniqueItems"))
+        .collect();
+    assert_eq!(failures.len(), 6, "{stderr}");
+    for (field, pair) in [
+        ("a:", "2 and 3"),
+        ("b:", "1 and 2"),
+        ("c:", "0 and 1"),
+        ("d:", "0 and 1"),
+        ("e:", "0 and 9"),
+        ("g:", "0 and 1"),
+    ] {
+        assert!(
+            failures
+                .iter()
+                .any(|line| line.starts_with(field) && line.contains(&format!("position {pair}"))),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn unique_items_predicate_compares_current_values_and_schemas() {
+    let dir = FixtureDir::new("unique-predicates");
+    dir.write(
+        "predicates.cue",
+        r#"import "list"
+v: [
+    list.UniqueItems([int,int]),
+    list.UniqueItems([int,1]),
+    list.UniqueItems([int,string]),
+    list.UniqueItems([{x:int},{x:int}]),
+    list.UniqueItems([[1],[1.0]]),
+    list.UniqueItems([{a:1,b:2},{b:2,a:1}]),
+    list.UniqueItems([0.0,-0]),
+    list.UniqueItems([1|2, 1|2]),
+    list.UniqueItems([>1, >2]),
+]
+"#,
+    );
+    let result = run_rscue(dir.path(), &["export", "predicates.cue"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap(),
+        serde_json::json!({"v":[false,true,true,false,false,false,false,false,true]})
+    );
+}
+
+#[test]
+fn contains_checks_private_fields_and_skips_nonmatching_symbolic_elements() {
+    let dir = FixtureDir::new("contains-symbolic");
+    dir.write(
+        "data.cue",
+        r#"import "list"
+values: [
+    list.Contains([int, 1], 1),
+    list.Contains([int], 1),
+    list.Contains([[int]], [int]),
+    list.Contains([[int]], [1]),
+    list.Contains([{x:int}], {x:int}),
+    list.Contains([{x:1}], {x:int}),
+    list.Contains([{x:1}], {x:1, _b:2}),
+    list.Contains([{x:1}], {x:1, #B:2}),
+    list.Contains([{x:1, _b:2}], {x:1, _b:2}),
+    list.Contains([{x:1, #B:2}], {x:1, #B:3}),
+    list.Contains([{x!:1}], {x:1}),
+    list.Contains([{x:1, y?:2}], {x:1}),
+]
+a: [{x:1,#B:2}] & list.Contains({x:1,#B:2})
+b: [{x:1,_b:2}] & list.Contains({x:1,_b:2})
+"#,
+    );
+    let result = run_rscue(dir.path(), &["export", "data.cue"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let value = serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap();
+    assert_eq!(
+        value["values"],
+        serde_json::json!([
+            true, false, true, false, true, false, false, false, true, false, false, true
+        ])
+    );
+    dir.write(
+        "invalid.cue",
+        r#"import "list"
+a: [{x:1,#B:2}] & list.Contains({x:1,#B:3})
+b: [{x:1,_b:2}] & list.Contains({x:1,_b:3})
+"#,
+    );
+    let result = run_rscue(dir.path(), &["vet", "-c=false", "invalid.cue"]);
+    assert!(!result.status.success());
+    let stderr = String::from_utf8(result.stderr).unwrap();
+    assert!(stderr.contains("list.Contains({x:1,#B:3})"), "{stderr}");
+    assert!(stderr.contains("list.Contains({x:1,_b:3})"), "{stderr}");
+}
+
+#[test]
+fn contains_retains_incomplete_scalar_arguments_for_concrete_validation() {
+    let dir = FixtureDir::new("contains-incomplete");
+    dir.write(
+        "args.cue",
+        r#"import "list"
+a: [1] & list.Contains(int)
+b: list.Contains([1], 1|2)
+c: list.Contains([1], 1|2.0|true)
+d: list.Contains([1], int)
+"#,
+    );
+    let schema = run_rscue(dir.path(), &["vet", "-c=false", "args.cue"]);
+    assert!(
+        schema.status.success(),
+        "{}",
+        String::from_utf8_lossy(&schema.stderr)
+    );
+    let concrete = run_rscue(dir.path(), &["vet", "-c", "args.cue"]);
+    assert!(!concrete.status.success());
+    let stderr = String::from_utf8(concrete.stderr).unwrap();
+    for message in [
+        "does not satisfy list.Contains(int)): non-concrete argument 1",
+        "unresolved disjunction 1 | 2 (type int)",
+        "unresolved disjunction 1 | 2.0 | true (type (bool|number))",
+        "error in call to list.Contains: non-concrete argument 1",
+    ] {
+        assert!(stderr.contains(message), "{stderr}");
+    }
+}
