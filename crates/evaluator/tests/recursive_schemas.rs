@@ -551,6 +551,20 @@ fn reverse_sibling_chains_are_evaluated_before_freezing_in_source_order() {
         }
     }
     assert_eq!(tasks.struct_field(DEPTH).unwrap().0.label, "n0");
+
+    // A direct selection skips whole-package materialization. Resolve the
+    // same long chain without forcing a separate failing task.
+    source.push_str("tasks: ignored: {bad: true}\n");
+    let selection = CueEvaluator::new()
+        .eval_source(
+            &source,
+            &EvalOptions::default()
+                .with_language_version("v0.18.0")
+                .with_expr(format!("tasks.n{DEPTH}.deps[0].cmd")),
+        )
+        .unwrap();
+    assert!(!selection.has_errors(), "{:?}", selection.diagnostics);
+    assert_eq!(selection.value.as_str().unwrap(), (DEPTH - 1).to_string());
 }
 
 #[test]
@@ -600,4 +614,11 @@ fn sibling_order_uses_lexical_scope_for_explicit_schemas_and_scalar_expressions(
     let data = export(&source);
     assert_eq!(data["n2000"], json!(2000));
     assert_eq!(data["local"]["use"], json!(9));
+
+    source.push_str("bad: 1 & 2\nselected: n2000 + n1999\n");
+    let selected = CueEvaluator::new()
+        .eval_source(&source, &EvalOptions::default().with_expr("selected"))
+        .unwrap();
+    assert!(!selected.has_errors(), "{:?}", selected.diagnostics);
+    assert_eq!(export_json(&selected.value).unwrap().trim(), "3999");
 }

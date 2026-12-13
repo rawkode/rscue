@@ -1271,6 +1271,32 @@ where
                 );
             }
             let def_origin = state.closed_def_origins.get(&struct_vertex).copied();
+            // A direct expression can bypass the enclosing struct's field
+            // order. Nested lookups already have an active reader. Starting
+            // a plan on each of them can repeatedly walk a cyclic chain.
+            if def_origin.is_none()
+                && state.eval_depth <= 1
+                && !cycle_detector.is_visiting_struct(struct_vertex)
+                && child == value
+                && label.is_regular()
+                && state.arena.vertex(child).state == EvalState::Unstarted
+                && state.speculative_redirects.is_empty()
+                && state.active_disjunctions.is_empty()
+                && let Some(inputs) =
+                    siblings::prerequisites(struct_vertex, label, &state.arena, state.hir)
+            {
+                for input in inputs {
+                    eval_vertex_with_policies(
+                        input,
+                        state,
+                        unifier,
+                        bound_checker,
+                        closedness,
+                        cycle_detector,
+                        default_resolver,
+                    );
+                }
+            }
             if let Some(res_def) = def_origin {
                 state.active_def_lookups.push(res_def);
             }
