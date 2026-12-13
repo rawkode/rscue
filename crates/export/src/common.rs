@@ -146,6 +146,7 @@ pub(crate) fn check_field_set<V: ValueView + ?Sized>(
 ) -> Result<(), ExportError> {
     match value.pending_fields() {
         Some(info) => Err(issue_error(Some(info), path)),
+        None if value.struct_has_pending_fields() => Err(incomplete_error(value, path)),
         None => Ok(()),
     }
 }
@@ -199,6 +200,9 @@ pub(crate) fn incomplete_error<V: ValueView + ?Sized>(
         ValueKind::Disjunction => "disjunction without default".to_string(),
         ValueKind::Bottom => "_|_".to_string(),
         ValueKind::Null => "null".to_string(),
+        ValueKind::Struct if value.struct_has_pending_fields() => {
+            "unresolved comprehension or dynamic field".to_string()
+        }
         ValueKind::Struct => "struct".to_string(),
         ValueKind::List => "list".to_string(),
     };

@@ -1021,6 +1021,7 @@ c: [for x in [1, 2] { -x }]
 fn all_universe_symbols_struct_attrs_operators_and_for_shadowing() {
     // 1. Verify every UniverseSymbol and its `__*` equivalent resolves cleanly
     let pairs = [
+        ("self", "__self", UniverseSymbol::SelfValue),
         ("bool", "__bool", UniverseSymbol::Bool),
         ("int", "__int", UniverseSymbol::Int),
         ("float", "__float", UniverseSymbol::Float),
@@ -1064,17 +1065,25 @@ fn all_universe_symbols_struct_attrs_operators_and_for_shadowing() {
     let (pkg_id, hir, diags) = compile_single(&src);
     assert!(!diags.has_errors(), "{:?}", diags.diagnostics());
     let root = hir.package(pkg_id).root_struct;
-    for (i, (_, _, sym)) in pairs.iter().enumerate() {
-        let pf = find_field(&hir, root, &format!("p{i}"), LabelKind::Regular);
-        let df = find_field(&hir, root, &format!("d{i}"), LabelKind::Regular);
-        assert!(matches!(
-            hir.expr(hir.field_conjunct(pf.conjuncts.start).value),
-            HirExpr::Ref { reference: ResolvedRef::Universe(s), .. } if *s == *sym
-        ));
-        assert!(matches!(
-            hir.expr(hir.field_conjunct(df.conjuncts.start).value),
-            HirExpr::Ref { reference: ResolvedRef::Universe(s), .. } if *s == *sym
-        ));
+    for (i, &(plain, double, sym)) in pairs.iter().enumerate() {
+        assert_eq!(UniverseSymbol::lookup(plain), Some(sym));
+        assert_eq!(UniverseSymbol::lookup(double), Some(sym));
+        // The compiler records a lexical receiver for self, even when
+        // written with the reserved spelling.
+        let expected = match sym {
+            UniverseSymbol::SelfValue => ResolvedRef::SelfValue { depth: 0 },
+            _ => ResolvedRef::Universe(sym),
+        };
+        for name in [format!("p{i}"), format!("d{i}")] {
+            let field = find_field(&hir, root, &name, LabelKind::Regular);
+            assert!(
+                matches!(
+                    hir.expr(hir.field_conjunct(field.conjuncts.start).value),
+                    HirExpr::Ref { reference, .. } if *reference == expected
+                ),
+                "{name}"
+            );
+        }
     }
 
     // 2. Verify struct-level attr deduplication, for `x in x` shadowing, blank `for _, _`,

@@ -1087,6 +1087,10 @@ fn hash_env_lexical<R>(mut env_id: EnvId, state: &EngineState<'_, R>, h: &mut Fx
                 1u8.hash(h);
                 env_id.raw().hash(h);
             }
+            ScopeKind::List => {
+                4u8.hash(h);
+                f.pkg_id.raw().hash(h);
+            }
             ScopeKind::Struct => {
                 2u8.hash(h);
                 f.hir_struct.map(|s| s.raw()).hash(h);
@@ -3120,6 +3124,17 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
         }
     }
     let conjuncts = flat_conjuncts;
+    // A spread and a literal declared at the same field of one
+    // definition contribute to the same closed set. Keep independent
+    // enclosing definitions separate.
+    let local_spread = conjuncts.len() > 1
+        && conjuncts.iter().all(|c| {
+            c.env == conjuncts[0].env
+                && c.close_mode.is_inherited_closed()
+                && matches!(c.source, ConjunctSource::Expr(_))
+                && (is_literal(c, state.hir) || is_spread(c, state.hir))
+        })
+        && conjuncts.iter().any(|c| is_spread(c, state.hir));
     let tc_mark = state.transient_cycles.len();
     let mut recipes: Vec<(HirStructId, EnvId, CloseMode, Span, bool, bool)> = Vec::new();
     let mut recipe_caller_envs: Vec<Option<EnvId>> = Vec::new();
@@ -3188,6 +3203,15 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                         for r in &mut recipes[before_r..] {
                             r.3 = c.span;
                             r.5 = true;
+                        }
+                    }
+                    if local_spread {
+                        for r in &mut recipes[before_r..] {
+                            r.2 = CloseMode::DefinitionPart {
+                                definition: id,
+                                inherited: true,
+                                allow_embedding_siblings: current_allow_siblings(ce, state),
+                            };
                         }
                     }
                     recipe_caller_envs.resize(recipes.len(), Some(ce));
@@ -3468,12 +3492,16 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                 branches.push((b.is_default, cand));
             }
         }
-        let norm = default_resolver.normalize_disjunction_with_hir(
+        let norm = crate::eval_ops::normalize_checked_disjunction(
             branches,
             d.has_marked_default,
-            &mut state.arena,
-            state.hir,
             span,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
         );
         if let VertexValue::Struct(ref st) = norm {
             state.arena.vertex_mut(id).origin_structs = st.origin_structs.clone();
@@ -3865,6 +3893,62 @@ where
             }
             true
         }
+        HirExpr::Call {
+            func,
+            args,
+            ellipsis: None,
+            ..
+        } if matches!(
+            state.hir.expr(func),
+            HirExpr::Ref {
+                reference: ResolvedRef::Universe(rscue_hir::UniverseSymbol::Close),
+                ..
+            }
+        ) && matches!(close_mode, CloseMode::Open | CloseMode::ShallowClosed) =>
+        {
+            let &[arg] = state.hir.expr_list(args) else {
+                return false;
+            };
+            // Closing an already evaluated snapshot would lose guards whose
+            // inputs become concrete only after the outer unification.
+            let start = recipes.len();
+            let extra = extra_vals.len();
+            if try_collect_struct_recipes(
+                arg,
+                env,
+                CloseMode::Open,
+                recipes,
+                extra_vals,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            ) && extra_vals.len() == extra
+                && recipes.len() > start
+            {
+                let parts = &mut recipes[start..];
+                if parts.iter().all(|r| matches!(r.2, CloseMode::Open)) {
+                    let mode = if parts.len() == 1 {
+                        CloseMode::ShallowClosed
+                    } else {
+                        CloseMode::CloseCall { call: expr_id, env }
+                    };
+                    for part in parts {
+                        part.2 = mode;
+                    }
+                    return true;
+                }
+                // Nested close calls are idempotent.
+                if parts.iter().all(|r| r.2.is_closed()) {
+                    return true;
+                }
+            }
+            recipes.truncate(start);
+            extra_vals.truncate(extra);
+            false
+        }
         HirExpr::Ref { reference, span } => try_collect_recipes_from_ref(
             reference,
             env,
@@ -3923,11 +4007,22 @@ where
                     && slot.constraint != FieldConstraint::Optional
                 {
                     let slot_v = slot.value;
-                    let strip_inherited = !label.is_definition() && !eff_close.is_closed();
-                    return try_unwrap_vertex_recipes_inner(
+                    // A selected child is a closed value in its own right.
+                    // Its former siblings no longer contribute allowed fields.
+                    let conjuncts = &state.arena.vertex(slot_v).conjuncts;
+                    let eff_close = if matches!(eff_close, CloseMode::Open)
+                        && !conjuncts.is_empty()
+                        && conjuncts.iter().all(|c| c.close_mode.is_inherited_closed())
+                    {
+                        CloseMode::RecursiveClosed {
+                            allow_embedding_siblings: current_allow_siblings(env, state),
+                        }
+                    } else {
+                        eff_close
+                    };
+                    return try_unwrap_vertex_recipes(
                         slot_v,
                         eff_close,
-                        strip_inherited,
                         span,
                         recipes,
                         extra_vals,
@@ -4032,9 +4127,38 @@ where
                 && slot.constraint != FieldConstraint::Optional
             {
                 let slot_v = slot.value;
-                // A let binding can embed the struct that owns it. Read the
-                // fields collected so far instead of creating another copy
-                // with fresh let slots on each lookup.
+                // A let can embed its own enclosing struct. Reinstalling
+                // its recipes creates a fresh let scope on each lookup.
+                // Reuse the fields already known in the original scope.
+                let source = state.arena.vertex(slot_v);
+                if matches!(source.value, VertexValue::Struct(_))
+                    && (source.state == EvalState::StructExpanding
+                        || state.active_def_lookups.contains(&slot_v))
+                {
+                    let mut scope = env;
+                    while scope != target_env {
+                        let frame = state.arena.env(scope);
+                        if frame
+                            .hir_struct
+                            .is_some_and(|sid| source.origin_structs.contains(&sid))
+                            && frame.lets.iter().any(|(_, src)| {
+                                matches!(
+                                    src,
+                                    SlotSource::LetExpr {
+                                        evaluating: true,
+                                        ..
+                                    }
+                                )
+                            })
+                        {
+                            extra_vals.push(slot_v);
+                            return true;
+                        }
+                        let Some(parent) = frame.parent else { break };
+                        scope = parent;
+                    }
+                }
+                // Leave other active regular fields for the cycle resolver.
                 if !label.is_definition()
                     && (state.arena.vertex(slot_v).state == EvalState::StructExpanding
                         || cycle_detector.is_visiting_struct(slot_v)
@@ -4105,48 +4229,60 @@ where
     }
 }
 
+fn is_literal(c: &Conjunct, hir: &HirArena) -> bool {
+    match c.source {
+        ConjunctSource::Struct(_) => true,
+        ConjunctSource::Expr(id) => matches!(hir.expr(id), HirExpr::Struct { .. }),
+        _ => false,
+    }
+}
+
+fn is_top(c: &Conjunct, hir: &HirArena) -> bool {
+    matches!(c.source, ConjunctSource::Expr(id) if matches!(
+        hir.expr(id),
+        HirExpr::Ref {
+            reference: ResolvedRef::Universe(rscue_hir::UniverseSymbol::Top),
+            ..
+        }
+    ))
+}
+
+// A refinement can name its base anywhere in a conjunction. Walk only
+// conjunctions, leaving independent alternatives and nested fields alone.
+fn has_definition_operand(c: &Conjunct, hir: &HirArena) -> bool {
+    let ConjunctSource::Expr(root) = c.source else {
+        return false;
+    };
+    let mut pending: SmallVec<[HirExprId; 4]> = smallvec::smallvec![root];
+    while let Some(expr) = pending.pop() {
+        match hir.expr(expr) {
+            HirExpr::Ref {
+                reference: ResolvedRef::Field { label, .. },
+                ..
+            } if label.is_definition() => return true,
+            HirExpr::Binary {
+                op: HirBinaryOp::And,
+                lhs,
+                rhs,
+                ..
+            } => {
+                pending.push(*rhs);
+                pending.push(*lhs);
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn is_spread(c: &Conjunct, hir: &HirArena) -> bool {
+    matches!(c.source, ConjunctSource::Expr(id) if matches!(hir.expr(id), HirExpr::PostfixOpen { .. }))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn try_unwrap_vertex_recipes<R, B, C, CD, DR>(
     vid: VertexId,
     close_mode: CloseMode,
-    span: Span,
-    recipes: &mut Vec<(HirStructId, EnvId, CloseMode, Span, bool, bool)>,
-    extra_vals: &mut Vec<VertexId>,
-    state: &mut EngineState<'_, R>,
-    unifier: &dyn Unifier,
-    bound_checker: &B,
-    closedness: &C,
-    cycle_detector: &mut CD,
-    default_resolver: &DR,
-) -> bool
-where
-    R: StdlibRegistry,
-    B: BoundChecker,
-    C: ClosednessPolicy,
-    CD: CycleDetector,
-    DR: DefaultResolver,
-{
-    try_unwrap_vertex_recipes_inner(
-        vid,
-        close_mode,
-        false,
-        span,
-        recipes,
-        extra_vals,
-        state,
-        unifier,
-        bound_checker,
-        closedness,
-        cycle_detector,
-        default_resolver,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn try_unwrap_vertex_recipes_inner<R, B, C, CD, DR>(
-    vid: VertexId,
-    close_mode: CloseMode,
-    strip_inherited: bool,
     span: Span,
     recipes: &mut Vec<(HirStructId, EnvId, CloseMode, Span, bool, bool)>,
     extra_vals: &mut Vec<VertexId>,
@@ -4171,29 +4307,33 @@ where
     let vertex = state.arena.vertex(vid);
     let named_definition = vertex.is_definition;
     let conjuncts = vertex.conjuncts.clone();
-    let is_literal = |source: &ConjunctSource, hir: &HirArena| match *source {
-        ConjunctSource::Struct(_) => true,
-        ConjunctSource::Expr(eid) => matches!(hir.expr(eid), HirExpr::Struct { .. }),
-        _ => false,
-    };
-    let repeated_literals = conjuncts.len() > 1 && conjuncts.iter().all(|c| is_literal(&c.source, state.hir));
+    // Repeated declarations have the same semantics as a single
+    // conjunction. A local literal can refine a referenced definition,
+    // while the referenced definition still restricts additional fields.
+    let repeated = conjuncts.len() > 1
+        && (named_definition || conjuncts.iter().all(|c| c.close_mode.is_inherited_closed()));
+    let refines_definition = conjuncts.len() > 1
+        && matches!(close_mode, CloseMode::RecursiveClosed { .. })
+        && conjuncts
+            .iter()
+            .any(|c| has_definition_operand(c, state.hir));
+    // A reference can point back to a sibling with contributions from
+    // outside the definition. Retain the original boundaries in that case.
+    let inherited_sibling = conjuncts.len() > 1
+        && matches!(close_mode, CloseMode::InheritedClosed { .. })
+        && conjuncts.iter().any(|c| c.close_mode.is_inherited_closed());
+    // Pattern constraints can add declarations to an ordinary selected
+    // field. Their literals also describe one closed set.
+    let repeated_literals = conjuncts.len() > 1
+        && conjuncts
+            .iter()
+            .all(|c| is_literal(c, state.hir) || (repeated && is_spread(c, state.hir)) || is_top(c, state.hir));
     if conjuncts.is_empty() {
         state.active_expand.pop();
         if matches!(state.arena.vertex(vid).value, VertexValue::Struct(_))
             && state.arena.vertex(vid).origin_structs.is_empty()
         {
-            let out_vid = if strip_inherited {
-                let mut v = state.arena.vertex(vid).value.clone();
-                if let VertexValue::Struct(ref mut sdata_arc) = v {
-                    let sdata = Arc::make_mut(sdata_arc);
-                    sdata.closed_sets.retain(|cs| !cs.from_enclosing_def);
-                    sdata.is_closed = !sdata.closed_sets.is_empty();
-                }
-                state.arena.alloc_val(v, span)
-            } else {
-                vid
-            };
-            extra_vals.push(out_vid);
+            extra_vals.push(vid);
             return true;
         }
         return false;
@@ -4201,11 +4341,6 @@ where
     let before_r = recipes.len();
     let before_e = extra_vals.len();
     for c in &conjuncts {
-        let base_cm = if strip_inherited && c.close_mode.is_inherited_closed() {
-            CloseMode::Open
-        } else {
-            c.close_mode
-        };
         let mut eff_cm = if matches!(
             close_mode,
             CloseMode::PostfixOpened { .. }
@@ -4213,26 +4348,28 @@ where
                 | CloseMode::RecursiveClosed { .. }
                 | CloseMode::InheritedClosed { .. }
                 | CloseMode::DefinitionPart { .. }
-        ) || (matches!(close_mode, CloseMode::ShallowClosed) && !base_cm.is_closed())
+        ) || (matches!(close_mode, CloseMode::ShallowClosed)
+            && !c.close_mode.is_closed())
         {
             close_mode
         } else {
-            base_cm
+            c.close_mode
         };
-        if conjuncts.len() > 1
-            && let CloseMode::RecursiveClosed { allow_embedding_siblings } = eff_cm
+        if inherited_sibling && c.close_mode == CloseMode::Open {
+            eff_cm = CloseMode::Open;
+        }
+        if let CloseMode::RecursiveClosed {
+            allow_embedding_siblings,
+        } = eff_cm
         {
-            // A selected field can acquire several declarations through a
-            // pattern. A reference closes their union just like a named
-            // definition. A referenced definition keeps its own stricter set.
             if repeated_literals {
                 eff_cm = CloseMode::DefinitionPart {
                     definition: vid,
                     allow_embedding_siblings,
                     inherited: false,
                 };
-            } else if is_literal(&c.source, state.hir) {
-                eff_cm = CloseMode::InheritedClosed {
+            } else if refines_definition && is_literal(c, state.hir) {
+                eff_cm = CloseMode::InheritedChildren {
                     allow_embedding_siblings,
                 };
             }
@@ -4247,22 +4384,14 @@ where
                 recipes.push((*sid, c.env, eff_cm, use_span, false, false));
             }
             ConjunctSource::Expr(eid) => {
-                if conjuncts.len() > 1
-                    && matches!(
-                        state.hir.expr(*eid),
-                        HirExpr::Ref {
-                            reference: ResolvedRef::Universe(rscue_hir::UniverseSymbol::Top),
-                            ..
-                        }
-                    )
-                {
+                if conjuncts.len() > 1 && is_top(c, state.hir) {
                     continue;
                 }
                 let before_r2 = recipes.len();
                 let root_expr = match state.hir.expr(*eid) {
                     // The reference closes the alias again at its own definition boundary.
                     HirExpr::PostfixOpen { expr, .. }
-                        if named_definition
+                        if (named_definition || c.close_mode.is_inherited_closed())
                             && matches!(eff_cm, CloseMode::RecursiveClosed { .. }) =>
                     {
                         *expr
@@ -4287,6 +4416,13 @@ where
                     state.active_expand.pop();
                     return false;
                 }
+                if matches!(eff_cm, CloseMode::DefinitionPart { .. })
+                    && matches!(state.hir.expr(*eid), HirExpr::PostfixOpen { .. })
+                {
+                    for recipe in &mut recipes[before_r2..] {
+                        recipe.2 = eff_cm;
+                    }
+                }
                 if span != Span::dummy() {
                     for r in &mut recipes[before_r2..] {
                         if r.3.file != span.file {
@@ -4301,10 +4437,9 @@ where
                 } else {
                     c.span
                 };
-                if !try_unwrap_vertex_recipes_inner(
+                if !try_unwrap_vertex_recipes(
                     *inner_vid,
                     eff_cm,
-                    strip_inherited,
                     use_span,
                     recipes,
                     extra_vals,
@@ -4323,15 +4458,7 @@ where
             }
             ConjunctSource::Value(v) => {
                 if matches!(**v, VertexValue::Struct(_)) {
-                    let mut sv = (**v).clone();
-                    if strip_inherited
-                        && let VertexValue::Struct(ref mut sdata_arc) = sv
-                    {
-                        let sdata = Arc::make_mut(sdata_arc);
-                        sdata.closed_sets.retain(|cs| !cs.from_enclosing_def);
-                        sdata.is_closed = !sdata.closed_sets.is_empty();
-                    }
-                    let tmp = state.arena.alloc_val(sv, c.span);
+                    let tmp = state.arena.alloc_val((**v).clone(), c.span);
                     extra_vals.push(tmp);
                 } else {
                     recipes.truncate(before_r);
@@ -4418,7 +4545,9 @@ impl LocalEmbedding {
     }
 }
 
+#[derive(Clone, Copy)]
 struct PendingComp {
+    done: bool,
     comp_id: HirComprehensionId,
     env: EnvId,
     close_mode: CloseMode,
@@ -4429,6 +4558,7 @@ struct PendingComp {
 
 mod choices;
 pub(crate) mod comparator;
+mod comprehension_order;
 mod comprehensions;
 mod dynamic;
 mod diagnostics;
@@ -4671,7 +4801,6 @@ fn expand_struct<R, B, C, CD, DR>(
         pending_embs[..=index].rotate_right(1);
     }
 
-    let mut comp_done = vec![false; pending_comps.len()];
     let mut keys = dynamic::PendingKeys::default();
     let mut emb_idx = 0usize;
     let mut local_embeddings = SmallVec::<[LocalEmbedding; 2]>::new();
@@ -4701,8 +4830,10 @@ fn expand_struct<R, B, C, CD, DR>(
     let mut closed_cycles: SmallVec<[(usize, usize); 1]> = SmallVec::new();
 
     let mut branch_conditions = false;
-    let mut pending_fields = None;
-    for _pass in 0..32 {
+    // Progress consumes a pending declaration or installs a new label.
+    // Bound recursive generation even for a self-producing comprehension.
+    let max_passes = state.hir.expr_count().max(32);
+    for pass in 0..max_passes {
         let mut progress = false;
 
         // 1. Expand pending embeddings
@@ -4891,7 +5022,6 @@ fn expand_struct<R, B, C, CD, DR>(
                         &mut pending_comps,
                         state,
                     );
-                    comp_done.resize(pending_comps.len(), false);
                     if let VertexValue::Struct(ref mut s_arc) =
                         state.arena.vertex_mut(target_vid).value
                     {
@@ -5173,7 +5303,10 @@ fn expand_struct<R, B, C, CD, DR>(
         // Conditions must see each branch's fields, including defaults
         // overridden by the chosen arm. Evaluating them against the shared
         // prefix can suppress a yield or leak it into a sibling alternative.
-        if selections.is_empty() && !disjunction_splits.is_empty() && comp_done.contains(&false) {
+        if selections.is_empty()
+            && !disjunction_splits.is_empty()
+            && pending_comps.iter().any(|pc| !pc.done)
+        {
             branch_conditions = true;
             break;
         }
@@ -5181,7 +5314,7 @@ fn expand_struct<R, B, C, CD, DR>(
         // 2. Resolve dynamic fields
         match keys.resolve(
             target_vid,
-            Some((&pending_comps, &comp_done)),
+            &pending_comps,
             &cs_parent,
             state,
             unifier,
@@ -5199,27 +5332,28 @@ fn expand_struct<R, B, C, CD, DR>(
             }
         }
 
-        // 3. Expand comprehensions: non-bottom-testing first, then bottom-testing
-        let mut ran_non_bt = false;
-        for idx in comprehensions::order(
-            &pending_comps,
-            &comp_done,
-            target_vid,
-            &state.arena,
-            state.hir,
-        ) {
-            let pc_comp = pending_comps[idx].comp_id;
-            let pc_env = pending_comps[idx].env;
-            let pc_cm = pending_comps[idx].close_mode;
-            let pc_ocs = pending_comps[idx].owner_cs;
-            let pc_root_span = pending_comps[idx]
-                .root_span
-                .unwrap_or_else(|| state.hir.comprehension(pc_comp).span);
-            match expand_comprehension_raw(
+        // 3. Install independent yields in batches. Resolve computed labels
+        // and nested guards before other readers can commit a default.
+        let mut ran_ordinary = false;
+        let mut expanded_by = None;
+        let mut pending_fields = None;
+        let order = comprehension_order::order(&pending_comps, target_vid, &state.arena, state.hir);
+        for (idx, reads_field) in order {
+            if let Some(producer) = expanded_by
+                && reads_field
+                && pending_comps[idx].comp_id != producer
+            {
+                continue;
+            }
+            let pc = pending_comps[idx];
+            if pc.has_bottom_test && ran_ordinary {
+                break;
+            }
+            let yields = match expand_comprehension_raw(
                 Some(target_vid),
-                pc_comp,
-                pc_env,
-                pc_cm,
+                pc.comp_id,
+                pc.env,
+                pc.close_mode,
                 state,
                 unifier,
                 bound_checker,
@@ -5227,134 +5361,101 @@ fn expand_struct<R, B, C, CD, DR>(
                 cycle_detector,
                 default_resolver,
             ) {
-                Ok(yields) => {
-                    comp_done[idx] = true;
-                    ran_non_bt = true;
-                    progress = true;
-                    if let Err(b) = absorb_and_drain_comp_yields(
-                        target_vid,
-                        yields,
-                        pc_ocs,
-                        pc_root_span,
-                        &mut cs_parent,
-                        &mut keys,
-                        &mut pending_embs,
-                        &mut pending_comps,
-                        &mut comp_done,
-                        &mut embedded_scalars,
-                        state,
-                        unifier,
-                        bound_checker,
-                        closedness,
-                        cycle_detector,
-                        default_resolver,
-                    ) {
-                        state.arena.vertex_mut(target_vid).value = VertexValue::Bottom(b);
-                        state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
-                        return;
-                    }
-                }
-                Err(b) if b.is_hard_error() => {
-                    if struct_has_evaluated_field_hard_bottom(target_vid, &state.arena) {
-                        comp_done[idx] = true;
-                    } else {
-                        state.arena.vertex_mut(target_vid).value = VertexValue::Bottom(b);
-                        state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
-                        return;
-                    }
-                }
-                Err(b) => {
+                Ok(yields) => yields,
+                // Siblings can still contribute fields. Revisit incomplete
+                // guards only after progress, never replay a completed yield.
+                Err(b) if !b.is_hard_error() => {
                     pending_fields.get_or_insert(b);
-                    comp_done[idx] = true;
-                }
-            }
-        }
-
-        if !ran_non_bt && emb_idx >= pending_embs.len() {
-            let pc_len_bt = pending_comps.len();
-            for idx in 0..pc_len_bt {
-                if comp_done[idx] {
                     continue;
                 }
-                let pc_comp = pending_comps[idx].comp_id;
-                let pc_env = pending_comps[idx].env;
-                let pc_cm = pending_comps[idx].close_mode;
-                let pc_ocs = pending_comps[idx].owner_cs;
-                let pc_root_span = pending_comps[idx]
-                    .root_span
-                    .unwrap_or_else(|| state.hir.comprehension(pc_comp).span);
-                match expand_comprehension_raw(
-                    Some(target_vid),
-                    pc_comp,
-                    pc_env,
-                    pc_cm,
-                    state,
-                    unifier,
-                    bound_checker,
-                    closedness,
-                    cycle_detector,
-                    default_resolver,
-                ) {
-                    Ok(yields) => {
-                        if !yields.is_empty() {
-                            comp_done[idx] = true;
-                            progress = true;
-                            if let Err(b) = absorb_and_drain_comp_yields(
-                                target_vid,
-                                yields,
-                                pc_ocs,
-                                pc_root_span,
-                                &mut cs_parent,
-                                &mut keys,
-                                &mut pending_embs,
-                                &mut pending_comps,
-                                &mut comp_done,
-                                &mut embedded_scalars,
-                                state,
-                                unifier,
-                                bound_checker,
-                                closedness,
-                                cycle_detector,
-                                default_resolver,
-                            ) {
-                                state.arena.vertex_mut(target_vid).value = VertexValue::Bottom(b);
-                                state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
-                                return;
-                            }
-                        }
+                Err(b) => {
+                    let nested_cycle = pc.has_bottom_test
+                        && b.kind == BottomKind::Cycle
+                        && state.eval_depth > 1
+                        && matches!(&state.arena.vertex(target_vid).value,
+                            VertexValue::Struct(s) if !s.fields.is_empty());
+                    // A cycle does not prove absence. If another declaration
+                    // makes progress, retry this check on the next pass.
+                    if nested_cycle {
+                        pending_fields.get_or_insert(b);
+                        continue;
                     }
-                    Err(b) if b.is_hard_error() => {
-                        let has_fields = matches!(
-                            &state.arena.vertex(target_vid).value,
-                            VertexValue::Struct(s) if !s.fields.is_empty()
-                        );
-                        if (b.kind == BottomKind::Cycle && state.eval_depth > 1 && has_fields)
-                            || struct_has_evaluated_field_hard_bottom(target_vid, &state.arena)
-                        {
-                            if b.kind == BottomKind::Cycle {
-                                pending_fields.get_or_insert(b);
-                            }
-                            comp_done[idx] = true;
-                        } else {
-                            state.arena.vertex_mut(target_vid).value = VertexValue::Bottom(b);
-                            state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
-                            return;
-                        }
+                    if struct_has_evaluated_field_hard_bottom(target_vid, &state.arena) {
+                        pending_comps[idx].done = true;
+                        continue;
                     }
-                    Err(_) => {}
+                    state.arena.vertex_mut(target_vid).value = VertexValue::Bottom(b);
+                    state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
+                    return;
                 }
+            };
+            if pc.has_bottom_test && yields.is_empty() {
+                continue;
+            }
+            pending_comps[idx].done = true;
+            ran_ordinary |= !pc.has_bottom_test;
+            progress = true;
+            let root_span = pc
+                .root_span
+                .unwrap_or_else(|| state.hir.comprehension(pc.comp_id).span);
+            let VertexValue::Struct(st) = &state.arena.vertex(target_vid).value else {
+                break;
+            };
+            let dyn_mark = st.dynamic_fields.len();
+            let comp_mark = pending_comps.len();
+            absorb_comprehension_yields(
+                target_vid,
+                yields,
+                pc.owner_cs,
+                &mut cs_parent,
+                &mut pending_embs,
+                &mut pending_comps,
+                &mut embedded_scalars,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            let VertexValue::Struct(st) = &mut state.arena.vertex_mut(target_vid).value else {
+                break;
+            };
+            if st.dynamic_fields.len() > dyn_mark {
+                for field in &mut Arc::make_mut(st).dynamic_fields[dyn_mark..] {
+                    field.comp_root_span = Some(root_span);
+                }
+            }
+            for nested in &mut pending_comps[comp_mark..] {
+                nested.root_span = Some(root_span);
+            }
+            if pending_embs.len() > emb_idx
+                || pending_comps.len() > comp_mark
+                || st.dynamic_fields.len() > dyn_mark
+            {
+                expanded_by.get_or_insert(pc.comp_id);
             }
         }
 
-        if !progress {
+        if !progress || pass + 1 == max_passes {
+            if let Some(cycle) = keys.cycle.take() {
+                let target = state.arena.vertex_mut(target_vid);
+                target.value = VertexValue::Bottom(cycle);
+                target.state = EvalState::Evaluated;
+                return;
+            }
+            if progress {
+                pending_fields.get_or_insert_with(|| BottomPayload::new(
+                    BottomKind::Incomplete, "unresolved comprehension", span
+                ));
+            }
+            if let Some(reason) = pending_fields.or(keys.reason.take())
+                && let VertexValue::Struct(st) = &mut state.arena.vertex_mut(target_vid).value
+            {
+                Arc::make_mut(st).pending_fields = Some(Arc::new(reason.to_bottom_data()));
+            }
             break;
         }
-    }
-
-    if let Some(pending) = pending_fields.or(keys.reason)
-        && let VertexValue::Struct(st) = &mut state.arena.vertex_mut(target_vid).value
-    {
-        Arc::make_mut(st).pending_fields = Some(Arc::new(pending.to_bottom_data()));
     }
 
     // Each boundary in a cycle admits the same fields and patterns.
@@ -5477,12 +5578,16 @@ fn expand_struct<R, B, C, CD, DR>(
             && !base_st.has_ellipsis
         {
             let split = disjunction_splits.pop().unwrap();
-            let value = default_resolver.normalize_disjunction_with_hir(
+            let value = crate::eval_ops::normalize_checked_disjunction(
                 split.branches,
                 split.has_default,
-                &mut state.arena,
-                state.hir,
                 span,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
             );
             let target = state.arena.vertex_mut(target_vid);
             target.value = value;
@@ -5760,12 +5865,16 @@ fn expand_struct<R, B, C, CD, DR>(
             .collect();
         let branch_vertices =
             choices::select_defaults(product, any_marked_default, &state.arena, state.hir);
-        let norm = default_resolver.normalize_disjunction_with_hir(
+        let norm = crate::eval_ops::normalize_checked_disjunction(
             branch_vertices,
             any_marked_default,
-            &mut state.arena,
-            state.hir,
             span,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
         );
         let synced = match &norm {
             VertexValue::Struct(st) => Some(st.origin_structs.clone()),
@@ -6378,6 +6487,10 @@ fn install_hir_struct<R: StdlibRegistry>(
         CloseMode::DefinitionPart { definition, .. } if !st_hir.closed_hash => Some(definition),
         _ => None,
     };
+    let close_call = match cm {
+        CloseMode::CloseCall { call, env } => Some((call, env)),
+        _ => None,
+    };
     // Retain an explicit tail so another declaration of this definition
     // can see it even when the open literal contributes no fields.
     let my_owner_cs = if st_hir.closed_hash || cm.is_closed() {
@@ -6393,6 +6506,7 @@ fn install_hir_struct<R: StdlibRegistry>(
             patterns: local_pat_vids,
             is_open: st_hir.has_ellipsis,
             definition,
+            close_call,
             from_enclosing_def: is_inh,
             def_env: is_inh.then_some(parent_env),
             conjunct_env: if inherited_owner_cs.is_none() {
@@ -6443,6 +6557,7 @@ fn install_hir_struct<R: StdlibRegistry>(
     for &comp_id in state.hir.comprehension_list(st_hir.comprehensions) {
         let has_bt = comprehension_tests_bottom(comp_id, state.hir);
         comps_out.push(PendingComp {
+            done: false,
             comp_id,
             env: struct_env,
             close_mode: child_cm,
@@ -6499,151 +6614,6 @@ fn install_resolved_dynamic_field<R>(
     });
     child.is_optional_field = constraint == FieldConstraint::Optional;
     child.is_required_field = constraint == FieldConstraint::Required;
-}
-
-#[allow(clippy::too_many_arguments)]
-fn absorb_and_drain_comp_yields<R, B, C, CD, DR>(
-    target_vid: VertexId,
-    yields: Vec<CompYield>,
-    pc_ocs: Option<usize>,
-    pc_root_span: Span,
-    cs_parent: &mut Vec<Option<usize>>,
-    keys: &mut dynamic::PendingKeys,
-    pending_embs: &mut Vec<PendingEmb>,
-    pending_comps: &mut Vec<PendingComp>,
-    comp_done: &mut Vec<bool>,
-    embedded_scalars: &mut Vec<VertexValue>,
-    state: &mut EngineState<'_, R>,
-    unifier: &dyn Unifier,
-    bound_checker: &B,
-    closedness: &C,
-    cycle_detector: &mut CD,
-    default_resolver: &DR,
-) -> Result<(), BottomPayload>
-where
-    R: StdlibRegistry,
-    B: BoundChecker,
-    C: ClosednessPolicy,
-    CD: CycleDetector,
-    DR: DefaultResolver,
-{
-    let multi_yield = yields.len() > 1;
-    for y in yields {
-        let dyn_mark = match &state.arena.vertex(target_vid).value {
-            VertexValue::Struct(s) => s.dynamic_fields.len(),
-            _ => 0,
-        };
-        let comp_mark = pending_comps.len();
-        absorb_comprehension_yields(
-            target_vid,
-            vec![y],
-            pc_ocs,
-            cs_parent,
-            pending_embs,
-            pending_comps,
-            embedded_scalars,
-            state,
-            unifier,
-            bound_checker,
-            closedness,
-            cycle_detector,
-            default_resolver,
-        );
-        if let VertexValue::Struct(ref mut s_arc) = state.arena.vertex_mut(target_vid).value {
-            let s = Arc::make_mut(s_arc);
-            for df in s.dynamic_fields.iter_mut().skip(dyn_mark) {
-                df.comp_root_span = Some(pc_root_span);
-            }
-        }
-        for pc in pending_comps.iter_mut().skip(comp_mark) {
-            pc.root_span = Some(pc_root_span);
-        }
-        comp_done.resize(pending_comps.len(), false);
-
-        if multi_yield {
-            for _sub in 0..8 {
-                let mut sub_prog = keys.resolve(
-                    target_vid,
-                    None,
-                    cs_parent,
-                    state,
-                    unifier,
-                    bound_checker,
-                    closedness,
-                    cycle_detector,
-                    default_resolver,
-                )?;
-                let sub_pc_len = pending_comps.len();
-                for s_idx in comp_mark..sub_pc_len {
-                    if comp_done[s_idx] {
-                        continue;
-                    }
-                    let sp_comp = pending_comps[s_idx].comp_id;
-                    let sp_env = pending_comps[s_idx].env;
-                    let sp_cm = pending_comps[s_idx].close_mode;
-                    let sp_ocs = pending_comps[s_idx].owner_cs;
-                    let sp_root = pending_comps[s_idx].root_span;
-                    match expand_comprehension_raw(
-                        Some(target_vid),
-                        sp_comp,
-                        sp_env,
-                        sp_cm,
-                        state,
-                        unifier,
-                        bound_checker,
-                        closedness,
-                        cycle_detector,
-                        default_resolver,
-                    ) {
-                        Ok(sub_y) => {
-                            comp_done[s_idx] = true;
-                            sub_prog = true;
-                            let dm = match &state.arena.vertex(target_vid).value {
-                                VertexValue::Struct(s) => s.dynamic_fields.len(),
-                                _ => 0,
-                            };
-                            let cm2 = pending_comps.len();
-                            absorb_comprehension_yields(
-                                target_vid,
-                                sub_y,
-                                sp_ocs,
-                                cs_parent,
-                                pending_embs,
-                                pending_comps,
-                                embedded_scalars,
-                                state,
-                                unifier,
-                                bound_checker,
-                                closedness,
-                                cycle_detector,
-                                default_resolver,
-                            );
-                            if let VertexValue::Struct(ref mut s_arc) =
-                                state.arena.vertex_mut(target_vid).value
-                            {
-                                let s = Arc::make_mut(s_arc);
-                                for df in s.dynamic_fields.iter_mut().skip(dm) {
-                                    df.comp_root_span = sp_root;
-                                }
-                            }
-                            for pc in pending_comps.iter_mut().skip(cm2) {
-                                pc.root_span = sp_root;
-                            }
-                            comp_done.resize(pending_comps.len(), false);
-                        }
-                        Err(b) if b.is_hard_error() => return Err(b),
-                        Err(_) => {
-                            comp_done[s_idx] = true;
-                        }
-                    }
-                }
-                if !sub_prog {
-                    break;
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7191,7 +7161,8 @@ fn check_struct_closedness_with_policies<R, B, C, CD, DR>(
     let mut coalesced: SmallVec<[ClosedSet; 1]> = SmallVec::new();
     for cs in &st.closed_sets {
         if let Some(existing) = coalesced.iter_mut().find(|other| {
-            (cs.definition.is_some()
+            (cs.close_call.is_some() && cs.close_call == other.close_call)
+                || (cs.definition.is_some()
                 && cs.definition == other.definition
                 && cs.from_enclosing_def == other.from_enclosing_def)
                 || (cs.from_enclosing_def
@@ -7205,7 +7176,7 @@ fn check_struct_closedness_with_policies<R, B, C, CD, DR>(
                 }
             }
             existing.patterns.extend(cs.patterns.iter().copied());
-            if cs.definition.is_some() || st.has_ellipsis {
+            if cs.definition.is_some() || cs.close_call.is_some() || st.has_ellipsis {
                 existing.is_open |= cs.is_open;
             }
             continue;

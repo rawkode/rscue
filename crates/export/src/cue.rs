@@ -275,6 +275,9 @@ impl CueExporter {
         V: ValueView + ?Sized,
         W: FormatWriter + ?Sized,
     {
+        if self.options.concrete_only && !self.inline_errors {
+            crate::common::check_field_set(value, path)?;
+        }
         let emit_close = !self.cli_layout
             && !self.options.concrete_only
             && value.struct_is_closed()
@@ -452,9 +455,7 @@ impl CueExporter {
         &'a dyn ValueView,
     )> {
         if value.kind() != ValueKind::Struct
-            || (self.inline_errors
-                && self.options.concrete_only
-                && value.pending_fields().is_some())
+            || (self.options.concrete_only && value.struct_has_pending_fields())
             || (self.options.include_attributes && !value.struct_attrs().is_empty())
             || (!self.cli_layout
                 && !self.options.concrete_only

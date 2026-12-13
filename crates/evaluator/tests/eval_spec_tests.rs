@@ -117,6 +117,34 @@ fn bounds_simplification_and_float_promotion() {
 }
 
 #[test]
+fn failed_disjunction_keeps_custom_errors_after_the_first_conflict() {
+    // cue/testdata/disjunctions/errors.txtar, userErrorSkipped. Inspect the
+    // diagnostic itself so text in a quoted source line cannot satisfy it.
+    let out = eval_src(
+        r#"
+        #A: {a: int}
+        v: {B: #A & {b: 1}, later: c: error("custom")} | {d: 3 & 4}
+    "#,
+    );
+    let v = out.value.lookup_field("v").unwrap();
+    let error = v.bottom_info().unwrap();
+    assert_eq!(error.kind, BottomKind::UserError);
+    assert_eq!(error.message, "custom");
+
+    let out = eval_src(
+        r#"
+        v: {a: 1 & 2, b: error("one"), skip?: error("unused")} |
+           [3 & 4, error("two")] | error("three") | _|_
+    "#,
+    );
+    let v = out.value.lookup_field("v").unwrap();
+    assert_eq!(v.bottom_info().unwrap().message, "one\ntwo\nthree");
+
+    let success = eval_json(r#"v: {a: 1 & 2, b: error("unused")} | {k: 7}"#);
+    assert_eq!(success["v"], serde_json::json!({"k": 7}));
+}
+
+#[test]
 fn disjunctions_defaults_and_rules_u0_to_m3() {
     let j = eval_json(
         r#"
@@ -231,6 +259,109 @@ fn structs_late_binding_mutual_refs_and_closedness() {
     // Hidden fields exempt from closedness
     let hid_ok = eval_json("#A: { a: int }, x: #A & { a: 1, _h: 99 }");
     assert_eq!(hid_ok["x"], serde_json::json!({"a": 1}));
+}
+
+#[test]
+fn chained_dynamic_labels_resolve_in_either_order() {
+    // cue/testdata/definitions/dynamic.txtar, chained.x (eq:todo).
+    // The value at x.hello provides the label for the second field.
+    let first = r#"(a.b): "foo""#;
+    let second = r#"(x.hello): "true""#;
+    for (left, right) in [(first, second), (second, first)] {
+        let source = format!(r#"x: {{ {left}, {right}, a: b: "hello" }}"#);
+        assert_eq!(
+            eval_json(&source),
+            serde_json::json!({"x": {"a": {"b": "hello"}, "hello": "foo", "foo": "true"}}),
+            "{source}"
+        );
+    }
+
+    // A computed label can also replace a default before a guard reads it.
+    let value = eval_json(
+        r#"
+        b: *0 | 1
+        key: "b"
+        if b == 1 {c: 2}
+        if true {(key): 1}
+    "#,
+    );
+    assert_eq!(value, serde_json::json!({"b": 1, "key": "b", "c": 2}));
+
+    let nested = eval_json(
+        r#"
+        b: *0 | 1
+        key: "b"
+        flag: true
+        if b == 1 {c: 2}
+        if true {if flag {(key): 1}}
+    "#,
+    );
+    assert_eq!(
+        nested,
+        serde_json::json!({"flag": true, "b": 1, "key": "b", "c": 2})
+    );
+
+    let cycle = eval_src(r#"x: { (x.missing): "value" }"#);
+    assert_eq!(
+        cycle.value.lookup_field("x").unwrap().kind(),
+        ValueKind::Bottom
+    );
+}
+
+#[test]
+fn missing_guard_inputs_are_not_a_false_guard() {
+    for deferred in ["if b == 1 {c: 2}", "for _ in b {c: 2}", "(b): 2"] {
+        let src = format!("known: 1\nb?: _\n{deferred}\nif false {{b: 1}}");
+        let out = eval_src(&src);
+        assert!(!out.value.is_concrete(), "{src}");
+        let field = out.value.lookup_field("known").unwrap();
+        assert_eq!(export_json(field).unwrap().trim(), "1");
+        assert!(export_json(&out.value).is_err(), "{src}");
+        assert!(export_yaml(&out.value).is_err(), "{src}");
+        assert!(out.value.struct_has_pending_fields(), "{src}");
+        let concrete = rscue_export::CueOptions::default().with_concrete_only(true);
+        assert!(
+            rscue_export::export_cue_with(&out.value, concrete).is_err(),
+            "{src}"
+        );
+        let nested = eval_src(&format!("outer: {{ {src} }}"));
+        let concrete = rscue_export::CueOptions::default().with_concrete_only(true);
+        assert!(
+            rscue_export::export_cue_with(&nested.value, concrete).is_err(),
+            "{src}"
+        );
+    }
+
+    // Incomplete definitions are valid. Only require concrete data at export.
+    assert_eq!(
+        eval_json("#D: {b?: int, if b == 1 {c: 2}}, v: #D & {b: 3}"),
+        serde_json::json!({"v": {"b": 3}}),
+    );
+    assert_eq!(
+        eval_json("b?: int, if b != _|_ {c: 2}"),
+        serde_json::json!({})
+    );
+}
+
+#[test]
+fn reverse_conditional_chain_reaches_its_last_field() {
+    use std::fmt::Write;
+
+    let mut source = String::from("f0: true\n");
+    for i in (1..=40).rev() {
+        writeln!(source, "f{i}?: bool\nif f{} {{f{i}: true}}", i - 1).unwrap();
+    }
+    assert_eq!(eval_json(&source)["f40"], true);
+
+    // Multiple iterations of the same guard must not consume one pass apiece.
+    let many = eval_json(
+        r#"
+        import "list"
+        enabled: true
+        for n in list.Range(0, 80, 1) {if enabled {"x\(n)": n}}
+    "#,
+    );
+    assert_eq!(many.as_object().unwrap().len(), 81);
 }
 
 #[test]
@@ -409,6 +540,85 @@ fn open_definition_conjunction_in_optional_disjunction() {
 }
 
 #[test]
+fn close_preserves_conditional_fields_through_unification() {
+    // cue/testdata/builtins/closed.txtar, issue4535.
+    for expr in [
+        "close({k: int, if k == 1 {y: 1}})",
+        "close(close({k: int, if k == 1 {y: 1}}))",
+        "close(_x)",
+        "close(_x & {})",
+        "close({} & _x)",
+    ] {
+        let schema = format!("_x: {{k: int, if k == 1 {{y: 1}}}}\nv: {expr}");
+        for (k, expected) in [
+            (1, serde_json::json!({"k": 1, "y": 1})),
+            (2, serde_json::json!({"k": 2})),
+        ] {
+            let source = format!("{schema} & {{k: {k}}}");
+            assert_eq!(eval_json(&source)["v"], expected, "{source}");
+        }
+        let bad = eval_src(&format!("{schema}\nv: {{k: 1, z: 2}}"));
+        assert!(
+            bad.value
+                .collect_errors()
+                .iter()
+                .any(|e| e.kind == BottomKind::NotAllowedField),
+            "{schema}"
+        );
+    }
+    // Closing a conjunction closes its combined field set, without
+    // recursively closing children or combining independent close calls.
+    assert_eq!(
+        eval_json("v: close({a: {}} & {b: 1}) & {a: x: 2}")["v"],
+        serde_json::json!({"a": {"x": 2}, "b": 1})
+    );
+    let bad = eval_src("v: close({a: 1} & {b: 1}) & close({a: 1} & {c: 1})");
+    assert!(
+        bad.value
+            .collect_errors()
+            .iter()
+            .any(|e| e.kind == BottomKind::NotAllowedField)
+    );
+}
+
+#[test]
+fn selecting_from_a_definition_preserves_closedness() {
+    // CUE v0.18, Definitions and hidden fields. The same rule applies
+    // whether the selected value is read directly or its recipes replayed.
+    for source in [
+        r#"#Meta: meta: {name: "x"}, m: #Meta & {}, v: m.meta & {extra: 1}"#,
+        r#"#Meta: meta: {name: "x"}, m: {#Meta}, v: m.meta & {extra: 1}"#,
+        "#Fn: {in!: int, out: {v: in}}, v: (#Fn & {in: 1}).out & {extra: 1}",
+        r#"#D: y: z?: name: string, v: (#D & {y: z: _}).y.z & {name: "a", extra: 1}"#,
+        "#B: {x: 2}, #D: s: #B..., d: #D & {}, v: d.s & {extra: 1}",
+        "#S: {x: 2, sub: {x: 2}}, b: #S, c: {}, c: b, c: b.sub",
+    ] {
+        let out = eval_src(source);
+        assert!(
+            out.value
+                .collect_errors()
+                .iter()
+                .any(|e| e.kind == BottomKind::NotAllowedField),
+            "{source}"
+        );
+    }
+
+    for source in [
+        "#D: s: {x: 1}, d: #D, v: d.s... & {y: 2}",
+        "#D: s: {x: 1}, d: #D, v: (d...).s & {y: 2}",
+        "#D: s: {x: 1, ...}, d: #D & {s: x: 1}, v: d.s & {y: 2}",
+        "#D: {s: {x: 1}, s: {...}}, d: #D & {}, v: d.s & {y: 2}",
+        "#D: {s: {x: 1}, s: {[string]: int}}, d: #D & {}, v: d.s & {y: 2}",
+    ] {
+        assert_eq!(
+            eval_json(source)["v"],
+            serde_json::json!({"x": 1, "y": 2}),
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn repeated_definition_declarations_share_closedness() {
     let actual = eval_json(
         r#"
@@ -429,6 +639,28 @@ fn repeated_definition_declarations_share_closedness() {
     assert!(out.value.collect_errors().iter().any(|error| {
         error.kind == BottomKind::NotAllowedField && error.message.contains("'c'")
     }));
+}
+
+#[test]
+fn refinements_do_not_reopen_a_closed_definition() {
+    for source in [
+        "#B: {x: 1}\n#C: #B\n#C: {y: 2}\nout: #C",
+        "#B: {x: 1}\n#C: #B...\n#C: {y: 2}\nout: #C & {z: 3}",
+        "#B: {x: 1}\n#C: {s: #B..., s: {y: 2}}\n_d: #C & {}\nout: _d.s & {z: 3}",
+    ] {
+        let out = eval_src(source);
+        assert!(
+            out.value
+                .collect_errors()
+                .iter()
+                .any(|e| e.kind == BottomKind::NotAllowedField),
+            "{source}"
+        );
+    }
+    let out = eval_json("#B: {x: 1}\n#C: {s: #B..., s: {y: 2}}\n_d: #C & {}\nout: _d.s");
+    assert_eq!(out["out"], serde_json::json!({"x":1, "y":2}));
+    let open = eval_json("#B: {x: 1, ...}\n#C: #B\n#C: {}\nout: #C & {z:3}");
+    assert_eq!(open["out"], serde_json::json!({"x":1, "z":3}));
 }
 
 #[test]
@@ -529,6 +761,125 @@ fn comprehensions_for_if_let_try_fallback_and_patterns() {
         j["alias_pat"],
         serde_json::json!({"options": ["red", "blue"], "labels": {"red": "Crimson"}, "pick": "blue"})
     );
+}
+
+#[test]
+fn self_selects_the_innermost_value() {
+    let json = eval_json(
+        r#"
+        let Root = self
+        a: 1
+        b: {a: 2, c: self.a, d: Root.a}
+        f: [self[1], a+2, __self[0], {a: 4, c: self.a}]
+        x: {self: {a: 5}, a: 6, c: self.a, d: __self.a}
+        #Schema: {a: int, b: self.a}
+        inst: #Schema & {a: 7}
+    "#,
+    );
+    assert_eq!(json["b"], serde_json::json!({"a": 2, "c": 2, "d": 1}));
+    assert_eq!(json["f"], serde_json::json!([3, 3, 3, {"a": 4, "c": 4}]));
+    assert_eq!(json["x"]["c"], 5);
+    assert_eq!(json["x"]["d"], 6);
+    assert_eq!(json["inst"]["b"], 7);
+}
+
+#[test]
+fn recursive_discriminators_and_structural_self_cycles() {
+    // cue-lang/cue#4377. A required definition can eliminate a branch
+    // before the recursive selector in that branch is visited.
+    let json = eval_json(
+        r#"
+        #T: {
+            let F = self
+            {#type!: "leaf", out: {}} |
+            {#type!: ["list", _], out: items: (#T & {#type: F.#type[1]}).out} |
+            {#type!: ["other", _], out: other: (#T & {#type: F.#type[1]}).out}
+        }
+        out: (#T & {#type: ["list", ["other", "leaf"]]}).out
+    "#,
+    );
+    assert_eq!(json["out"], serde_json::json!({"items": {"other": {}}}));
+
+    // cue-lang/cue#3364. Copying the original struct cannot make the
+    // back-reference acyclic.
+    for source in [
+        "x: self & {a: 1}",
+        "x: [1, self]",
+        "out: _t.out\n_t: {repeater: {let L = self, L.a}, data: {let M = self, a: a: M}, out: repeater & data}",
+    ] {
+        let out = eval_src(source);
+        assert!(
+            out.value
+                .collect_errors()
+                .iter()
+                .any(|e| e.kind == BottomKind::StructuralCycle),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn self_referential_let_uses_the_known_field() {
+    // cue-lang/cue#2766. Re-expanding the let used to overflow the stack.
+    for source in [
+        "p: {let P = {p}, x: _, P.x}",
+        "p~(S): {let P = {S}, x: _, P.x}",
+        "#P: {let L = {#P}, x: _, L.x}\np: #P",
+    ] {
+        let out = eval_src(source);
+        let p = out.value.lookup_field("p").unwrap();
+        assert_eq!(p.kind(), ValueKind::Struct, "{source}");
+        assert_eq!(p.lookup_field("x").unwrap().kind(), ValueKind::Top);
+        assert!(export_json(&out.value).is_err());
+    }
+    let known = eval_json("p: {let P = {p}, x: 42, y: P.x}");
+    assert_eq!(known["p"], serde_json::json!({"x": 42, "y": 42}));
+    let conflict = eval_src("p: {let P = {p}, x: 42, P.x}");
+    assert_eq!(
+        conflict.value.lookup_field("p").unwrap().kind(),
+        ValueKind::Bottom
+    );
+}
+
+#[test]
+fn closed_embedding_cycles_share_only_admitted_fields() {
+    // cue-lang/cue#4006. Each traversal used to create another closed set.
+    let eval = |source: &str| {
+        CueEvaluator::new()
+            .eval_source(source, &EvalOptions::new().with_language_version("v0.18.0"))
+            .unwrap()
+    };
+    for (source, expected) in [
+        (
+            "#A: {#B, x: int}\n#B: {#A}\n#C: #A & {}\nout: #C & #B & {x: 1}",
+            serde_json::json!({"x": 1}),
+        ),
+        (
+            "#A: {#B, x: 1}\n#B: {#A, if true {y: 2}}\nout: #A",
+            serde_json::json!({"x": 1, "y": 2}),
+        ),
+        (
+            "#A: {#B, x: 1}\n#B: {#C, y: 2}\n#C: {#A, z: 3}\nout: #C & #A & #B",
+            serde_json::json!({"x": 1, "y": 2, "z": 3}),
+        ),
+    ] {
+        let out = eval(source);
+        let json = export_json(&out.value).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&json).unwrap()["out"],
+            expected
+        );
+    }
+    for expr in ["#A & {extra: 3}", "{#A, extra: 3}"] {
+        let out = eval(&format!("#A: {{#B, x: 1}}\n#B: {{#A, y: 2}}\nout: {expr}"));
+        assert!(
+            out.value
+                .collect_errors()
+                .iter()
+                .any(|e| e.kind == BottomKind::NotAllowedField),
+            "{expr}"
+        );
+    }
 }
 
 #[test]

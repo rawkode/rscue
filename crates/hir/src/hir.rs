@@ -169,6 +169,8 @@ impl ByteSpan {
 /// Predeclared CUE universe symbols (including `__*` reserved equivalents).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum UniverseSymbol {
+    /// The innermost struct, list or package, named by self or __self.
+    SelfValue,
     /// `_`
     Top,
     /// `null`
@@ -248,6 +250,7 @@ impl UniverseSymbol {
     #[inline]
     pub fn lookup(name: &str) -> Option<Self> {
         match name {
+            "self" | "__self" => Some(Self::SelfValue),
             // Go's test sentinel disables structural sharing but has the
             // value of top. It imposes no constraints on the CUE data.
             "_" | "__no_sharing" => Some(Self::Top),
@@ -294,6 +297,7 @@ impl UniverseSymbol {
     #[inline]
     pub const fn canonical_name(self) -> &'static str {
         match self {
+            Self::SelfValue => "self",
             Self::Top => "_",
             Self::Null => "null",
             Self::True => "true",
@@ -1057,6 +1061,8 @@ struct HirArenaData {
 /// and eagerly decoded byte literals.
 #[derive(Clone, Debug, Default)]
 pub struct HirArena {
+    uses_self: bool,
+    uses_error: bool,
     data: Arc<HirArenaData>,
     interner: FxInterner,
 }
@@ -1079,6 +1085,8 @@ impl HirArena {
             strings += ast.interner().str_count();
         }
         Self {
+            uses_self: false,
+            uses_error: false,
             data: Arc::new(HirArenaData {
                 exprs: VecArena::with_capacity(exprs),
                 fields: VecArena::with_capacity(fields),
@@ -1096,6 +1104,8 @@ impl HirArena {
     pub fn with_capacity_hint(src_bytes: usize) -> Self {
         let est = (src_bytes / 16).max(16);
         Self {
+            uses_self: false,
+            uses_error: false,
             data: Arc::new(HirArenaData {
                 exprs: VecArena::with_capacity(est),
                 structs: VecArena::with_capacity(est / 4),
@@ -1203,8 +1213,29 @@ impl HirArena {
 
     #[inline]
     pub fn alloc_expr(&mut self, expr: HirExpr) -> HirExprId {
+        if let HirExpr::Ref { reference, .. } = &expr {
+            match reference {
+                ResolvedRef::SelfValue { .. }
+                | ResolvedRef::Universe(UniverseSymbol::SelfValue) => self.uses_self = true,
+                ResolvedRef::Universe(UniverseSymbol::Error) => self.uses_error = true,
+                _ => {}
+            }
+        }
         Arc::make_mut(&mut self.data).exprs.alloc(expr)
     }
+
+    /// Whether evaluation can require an enclosing list for a self reference.
+    #[inline]
+    pub fn uses_self(&self) -> bool {
+        self.uses_self
+    }
+
+    /// Whether a failed disjunction can contain a custom error.
+    #[inline]
+    pub fn uses_error(&self) -> bool {
+        self.uses_error
+    }
+
     #[inline]
     pub fn expr(&self, id: HirExprId) -> &HirExpr {
         self.data.exprs.get(id)

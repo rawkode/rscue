@@ -422,13 +422,6 @@ where
                     );
                 }
             }
-            if !label.is_definition()
-                && let VertexValue::Struct(ref st) = state.arena.vertex(res).value
-                && let Some(cloned) =
-                    strip_inherited_closed(&st.clone(), &mut state.arena, &mut Default::default())
-            {
-                return state.arena.alloc_val(VertexValue::struct_val(cloned), span);
-            }
             res
         }
         HirExpr::Index { base, index, span } => eval_index(
@@ -586,12 +579,16 @@ where
                 branches.push((arm.is_default, vid));
             }
             state.active_disjunctions.pop();
-            let norm = default_resolver.normalize_disjunction_with_hir(
+            let norm = normalize_checked_disjunction(
                 branches,
                 has_defaults,
-                &mut state.arena,
-                state.hir,
                 span,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
             );
             state.arena.alloc_val(norm, span)
         }
@@ -693,15 +690,17 @@ where
     DR: DefaultResolver,
 {
     match reference {
-        ResolvedRef::SelfValue { depth } => {
-            // Return the live struct. Forcing the parent here would create a
-            // spurious cycle when a field selects a different field on self.
-            walk_env_depth(env, depth, &state.arena)
-                .and_then(|frame| state.arena.env(frame).vertex)
-                .unwrap_or_else(|| state.arena.alloc_val(
-                    VertexValue::bottom(BottomKind::EvalError, "invalid self reference", span),
-                    span,
-                ))
+        // Read the live enclosing value without forcing its other fields.
+        // The runtime list frame, when present, takes precedence over the
+        // lexical struct stored by name resolution.
+        ResolvedRef::SelfValue { .. } | ResolvedRef::Universe(UniverseSymbol::SelfValue) => {
+            if let Some(v) = enclosing_value(env, &state.arena) {
+                state.resolve_speculative(v)
+            } else {
+                state
+                    .arena
+                    .alloc_val(eval_universe(UniverseSymbol::SelfValue), span)
+            }
         }
         ResolvedRef::Universe(sym) => {
             let vv = eval_universe(sym);
@@ -1647,6 +1646,25 @@ where
     CD: CycleDetector,
     DR: DefaultResolver,
 {
+    // Only self needs a list frame. Ordinary references still count
+    // lexical scopes as they did during name resolution.
+    let env = if state.hir.uses_self() {
+        let parent = state.arena.env(env);
+        state.arena.alloc_env(EnvFrame {
+            kind: ScopeKind::List,
+            parent: Some(env),
+            vertex: None,
+            pkg_id: parent.pkg_id,
+            eval_pkg: parent.eval_pkg,
+            hir_struct: None,
+            lets: SmallVec::new(),
+            aliases: SmallVec::new(),
+            close_mode,
+            closed_group: parent.closed_group,
+        })
+    } else {
+        env
+    };
     let elem_exprs: Vec<_> = state.hir.expr_list(elems).to_vec();
     let mut out_elems: Vec<VertexId> = Vec::with_capacity(elem_exprs.len());
     for eid in elem_exprs {
@@ -1700,7 +1718,7 @@ where
         (open_by_default && !close_mode.is_closed(), None)
     };
 
-    state.arena.alloc_val(
+    let list = state.arena.alloc_val(
         VertexValue::list_val(ListData {
             elems: out_elems,
             can_reopen: open_by_default,
@@ -1709,7 +1727,11 @@ where
             validators: SmallVec::new(),
         }),
         span,
-    )
+    );
+    if state.arena.env(env).kind == ScopeKind::List {
+        state.arena.env_mut(env).vertex = Some(list);
+    }
+    list
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2501,7 +2523,7 @@ where
                     ..
                 } => state
                     .arena
-                    .alloc_val(VertexValue::bottom(BottomKind::UserError, msg.clone(), span), span),
+                    .alloc_val(VertexValue::Bottom(BottomPayload::custom(msg.clone(), span)), span),
                 VertexValue::Bottom(b) => state.arena.alloc_val(VertexValue::Bottom(b.clone()), span),
                 other if is_incomplete_value(other) => state.arena.alloc_val(
                     VertexValue::bottom(
@@ -4382,6 +4404,45 @@ fn has_optional_miss_recursive(val: &VertexValue, arena: &EvalArena) -> bool {
 // Deep Materialization (with Cycle & Structural Cycle Guard)
 // ============================================================================
 
+// A shared definition can be instantiated by one of its own siblings.
+// Make the source available before following references in that instance.
+fn references_definition(field: &Vertex, hir: &HirArena) -> bool {
+    field.conjuncts.iter().any(|c| {
+        matches!(c.source, ConjunctSource::Expr(id) if matches!(hir.expr(id),
+            HirExpr::Ref { reference: ResolvedRef::Field {label, ..}, .. } if label.is_definition()))
+    })
+}
+
+// Install sibling shapes before recursively materializing their children.
+// A default can embed a sibling which selects back into the original value.
+// A guard in another declaration can also need a fixed field from this one.
+fn needs_shape(field: &Vertex, hir: &HirArena) -> bool {
+    field.conjuncts.iter().any(|conjunct| {
+        let sid = match conjunct.source {
+            ConjunctSource::Struct(sid) => sid,
+            ConjunctSource::Expr(expr) => match hir.expr(expr) {
+                HirExpr::Struct { struct_id, .. } => *struct_id,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        let st = hir.hir_struct(sid);
+        if field.conjuncts.len() > 1 && !st.comprehensions.is_empty() {
+            return true;
+        }
+        let embeddings = st.embeddings;
+        hir.expr_list(embeddings).iter().any(|&expr| {
+            matches!(
+                hir.expr(expr),
+                HirExpr::Disjunction {
+                    has_defaults: true,
+                    ..
+                }
+            )
+        })
+    })
+}
+
 /// Hold only the child collections across recursive calls that mutate the
 /// arena. A list embedded alongside definitions lives inside a struct even
 /// though its elements are the public value of that struct.
@@ -4401,7 +4462,7 @@ impl Materialize {
         }
     }
 
-    fn children(&self) -> impl Iterator<Item = (VertexId, bool)> + '_ {
+    fn children(&self, definitions_first: bool) -> impl Iterator<Item = (VertexId, bool)> + '_ {
         let (fields, elements, default) = match self {
             Self::Struct(st) => {
                 let elements = match st.embedded_scalar.as_deref() {
@@ -4413,8 +4474,16 @@ impl Materialize {
             Self::List(list) => (&[][..], list.elems.as_slice(), None),
             Self::Default(id) => (&[][..], &[][..], *id),
         };
+        // Resolve shared definitions before traversing their instances.
+        // Branch probes retain their own order for early conflict checks.
         fields
             .iter()
+            .filter(move |slot| definitions_first && slot.label.is_definition())
+            .chain(
+                fields
+                    .iter()
+                    .filter(move |slot| !definitions_first || !slot.label.is_definition()),
+            )
             .filter(|slot| slot.constraint != FieldConstraint::Optional)
             .map(|slot| (slot.value, slot.label.is_regular()))
             .chain(elements.iter().copied().chain(default).map(|id| (id, true)))
@@ -4504,7 +4573,33 @@ pub(crate) fn materialize_vertex_with_policies<R, B, C, CD, DR>(
     }
 
     let item = Materialize::from_value(&state.arena.vertex(id).value);
-    for (child, _) in item.children() {
+    let mut definitions_first = false;
+    if let Materialize::Struct(st) = &item {
+        for slot in &st.fields {
+            let field = state.arena.vertex(slot.value);
+            if slot.constraint == FieldConstraint::Optional || field.state != EvalState::Unstarted {
+                continue;
+            }
+            if !definitions_first
+                && slot.label.is_regular()
+                && references_definition(field, state.hir)
+            {
+                definitions_first = true;
+            }
+            if needs_shape(field, state.hir) {
+                eval_vertex_with_policies(
+                    slot.value,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+            }
+        }
+    }
+    for (child, _) in item.children(definitions_first) {
         materialize_vertex_with_policies(
             child,
             depth + 1,
@@ -4533,6 +4628,83 @@ pub(crate) fn materialize_vertex_with_policies<R, B, C, CD, DR>(
         }
         state.arena.vertex_mut(id).mat_flags |= flags;
     }
+}
+
+// A successful alternative suppresses all custom errors. Only when every
+// alternative has failed do we need to inspect fields after the first
+// conflict. This keeps the normal short-circuit path for recursive schemas.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn normalize_checked_disjunction<R, B, C, CD, DR>(
+    branches: Vec<(bool, VertexId)>,
+    has_defaults: bool,
+    span: Span,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> VertexValue
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    if state.hir.uses_error()
+        && branches.iter().all(|&(_, vid)| {
+            crate::lattice::discarded_branch(&state.arena.vertex(vid).value, &state.arena)
+        })
+    {
+        for &(_, vid) in &branches {
+            materialize_vertex_with_policies(
+                vid,
+                0,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+        }
+        let mut pending: Vec<_> = branches.iter().rev().map(|&(_, vid)| vid).collect();
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut messages = Vec::new();
+        while let Some(vid) = pending.pop() {
+            if !seen.insert(vid) {
+                continue;
+            }
+            match &state.arena.vertex(vid).value {
+                VertexValue::Bottom(err) if err.is_custom => messages.push(err),
+                VertexValue::Struct(st) => pending.extend(
+                    st.fields
+                        .iter()
+                        .rev()
+                        .filter(|f| f.constraint != FieldConstraint::Optional)
+                        .map(|f| f.value),
+                ),
+                VertexValue::List(list) => pending.extend(list.elems.iter().rev().copied()),
+                _ => {}
+            }
+        }
+        if let Some(first) = messages.first() {
+            let text = messages
+                .iter()
+                .map(|e| e.message.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            return VertexValue::Bottom(BottomPayload::custom(text, first.span));
+        }
+    }
+    default_resolver.normalize_disjunction_with_hir(
+        branches,
+        has_defaults,
+        &mut state.arena,
+        state.hir,
+        span,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4652,7 +4824,7 @@ fn materialize_regular_for_disjunction_inner<R, B, C, CD, DR>(
 
     let mut early_break = false;
     let item = Materialize::from_value(&state.arena.vertex(id).value);
-    for (child, regular) in item.children() {
+    for (child, regular) in item.children(false) {
         if !regular && state.arena.vertex(child).conjuncts.len() < 2 {
             continue;
         }
@@ -4710,12 +4882,33 @@ pub(crate) fn scope_contains_vertex(env: EnvId, vertex: VertexId, arena: &EvalAr
     false
 }
 
+/// Comprehension bindings and aliases introduce names without changing self.
+pub(crate) fn enclosing_value(mut env: EnvId, arena: &EvalArena) -> Option<VertexId> {
+    loop {
+        let frame = arena.env(env);
+        if matches!(
+            frame.kind,
+            ScopeKind::Struct | ScopeKind::List | ScopeKind::PackageRoot
+        ) {
+            return frame.vertex;
+        }
+        env = frame.parent?;
+    }
+}
+
 #[inline]
 pub(crate) fn walk_env_depth(mut env: EnvId, depth: u16, arena: &EvalArena) -> Option<EnvId> {
-    for _ in 0..depth {
-        env = arena.env(env).parent?;
+    let mut remaining = depth;
+    loop {
+        let frame = arena.env(env);
+        if frame.kind != ScopeKind::List {
+            if remaining == 0 {
+                return Some(env);
+            }
+            remaining -= 1;
+        }
+        env = frame.parent?;
     }
-    Some(env)
 }
 
 #[inline]
@@ -4949,6 +5142,11 @@ where
 pub(crate) fn eval_universe(sym: UniverseSymbol) -> VertexValue {
     let span = Span::dummy();
     match sym {
+        UniverseSymbol::SelfValue => VertexValue::bottom(
+            BottomKind::Incomplete,
+            "self requires an enclosing value",
+            span,
+        ),
         UniverseSymbol::Top => VertexValue::Top,
         UniverseSymbol::Null => VertexValue::Null,
         UniverseSymbol::True => VertexValue::Bool(Some(true)),
@@ -5274,44 +5472,6 @@ fn resolve_builtin_tag_var(var: &str) -> Option<String> {
     }
 }
 
-// Inline selectors may cross a cycle even if the projected result is a
-// scalar. Only copy the paths that actually lose inherited closedness.
-fn strip_inherited_closed(
-    st: &StructData,
-    arena: &mut EvalArena,
-    visited: &mut rustc_hash::FxHashMap<VertexId, Option<VertexId>>,
-) -> Option<StructData> {
-    let mut result = None;
-    if st.closed_sets.iter().any(|cs| cs.from_enclosing_def) {
-        let mut copy = st.clone();
-        copy.closed_sets.retain(|cs| !cs.from_enclosing_def);
-        copy.is_closed = !copy.closed_sets.is_empty();
-        result = Some(copy);
-    }
-    for (idx, f) in st.fields.iter().enumerate() {
-        if !f.label.is_regular() {
-            continue;
-        }
-        let VertexValue::Struct(child) = &arena.vertex(f.value).value else {
-            continue;
-        };
-        let next = if let Some(&prev) = visited.get(&f.value) {
-            prev
-        } else {
-            visited.insert(f.value, None);
-            let next = strip_inherited_closed(&child.clone(), arena, visited).map(|sub| {
-                arena.alloc_val(VertexValue::struct_val(sub), arena.vertex(f.value).span)
-            });
-            visited.insert(f.value, next);
-            next
-        };
-        if let Some(next) = next {
-            result.get_or_insert_with(|| st.clone()).fields[idx].value = next;
-        }
-    }
-    result
-}
-
 pub(crate) fn apply_inherited_closed_to_value(
     val: &mut VertexValue,
     env: EnvId,
@@ -5341,6 +5501,7 @@ pub(crate) fn apply_inherited_closed_to_value(
                     patterns,
                     is_open: false,
                     definition: None,
+                    close_call: None,
                     from_enclosing_def: true,
                     def_env: Some(env),
                     conjunct_env: Some(env),

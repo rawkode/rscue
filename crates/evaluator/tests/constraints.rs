@@ -366,13 +366,52 @@ fn a_refinement_keeps_the_fields_of_a_referenced_definition() {
         ),
         json!({"out":{"uses":"build"}})
     );
-    for extension in ["#Base\n#Alias: {}", "{}\n#Alias: #Base", "#Base & {}"] {
+    for extension in [
+        "#Base\n#Alias: {}",
+        "{}\n#Alias: #Base",
+        "#Base & {}",
+        "(#Base & {})\n#Alias: {}",
+        "{}\n#Alias: ({} & #Base)",
+        "(#Base & _)\n#Alias: {}",
+    ] {
         let schema = format!("#Base: {{x?: int}}\n#Alias: {extension}");
         assert_eq!(
             export(&format!("{schema}\nout: #Alias & {{x: 1}}")),
             json!({"out":{"x":1}})
         );
         assert!(evaluate(&format!("{schema}\nout: #Alias & {{y: 1}}")).has_errors());
+    }
+}
+
+#[test]
+fn selecting_a_pattern_preserves_its_definition_and_refinements() {
+    let schema = r#"
+        #StepDef: {uses?: string}
+        W~(Y): #Step: (Y.steps & {x: {}}).x
+        W: {steps: [string]: #StepDef}
+    "#;
+    assert_eq!(
+        export(&format!(r#"{schema}out: W.#Step & {{uses:"build"}}"#)),
+        json!({"W":{"steps":{}}, "out":{"uses":"build"}})
+    );
+    assert!(evaluate(&format!("{schema}out: W.#Step & {{wrong: 2}}")).has_errors());
+}
+
+#[test]
+fn an_external_refinement_does_not_close_an_open_sibling() {
+    for declaration in ["[_]", "foo"] {
+        let src = format!(
+            r#"
+                #T: {{_a: {declaration}: {{a: *0 | int, ...}}, concrete: _a}}
+                s: #T & {{_a: {{foo: {{other: string}}}}, concrete: foo: other: "hello"}}
+            "#
+        );
+        assert_eq!(
+            export(&src),
+            json!({"s":{"concrete":{"foo":{"a":0,"other":"hello"}}}})
+        );
+        let closed = src.replace(", ...", "");
+        assert!(evaluate(&closed).has_errors(), "{closed}");
     }
 }
 
@@ -1149,4 +1188,23 @@ fn unresolved_calls_can_obtain_a_function_from_a_later_conjunct() {
             "{callee}"
         );
     }
+}
+
+#[test]
+fn a_cyclic_absence_test_stays_pending_after_a_sibling_yields() {
+    let src = r#"
+        p: {
+            Y: {name: "first"}
+            X: #P.name + #P.port
+            #P: {
+                if Y.name != _|_ {name: Y.name}
+                if Y.port == _|_ {port: ""}
+            }
+            Y: {if #M.port != _|_ {port: #M.port}}
+            #M: {port: X}
+        }
+    "#;
+    let result = evaluate(src);
+    assert!(!result.has_errors(), "{:?}", result.value.collect_errors());
+    assert!(export_json(&result.value).is_err());
 }

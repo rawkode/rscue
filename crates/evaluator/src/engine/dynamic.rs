@@ -9,6 +9,7 @@ use crate::lattice::{is_incomplete_value, kind_label};
 pub(super) struct PendingKeys {
     next: usize,
     retry: Vec<usize>,
+    pub(super) cycle: Option<BottomPayload>,
     pub(super) reason: Option<BottomPayload>,
 }
 
@@ -17,7 +18,7 @@ impl PendingKeys {
     pub(super) fn resolve<R, B, C, CD, DR>(
         &mut self,
         target: VertexId,
-        siblings: Option<(&[PendingComp], &[bool])>,
+        siblings: &[PendingComp],
         parents: &[Option<usize>],
         state: &mut EngineState<'_, R>,
         unifier: &dyn Unifier,
@@ -38,30 +39,24 @@ impl PendingKeys {
         };
         let end = st.dynamic_fields.len();
         let start = std::mem::replace(&mut self.next, end);
-        let retry = if siblings.is_some() {
-            self.reason = None;
-            std::mem::take(&mut self.retry)
-        } else {
-            Vec::new()
-        };
+        self.reason = None;
+        self.cycle = None;
+        let retry = std::mem::take(&mut self.retry);
         let indices = retry.iter().copied().chain(start..end);
-        let blocked = siblings.map(|(pending, done)| {
-            comprehensions::blocked_keys(
-                pending,
-                done,
-                target,
-                &state.arena,
-                state.hir,
-                indices.clone(),
-            )
-        });
+        let blocked = comprehension_order::blocked_keys(
+            siblings,
+            target,
+            &state.arena,
+            state.hir,
+            indices.clone(),
+        );
         let mut progress = false;
         for i in indices {
             let VertexValue::Struct(st) = &state.arena.vertex(target).value else {
                 break;
             };
             let field = st.dynamic_fields[i].clone();
-            if blocked.as_ref().is_some_and(|waiting| waiting.contains(&i)) {
+            if blocked.contains(&i) {
                 self.retry.push(i);
                 self.reason.get_or_insert_with(|| {
                     BottomPayload::new(
@@ -92,6 +87,13 @@ impl PendingKeys {
                 } => {
                     install_resolved_dynamic_field(target, i, label.clone(), field, parents, state);
                     progress = true;
+                    continue;
+                }
+                // A lookup through the enclosing struct can appear cyclic
+                // before a second computed label has been installed.
+                VertexValue::Bottom(b) if b.kind == BottomKind::Cycle => {
+                    self.cycle.get_or_insert_with(|| b.clone());
+                    self.retry.push(i);
                     continue;
                 }
                 VertexValue::Bottom(b) if b.is_hard_error() => return Err(b.clone()),
