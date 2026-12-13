@@ -1580,7 +1580,7 @@ where
     let mut out_elems: Vec<VertexId> = Vec::with_capacity(elem_exprs.len());
     for eid in elem_exprs {
         if let HirExpr::Comprehension { comp_id, .. } = state.hir.expr(eid).clone() {
-            match expand_comprehension_with_policies(
+            match expand_comprehension_raw(
                 comp_id,
                 env,
                 close_mode,
@@ -1591,7 +1591,11 @@ where
                 cycle_detector,
                 default_resolver,
             ) {
-                Ok(spliced) => out_elems.extend(spliced),
+                // Install the entire list before evaluating any yielded
+                // element. A later element may select an earlier one.
+                Ok(spliced) => {
+                    out_elems.extend(spliced.into_iter().map(|item| yield_vertex(item, state)))
+                }
                 Err(b) => return state.arena.alloc_val(VertexValue::Bottom(b), span),
             }
         } else {
@@ -3732,52 +3736,57 @@ where
         default_resolver,
     )?;
     let mut out = Vec::with_capacity(raw.len());
-    for y in raw {
-        match y {
-            CompYield::HirStruct {
-                struct_id,
-                env: yenv,
-                close_mode: ycm,
-            } => {
-                let st = state.hir.hir_struct(struct_id);
-                // An identity comprehension yields an existing value. Replaying its
-                // declarations under a fresh literal would split its closed sets.
-                if st.decls.len() == 1
-                    && st.attrs.is_empty()
-                    && !st.closed_hash
-                    && let [expr] = state.hir.expr_list(st.embeddings)
-                    && let HirExpr::Ref {
-                        reference: ResolvedRef::Let { depth, slot },
-                        ..
-                    } = state.hir.expr(*expr)
-                    && let Some(distance) = depth.checked_sub(1)
-                    && let Some(scope) = walk_env_depth(yenv, distance, &state.arena)
-                    && let Some((_, SlotSource::Vertex(v))) =
-                        state.arena.env(scope).lets.iter().find(|(s, _)| s == slot)
-                {
-                    out.push(*v);
-                    continue;
-                }
-                let st_span = st.span;
-                let vid = state.arena.alloc_vertex(Vertex::new(st_span));
-                eval_struct_recipes_with_policies(
-                    vid,
-                    &[(struct_id, yenv, ycm, st_span, false, false)],
-                    &[],
-                    st_span,
-                    state,
-                    unifier,
-                    bound_checker,
-                    closedness,
-                    cycle_detector,
-                    default_resolver,
-                );
-                out.push(vid);
-            }
-            CompYield::Vertex(v) => out.push(v),
-        }
+    for item in raw {
+        let vid = yield_vertex(item, state);
+        eval_vertex_with_policies(
+            vid,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
+        out.push(vid);
     }
     Ok(out)
+}
+
+fn yield_vertex<R: StdlibRegistry>(item: CompYield, state: &mut EngineState<'_, R>) -> VertexId {
+    match item {
+        CompYield::Vertex(vid) => vid,
+        CompYield::HirStruct {
+            struct_id,
+            env: yenv,
+            close_mode: ycm,
+        } => {
+            let st = state.hir.hir_struct(struct_id);
+            // An identity comprehension yields an existing value. Replaying its
+            // declarations under a fresh literal would split its closed sets.
+            if st.decls.len() == 1
+                && st.attrs.is_empty()
+                && !st.closed_hash
+                && let [expr] = state.hir.expr_list(st.embeddings)
+                && let HirExpr::Ref {
+                    reference: ResolvedRef::Let { depth, slot },
+                    ..
+                } = state.hir.expr(*expr)
+                && let Some(distance) = depth.checked_sub(1)
+                && let Some(scope) = walk_env_depth(yenv, distance, &state.arena)
+                && let Some((_, SlotSource::Vertex(v))) =
+                    state.arena.env(scope).lets.iter().find(|(s, _)| s == slot)
+            {
+                return *v;
+            }
+            state.arena.alloc_conjunct(Conjunct {
+                env: yenv,
+                source: ConjunctSource::Struct(struct_id),
+                close_mode: ycm,
+                span: st.span,
+                caller_env: None,
+            })
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

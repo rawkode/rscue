@@ -200,3 +200,35 @@ fn a_selector_reading_an_active_sibling_does_not_discard_a_default() {
         }
     }
 }
+
+#[test]
+fn list_comprehensions_can_select_earlier_elements() {
+    let input = r#"
+        rows: [
+            {value: 0},
+            for i in [0, 1, 2] {
+                let previous = rows[i]
+                value: previous.value + 1
+                if previous.value > 0 {prior: previous}
+            },
+        ]
+    "#;
+    assert_eq!(
+        export(input)["rows"][3],
+        json!({"value": 3, "prior": {"value": 2, "prior": {"value":1}}})
+    );
+    let input = r#"
+        states: [
+            {st: "A"},
+            for i in [0, 1] {
+                let prev = states[i]
+                if prev.st == "B" {prev}
+                st: "B"
+            }
+        ]
+    "#;
+    assert_eq!(
+        export(input)["states"],
+        json!([{"st":"A"},{"st":"B"},{"st":"B"}])
+    );
+}
