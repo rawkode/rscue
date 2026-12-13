@@ -29,6 +29,7 @@ serde_json = { workspace = true, features = ["preserve_order", "arbitrary_precis
 toml.workspace = true
 protox-parse.workspace = true
 prost-types.workspace = true
+gosyn.workspace = true
 tempfile.workspace = true
 similar.workspace = true
 rscue-stdlib.workspace = true
@@ -38,4 +39,5 @@ ctrlc.workspace = true
 unicode-width.workspace = true
 
 [dev-dependencies]
+zip.workspace = true
 rscue-loader = { workspace = true, features = ["test-support"] }

@@ -5,6 +5,7 @@ pub mod fix;
 pub mod trim;
 pub mod def;
 pub mod import;
+pub mod get;
 pub mod eval;
 pub mod export;
 pub mod login;
@@ -37,6 +38,7 @@ pub use fix::FixCommand;
 pub use trim::TrimCommand;
 pub use def::DefCommand;
 pub use import::ImportCommand;
+pub use get::GetCommand;
 pub use eval::EvalCommand;
 pub use export::ExportCommand;
 pub use login::LoginCommand;
@@ -66,6 +68,7 @@ pub fn build_command(cli: Cli) -> Box<dyn CliCommand> {
         Command::Trim(args) => Box::new(TrimCommand(args)),
         Command::Def(args) => Box::new(DefCommand(args)),
         Command::Import(args) => Box::new(ImportCommand(args)),
+        Command::Get(args) => Box::new(GetCommand(args)),
         Command::Eval(args) => Box::new(EvalCommand::new(args, all_errors)),
         Command::Export(args) => Box::new(ExportCommand::new(args, all_errors)),
         Command::Vet(args) => Box::new(VetCommand::new(args, all_errors)),

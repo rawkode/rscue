@@ -5,6 +5,9 @@
 //! pointing at it, as Go's `cuetestscript.Setup` does. `memregistry` starts an empty registry
 //! with immutable tags for publish tests.
 
+#[path = "support/go_source.rs"]
+mod go_source;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -88,7 +91,24 @@ const KNOWN_GAPS: &[(&str, usize, &str)] = &[
 
 #[test]
 fn go_mod_scripts() {
-    run_scripts(|name| !name.starts_with("fmt") && !is_rewrite(name) && !is_conversion(name));
+    run_scripts(|name| !name.starts_with("get_go_") && !name.starts_with("fmt") && !is_rewrite(name) && !is_conversion(name));
+}
+
+/// The archive already contains the JSON emitted by Go. Exercise the Rust
+/// converter and vet against those bytes even on machines without Go.
+#[test]
+fn go_source_scripts() {
+    run_scripts(|name| name.starts_with("get_go_") && name != "get_go_non_local");
+}
+
+/// Regenerate and compare that JSON, exercise go list, and use the bundled
+/// module proxy to check transitive module downloads without network access.
+#[test]
+#[ignore = "requires RSCUE_GO_BIN pointing at a Go 1.27 or newer toolchain"]
+fn go_source_with_toolchain() {
+    let bin = PathBuf::from(std::env::var_os("RSCUE_GO_BIN").expect("set RSCUE_GO_BIN"));
+    assert!(bin.is_absolute() && bin.is_file());
+    run_scripts_with(|name| name.starts_with("get_go_"), Some(&bin));
 }
 
 fn is_conversion(name: &str) -> bool {
@@ -116,6 +136,10 @@ fn go_format_scripts() {
 }
 
 fn run_scripts(include: impl Fn(&str) -> bool) {
+    run_scripts_with(include, None);
+}
+
+fn run_scripts_with(include: impl Fn(&str) -> bool, go: Option<&Path>) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/go_scripts");
     let mut scripts: Vec<PathBuf> = std::fs::read_dir(&dir)
         .unwrap()
@@ -134,7 +158,7 @@ fn run_scripts(include: impl Fn(&str) -> bool) {
         .iter()
         .filter_map(|path| {
             let name = path.file_stem().unwrap().to_string_lossy().into_owned();
-            Script::run(&name, &std::fs::read_to_string(path).unwrap())
+            Script::run(&name, &std::fs::read_to_string(path).unwrap(), go)
                 .err()
                 .map(|err| format!("{name}: {err}"))
         })
@@ -184,12 +208,21 @@ struct Script {
 }
 
 impl Script {
-    fn run(name: &str, text: &str) -> Result<(), String> {
+    fn run(name: &str, text: &str, go: Option<&Path>) -> Result<(), String> {
         let (commands, files) = parse_txtar(text);
         let mut script = Self::setup(&files);
+        let using_golden = name.starts_with("get_go_") && go.is_none();
+        if let Some(bin) = go {
+            go_source::configure(&mut script, &files, bin)?;
+        } else if using_golden {
+            script.env.insert("RSCUE_GO_BIN".into(), String::new());
+        }
         for (index, line) in commands.lines().enumerate() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if using_golden && matches!(line, "exec go run ./marshal" | "cmp stdout go_marshal.json") {
                 continue;
             }
             let number = index + 1;
@@ -297,6 +330,9 @@ impl Script {
         let (name, args) = words.split_first().ok_or("empty command")?;
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         match (name.as_str(), args.as_slice()) {
+            ("exec", ["go", "run", "./marshal"]) => self.go(&["run", "./marshal"]),
+            ("go", ["get", module]) => self.go(&["get", module]),
+            ("go", ["mod", "tidy"]) => self.go(&["mod", "tidy"]),
             ("exec", [program @ ("cue" | "git"), rest @ ..]) => self.exec(program, rest, negated),
             ("stdin", [file]) if !negated => {
                 self.stdin = Some(self.contents(file)?);
@@ -395,6 +431,8 @@ impl Script {
                     ("grep", [file]) => self.contents(file)?,
                     _ => return Err(format!("bad {name} arguments")),
                 };
+                let quoted = pattern.strip_prefix(r"\Q").map(regex::escape);
+                let pattern = quoted.as_deref().unwrap_or(pattern);
                 let found = Regex::new(&format!("(?m){pattern}"))
                     .map_err(|e| e.to_string())?
                     .is_match(&output);
@@ -418,6 +456,11 @@ impl Script {
             }
             _ => Err(format!("unsupported command {name:?}")),
         }
+    }
+
+    fn go(&mut self, args: &[&str]) -> Result<(), String> {
+        let bin = self.env.get("RSCUE_GO_BIN").filter(|s| !s.is_empty()).ok_or("missing Go toolchain")?.clone();
+        self.exec(&bin, args, false)
     }
 
     fn exec(&mut self, program: &str, args: &[&str], negated: bool) -> Result<(), String> {

@@ -58,6 +58,8 @@ pub struct Cli {
 /// Supported CLI subcommands.
 #[derive(Clone, Debug, Subcommand, PartialEq, Eq)]
 pub enum Command {
+    /// Generate CUE definitions from other languages.
+    Get(GetArgs),
     /// Convert external files and schemas into CUE.
     Import(ImportArgs),
     /// Print consolidated configuration and schemas.
@@ -234,6 +236,48 @@ pub struct ImportArgs {
     pub recursive: bool,
     /// Optional format followed by filenames, directories, ./... or -.
     pub inputs: Vec<String>,
+}
+
+/// Arguments for `rscue get`.
+#[derive(Clone, Debug, Args, PartialEq, Eq)]
+pub struct GetArgs {
+    #[command(subcommand)]
+    pub command: GetLanguage,
+}
+
+#[derive(Clone,Debug,PartialEq,Eq,Subcommand)]
+pub enum GetLanguage {
+    /// Generate CUE definitions from Go package declarations.
+    Go(GetGoArgs),
+}
+
+#[derive(Clone,Debug,Default,Args,PartialEq,Eq)]
+pub struct GetGoArgs {
+    /// Codec priority for struct tags.
+    #[arg(long,default_value="json,yaml")]
+    pub codec: String,
+    /// Write files alongside packages in the main module.
+    #[arg(long)]
+    pub local: bool,
+    /// Comma-separated selectors for declarations or methods to omit.
+    #[arg(long)]
+    pub omit: Vec<String>,
+    #[arg(long,hide=true)]
+    pub exclude: Option<String>,
+    /// Generate a single file for a single package.
+    #[arg(long)]
+    pub outfile: Option<PathBuf>,
+    /// Override the package name in generated files.
+    #[arg(short='p',long)]
+    pub package: Option<String>,
+    /// Fallback language version outside a module.
+    #[arg(long)]
+    pub language_version: Option<String>,
+    /// Show generated files.
+    #[arg(short='v',long)]
+    pub verbose: bool,
+    /// Go package paths or directory patterns.
+    pub packages: Vec<String>,
 }
 
 /// Arguments for `rscue mod`.

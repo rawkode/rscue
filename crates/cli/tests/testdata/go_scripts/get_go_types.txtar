@@ -1,0 +1,951 @@
+# Test that a get go works for various "interesting" types,
+# including those special cases that result in _ and string
+# that are specifically mentioned in help get go.
+#
+# This test does not exercise with/without --local. Instead
+# that is left for other tests, so that this test can focus
+# on the various rules of get go.
+
+# cue get go
+exec cue get go --local ./...
+cmp ./pkg3/pkg3_go_gen.cue ./pkg3/pkg3_go_gen.cue.golden
+# A Go file with directives but no declarations or documentation.
+! exists ./pkg3/generate_go_gen.cue
+cmp ./pkg1/file1_go_gen.cue ./pkg1/file1_go_gen.cue.golden
+cmp ./pkg1/alias_go_gen.cue ./pkg1/alias_go_gen.cue.golden
+cmp ./pkg2/pkg2_go_gen.cue ./pkg2/pkg2_go_gen.cue.golden
+cmp ./pkg4/pkg4_go_gen.cue ./pkg4/pkg4_go_gen.cue.golden
+cmp ./pkg5/pkg5_go_gen.cue ./pkg5/pkg5_go_gen.cue.golden
+cmp ./uptime/uptime_go_gen.cue ./uptime/uptime_go_gen.cue.golden
+cmp ./pkg_generics/pkg_generics_go_gen.cue ./pkg_generics/pkg_generics_go_gen.cue.golden
+
+# Float constants keep their exact values, including those which
+# go/constant holds as binary floats as they are too large for fractions.
+# They are in a nested Go module, which ./... above does not cover.
+cd floats
+exec cue get go --local
+cmp floats_go_gen.cue floats_go_gen.cue.golden
+cd ..
+
+# A time.Time field promoted from a struct declared in another Go file
+# which, unlike the file declaring the embedding struct, imports time.
+# The package is generated on its own, as ./... skips testdata directories.
+exec cue get go --local ./testdata/promoted
+cmp ./testdata/promoted/a_go_gen.cue ./testdata/promoted/a_go_gen.cue.golden
+cmp ./testdata/promoted/b_go_gen.cue ./testdata/promoted/b_go_gen.cue.golden
+exec cue vet -c=false ./testdata/promoted
+
+# Packages imported with a dot or blank name are referred to by their own name.
+exec cue get go --local ./testdata/dotimport
+cmp ./testdata/dotimport/a_go_gen.cue ./testdata/dotimport/a_go_gen.cue.golden
+cmp ./testdata/dotimport/b_go_gen.cue ./testdata/dotimport/b_go_gen.cue.golden
+exec cue vet -c=false ./testdata/dotimport
+
+# Verify dependencies did not change
+cmp go.mod go.mod.golden
+
+# Check that the resulting CUE is valid
+exec cue vet -c=false ./...
+
+# Fields named like predeclared types must not shadow the types.
+exec cue vet -d '#Shadow' ./pkg5 pkg5/shadow.json
+
+-- go.mod --
+module mod.test
+
+go 1.21
+-- go.mod.golden --
+module mod.test
+
+go 1.21
+-- cue.mod/module.cue --
+module: "mod.test"
+language: version: "v0.15.0"
+-- pkg1/alias.go --
+package pkg1
+
+import p3 "mod.test/pkg3"
+
+type MyBarzer = p3.Barzer
+-- pkg1/file1.go --
+/*
+  block comment
+*/
+package pkg1
+
+import (
+	"encoding"
+	"encoding/json"
+	"time"
+	"unsafe"
+
+	p2 "mod.test/pkg2"
+)
+
+// Foozer foozes a jaman.
+type Foozer struct {
+	Int    int
+	String string
+
+	Inline `json:",inline"`
+	NoInline
+
+	CustomJSON CustomJSON
+	CustomYAML *CustomYAML
+	AnyJSON    json.Marshaler
+	AnyText    encoding.TextMarshaler
+
+	Bar int `json:"bar,omitempty" cue:">10"`
+
+	exclude int
+
+	Ptr uintptr
+
+	UnsafePointer unsafe.Pointer
+
+	Complex64     complex64
+	Complex128    complex128
+
+	Byte byte
+
+	// Time is mapped to CUE's internal type.
+	Time time.Time
+
+	Barzer p2.Barzer
+
+	Alias1           *MyBarzer
+	EmbedAliasInline struct{ MyBarzer `json:",inline"` }
+	SliceAlias       []MyBarzer
+
+	// Note: Go encodings of protobuf tags are lossy. So this is a best-effort
+	// thing.
+	Map          map[string]*CustomJSON `protobuf:"bytes,1,name=intf" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	MapString    map[string]string
+
+	Slice1 []int
+	Slice2 []interface{}
+	Slice3 *[]json.Unmarshaler
+	Slice4 []*int
+	Array1 [5]int
+	Array2 [5]interface{}
+	Array3 *[5]json.Marshaler
+	Array4 [5]byte
+
+	Intf  Interface `protobuf:"varint,2,name=intf"`
+	Intf2 interface{}
+	Intf3 struct{ Interface }
+	Intf4 interface{ Foo() }
+
+	// Even though this struct as a type implements MarshalJSON, it is known
+	// that it is really only implemented by the embedded field.
+	Embed struct{ CustomJSON }
+
+	MapKeyNamedInt    map[MyInt]MyString
+	MapKeyInt         map[int]string
+	NamedMapKeyInt    MyIntMap
+	MapKeyNamedString map[MyString]MyString
+	MapKeyUnsupported map[bool]string
+
+	OptionalOmitEmptyJSON string `json:"optionalOmitEmptyJSON,omitempty"`
+
+	OptionalOmitZeroJSON time.Time `json:"optionalOmitZeroJSON,omitzero"`
+
+	// The YAML tag is ignored, as the struct has JSON tags.
+	IgnoredOmitEmptyYAML string `yaml:"ignoredOmitEmptyYAML,omitempty"`
+
+	// +optional
+	OptionalComment string `json:"optionalComment"`
+
+	//+optional
+	OptionalCommentNoSpace string `json:"optionalCommentNoSpace"`
+
+	// Something before
+	//
+	// +optional
+	//
+	// Something after
+	OptionalCommentExtra string `json:"optionalCommentExtra"`
+
+	// +optional=
+	OptionalCommentTag string `json:"optionalCommentTag"`
+
+	// +optional=some-value
+	OptionalCommentTagValue string `json:"optionalCommentTagValue"`
+
+	// some-prefix+optional
+	RequiredCommentPrefix string `json:"requiredCommentPrefix"`
+
+	// +optional-some-suffix
+	RequiredCommentSuffix string `json:"requiredCommentSuffix"`
+
+	// +required
+	Required string `json:"required"`
+	// +required
+	RequiredPointer *string `json:"requiredPointer"`
+
+	// +nullable
+	Nullable string `json:"nullable"`
+	// +nullable
+	NullablePointer *string `json:"nullablePointer"`
+
+	// +required
+	// +nullable
+	RequiredNullable string `json:"requiredNullable"`
+	// +required
+	// +nullable
+	RequiredNullablePointer *string `json:"requiredNullablePointer"`
+
+	// +optional
+	// +nullable
+	OptionalNullable string `json:"optionalNullable"`
+	// +optional
+	// +nullable
+	OptionalNullablePointer *string `json:"optionalNullablePointer"`
+}
+
+type MyInt int
+type MyString string
+type MyIntMap map[MyInt]MyString
+
+type Identifier string
+
+const (
+	internalIdentifier Identifier = "internal"
+)
+
+type NoValues uint
+
+const (
+	_ = NoValues(0) // e.g. from a generated assert
+)
+
+const _ = true
+
+// appease linter
+var _ = internalIdentifier
+
+// Level gives an indication of the extent of stuff.
+type Level int
+
+const (
+	/*
+	  Block comment.
+	   Indented.
+
+	  Empty line before.
+	*/
+	Unknown Level = iota
+	Low
+	// Medium is neither High nor Low
+	Medium
+	High
+)
+
+type Level2 Level
+
+const (
+	AnotherLevel1 Level2 = iota + 4
+	AnotherLevel2
+)
+
+type CustomJSON struct {
+}
+
+func (c *CustomJSON) MarshalJSON() ([]byte, error) {
+	return nil, nil
+}
+
+type CustomYAML struct {
+	unexported int
+}
+
+func (c CustomYAML) MarshalYAML() (any, error) {
+	return nil, nil
+}
+
+type localType int
+
+const (
+	localConst localType = 1
+
+	_ = localConst // silence linter
+)
+
+type Inline struct {
+	Kind string
+}
+
+type NoInline struct {
+	Name string
+}
+
+type Interface interface {
+	Boomer() bool
+}
+-- pkg2/add.cue --
+package pkgtwo
+
+Barzer: {
+	S: =~"cat$"
+}
+-- pkg2/pkg2.go --
+// Package pkgtwo does other stuff.
+package pkgtwo
+
+import (
+	"math/big"
+	t "time"
+)
+
+// A Barzer barzes.
+type Barzer struct {
+	A int `protobuf:"varint,2," json:"a"`
+
+	T t.Time
+	B *big.Int
+	C big.Int
+	F big.Float `xml:",attr"`
+	G *big.Float
+	H bool `json:"-"`
+	S string
+
+	XY bool `json:"x-y"`
+
+	Err error
+
+	// Field tag strings which need quoting as CUE attributes.
+	Slashes   any `xml:"https://foo.test/bar#fragment"`
+	Parens    any `xml:"closing)parens)"`
+	InjectCUE any `xml:"), x: 4 @x("`
+
+	*Inline `json:",inline"`
+}
+
+const Perm = 0755
+
+const Few = 3
+
+const Couple int = 2
+
+// LongStringConst ensures that we are using go/constant
+// correctly for the exact value of a constant as opposed
+// to a shortened version (relevant for strings)
+const LongStringConst = "This is a really long string. Why are we using a long string? Because that way it ensures we are using go/constant.Value.ExactString() instead of go/constant.Value.String()"
+
+type Inline struct{ A int }
+-- pkg3/pkg3.go --
+// Package pkg3 has directive comments, which are not documentation.
+//
+//lint:file-ignore U1000 reason
+package pkg3
+
+import pkgtwo "mod.test/pkg2"
+
+type Barzer = pkgtwo.Barzer
+
+// Directives is documented.
+//
+//nolint:revive
+//go:generate stringer -type Directives
+type Directives struct {
+	// Field is documented.
+	//lint:ignore SA1019 reason
+	Field string `json:"field"`
+
+	//nolint:all
+	OnlyDirective int `json:"onlyDirective"`
+}
+
+//go:generate stringer -type Leading
+//
+// Leading is documented after a directive.
+type Leading int
+-- pkg3/generate.go --
+//go:generate stringer -type Directives
+package pkg3
+-- pkg1/alias_go_gen.cue.golden --
+// Code generated by cue get go. DO NOT EDIT.
+
+//cue:generate cue get go mod.test/pkg1
+
+package pkg1
+
+import "mod.test/pkg2:pkgtwo"
+
+#MyBarzer: pkgtwo.#Barzer
+-- pkg1/file1_go_gen.cue.golden --
+// Code generated by cue get go. DO NOT EDIT.
+
+//cue:generate cue get go mod.test/pkg1
+
+// block comment
+package pkg1
+
+import (
+	"time"
+	p2 "mod.test/pkg2:pkgtwo"
+)
+
+// Foozer foozes a jaman.
+#Foozer: {
+	Int:    int
+	String: string
+
+	#Inline
+
+	#NoInline
+	CustomJSON:    #CustomJSON
+	CustomYAML?:   null | #CustomYAML @go(,*CustomYAML)
+	AnyJSON:       _                  @go(,json.Marshaler)
+	AnyText:       string             @go(,encoding.TextMarshaler)
+	bar?:          int & >10          @go(Bar)
+	Ptr:           uint64             @go(,uintptr)
+	UnsafePointer: uint64             @go(,unsafe.Pointer)
+	Complex64:     _                  @go(,complex64)
+	Complex128:    _                  @go(,complex128)
+	Byte:          uint8              @go(,byte)
+
+	// Time is mapped to CUE's internal type.
+	Time:             time.Time
+	Barzer:           p2.#Barzer
+	Alias1?:          null | p2.#Barzer @go(,*MyBarzer)
+	EmbedAliasInline: {p2.#Barzer}      @go(,"struct{MyBarzer \"json:\\\",inline\\\"\"}")
+	SliceAlias:       [...p2.#Barzer]   @go(,[]MyBarzer)
+
+	// Note: Go encodings of protobuf tags are lossy. So this is a best-effort
+	// thing.
+	Map:       {[string]: null | #CustomJSON} @go(,map[string]*CustomJSON) @protobuf(1,map[bytes]bytes,name=intf)
+	MapString: {[string]: string}             @go(,map[string]string)
+	Slice1:    [...int]                       @go(,[]int)
+	Slice2:    [..._]                         @go(,[]interface{})
+	Slice3?:   null | [..._]                  @go(,*[]json.Unmarshaler)
+	Slice4:    [...int]                       @go(,[]*int)
+	Array1:    5 * [int]                      @go(,[5]int)
+	Array2:    5 * [_]                        @go(,[5]interface{})
+	Array3?:   null | 5*[_]                   @go(,*[5]json.Marshaler)
+	Array4:    bytes                          @go(,[5]byte)
+	Intf:      #Interface                     @protobuf(2,varint,name=intf)
+	Intf2:     _                              @go(,interface{})
+	Intf3:     {Interface: #Interface}        @go(,struct{Interface})
+	Intf4:     _                              @go(,"interface{Foo()}")
+
+	// Even though this struct as a type implements MarshalJSON, it is known
+	// that it is really only implemented by the embedded field.
+	Embed:                  {#CustomJSON}         @go(,struct{CustomJSON})
+	MapKeyNamedInt:         {[string]: #MyString} @go(,map[MyInt]MyString)
+	MapKeyInt:              {[string]: string}    @go(,map[int]string)
+	NamedMapKeyInt:         #MyIntMap
+	MapKeyNamedString:      {[string]: #MyString} @go(,map[MyString]MyString)
+	optionalOmitEmptyJSON?: string                @go(OptionalOmitEmptyJSON)
+	optionalOmitZeroJSON?:  time.Time             @go(OptionalOmitZeroJSON)
+
+	// The YAML tag is ignored, as the struct has JSON tags.
+	IgnoredOmitEmptyYAML: string
+
+	// +optional
+	optionalComment?: string @go(OptionalComment)
+
+	//+optional
+	optionalCommentNoSpace?: string @go(OptionalCommentNoSpace)
+
+	// Something before
+	//
+	// +optional
+	//
+	// Something after
+	optionalCommentExtra?: string @go(OptionalCommentExtra)
+
+	// +optional=
+	optionalCommentTag?: string @go(OptionalCommentTag)
+
+	// +optional=some-value
+	optionalCommentTagValue?: string @go(OptionalCommentTagValue)
+
+	// some-prefix+optional
+	requiredCommentPrefix: string @go(RequiredCommentPrefix)
+
+	// +optional-some-suffix
+	requiredCommentSuffix: string @go(RequiredCommentSuffix)
+
+	// +required
+	required: string @go(Required)
+
+	// +required
+	requiredPointer: string @go(RequiredPointer,*string)
+
+	// +nullable
+	nullable: null | string @go(Nullable,string)
+
+	// +nullable
+	nullablePointer?: null | string @go(NullablePointer,*string)
+
+	// +required
+	// +nullable
+	requiredNullable: null | string @go(RequiredNullable,string)
+
+	// +required
+	// +nullable
+	requiredNullablePointer: null | string @go(RequiredNullablePointer,*string)
+
+	// +optional
+	// +nullable
+	optionalNullable?: null | string @go(OptionalNullable,string)
+
+	// +optional
+	// +nullable
+	optionalNullablePointer?: null | string @go(OptionalNullablePointer,*string)
+}
+
+#MyInt: int
+
+#MyString: string
+
+#MyIntMap: [string]: #MyString
+
+#Identifier: string // #enumIdentifier
+
+#enumIdentifier:
+	_#internalIdentifier
+
+_#internalIdentifier: #Identifier & "internal"
+
+#NoValues: uint
+
+// Level gives an indication of the extent of stuff.
+#Level: int // #enumLevel
+
+#enumLevel:
+	#Unknown |
+		#Low |
+		#Medium |
+		#High
+
+#values_Level: {
+	Unknown: #Unknown
+	Low:     #Low
+	Medium:  #Medium
+	High:    #High
+}
+
+// Block comment.
+//  Indented.
+//
+// Empty line before.
+#Unknown: #Level & 0
+#Low:     #Level & 1
+
+// Medium is neither High nor Low
+#Medium: #Level & 2
+#High:   #Level & 3
+
+#Level2: #Level // #enumLevel2
+
+#enumLevel2:
+	#AnotherLevel1 |
+		#AnotherLevel2
+
+#values_Level2: {
+	AnotherLevel1: #AnotherLevel1
+	AnotherLevel2: #AnotherLevel2
+}
+
+#AnotherLevel1: #Level2 & 4
+#AnotherLevel2: #Level2 & 5
+
+#CustomJSON: _
+
+#CustomYAML: _
+
+_#localType: int
+
+_#localConst: _#localType & 1
+
+#Inline: Kind: string
+
+#NoInline: Name: string
+
+#Interface: _
+-- pkg2/add_gen.cue.golden --
+// Code generated by cue get go. DO NOT EDIT.
+
+//cue:generate cue get go mod.test/pkg2
+
+// Copyright 2019 CUE Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package pkgtwo
+
+Barzer: {
+ S: =~"cat$"
+}
+-- pkg2/pkg2_go_gen.cue.golden --
+// Code generated by cue get go. DO NOT EDIT.
+
+//cue:generate cue get go mod.test/pkg2
+
+// Package pkgtwo does other stuff.
+package pkgtwo
+
+import t "time"
+
+// A Barzer barzes.
+#Barzer: {
+	a:     int           @go(A) @protobuf(2,varint,)
+	T:     t.Time
+	B?:    null | int    @go(,*big.Int)
+	C:     int           @go(,big.Int)
+	F:     string        @go(,big.Float) @xml(,attr)
+	G?:    null | string @go(,*big.Float)
+	S:     string
+	"x-y": bool          @go(XY)
+	Err:   _             @go(,error)
+
+	// Field tag strings which need quoting as CUE attributes.
+	Slashes:   _ @go(,any) @xml("https://foo.test/bar#fragment")
+	Parens:    _ @go(,any) @xml("closing)parens)")
+	InjectCUE: _ @go(,any) @xml("), x: 4 @x(")
+	A?:        int
+}
+
+#Perm: 0o755
+
+#Few: 3
+
+#Couple: int & 2
+
+#LongStringConst: "This is a really long string. Why are we using a long string? Because that way it ensures we are using go/constant.Value.ExactString() instead of go/constant.Value.String()"
+
+#Inline: A: int
+-- pkg3/pkg3_go_gen.cue.golden --
+// Code generated by cue get go. DO NOT EDIT.
+
+//cue:generate cue get go mod.test/pkg3
+
+// Package pkg3 has directive comments, which are not documentation.
+package pkg3
+
+import "mod.test/pkg2:pkgtwo"
+
+#Barzer: pkgtwo.#Barzer
+
+// Directives is documented.
+#Directives: {
+
+	// Field is documented.
+	field:         string @go(Field)
+	onlyDirective: int    @go(OnlyDirective)
+}
+
+// Leading is documented after a directive.
+#Leading: int
+-- pkg4/pkg4.go --
+package pkg4
+
+import "unsafe"
+
+type A struct {
+	UnsafePointer unsafe.Pointer
+}
+
+// Variable initializers are not extracted, but constants can use their types.
+var (
+	table  = [...]string{"a", "b", "c"}
+	keyed  = [...]string{4: "e"}
+	nested = [...][]int{{1}, {2, 3}}
+	value  = func() int64 {
+		p := unsafe.Pointer(nil)
+		return int64(uintptr(p))
+	}()
+)
+
+const (
+	TableLen  = len(table)
+	KeyedLen  = len(keyed)
+	NestedLen = len(nested)
+	ValueSize = unsafe.Sizeof(value)
+)
+-- pkg4/pkg4_go_gen.cue.golden --
+// Code generated by cue get go. DO NOT EDIT.
+
+//cue:generate cue get go mod.test/pkg4
+
+package pkg4
+
+#A: UnsafePointer: uint64 @go(,unsafe.Pointer)
+
+#TableLen:  int & 3
+#KeyedLen:  int & 5
+#NestedLen: int & 2
+#ValueSize: uint64 & 8
+-- pkg5/pkg5.go --
+package pkg5
+
+type Shadow struct {
+	Int    int               `json:"int"`
+	String string            `json:"string"`
+	Uint8  uint8             `json:"uint8"`
+	Bytes  []byte            `json:"bytes,omitempty"`
+	Map    map[string]string `json:"map"`
+	Sub    struct {
+		N int    `json:"n"`
+		S string `json:"s"`
+	} `json:"sub"`
+}
+-- pkg5/shadow.json --
+{"int": 1, "string": "s", "uint8": 2, "map": {"k": "v"}, "sub": {"n": 3, "s": "t"}}
+-- pkg5/pkg5_go_gen.cue.golden --
+// Code generated by cue get go. DO NOT EDIT.
+
+//cue:generate cue get go mod.test/pkg5
+
+package pkg5
+
+#Shadow: {
+	int:    __int                  @go(Int)
+	string: __string               @go(String)
+	uint8:  __uint8                @go(Uint8)
+	bytes?: __bytes                @go(Bytes,[]byte)
+	map:    {[__string]: __string} @go(Map,map[string]string)
+	sub: {
+		n: __int    @go(N)
+		s: __string @go(S)
+	} @go(Sub,"struct{N int \"json:\\\"n\\\"\"; S string \"json:\\\"s\\\"\"}")
+}
+-- uptime/uptime.go --
+package uptime
+
+// The path of this package ends with the path of a package it imports
+// under a different name.
+
+import gotime "time"
+
+type Uptime struct {
+	Since    gotime.Time
+	Previous *Uptime
+}
+-- uptime/uptime_go_gen.cue.golden --
+// Code generated by cue get go. DO NOT EDIT.
+
+//cue:generate cue get go mod.test/uptime
+
+package uptime
+
+import gotime "time"
+
+#Uptime: {
+	Since:     gotime.Time
+	Previous?: null | #Uptime @go(,*Uptime)
+}
+-- pkg_generics/pkg_generics.go --
+package pkg_generics
+
+type SomeUnionInterface interface {
+	string | int | byte
+}
+
+type SomeStructAny[T any] struct {
+	SomeField T
+}
+
+type SomeStructString[T string] struct {
+	SomeField T
+}
+
+type SomeStructSomeInterface[T SomeUnionInterface] struct {
+	SomeField T
+}
+
+type SomeStructMultipleTypeParameters[T string, Z ~int] struct {
+	SomeField      T
+	SomeOtherField Z
+}
+
+type SomeStructComparable[T comparable] struct {
+	SomeField T
+}
+
+type SomeInterfaceWithMethod interface {
+	int
+
+	Do() string
+}
+
+type SomeAlias = string
+
+type StructWithAlias[T SomeAlias] struct {
+	SomeField T
+}
+
+type SomeType int
+
+type StructWithType[T SomeType] struct {
+	SomeField T
+}
+-- pkg_generics/pkg_generics_go_gen.cue.golden --
+// Code generated by cue get go. DO NOT EDIT.
+
+//cue:generate cue get go mod.test/pkg_generics
+
+package pkg_generics
+
+#SomeUnionInterface: string | int | uint8
+
+#SomeStructAny: SomeField: _ @go(,T)
+
+#SomeStructString: SomeField: string @go(,T)
+
+#SomeStructSomeInterface: SomeField: #SomeUnionInterface @go(,T)
+
+#SomeStructMultipleTypeParameters: {
+	SomeField:      string @go(,T)
+	SomeOtherField: int    @go(,Z)
+}
+
+#SomeStructComparable: SomeField: _ @go(,T)
+
+#SomeInterfaceWithMethod: int
+
+#SomeAlias: string
+
+#StructWithAlias: SomeField: string @go(,T)
+
+#SomeType: int
+
+#StructWithType: SomeField: #SomeType @go(,T)
+-- floats/go.mod --
+module mod.test/floats
+
+go 1.21
+-- floats/floats.go --
+package floats
+
+const (
+	Half  = 0.5
+	Tenth = 0.1
+	Third = 1.0 / 3
+	Two   = 2.0
+	Huge  = 1e1300
+)
+-- floats/floats_go_gen.cue.golden --
+// Code generated by cue get go. DO NOT EDIT.
+
+//cue:generate cue get go mod.test/floats
+
+package floats
+
+#Half:  1 / 2
+#Tenth: 1 / 10
+#Third: 1 / 3
+#Two:   2.0
+#Huge:  1e1300
+-- testdata/promoted/a.go --
+package promoted
+
+// The fields of B are promoted via a pointer, so they are copied here,
+// where the packages used by their types are not imported.
+
+type A struct {
+	*B
+}
+-- testdata/promoted/b.go --
+package promoted
+
+import (
+	"time"
+
+	"mod.test/uptime"
+)
+
+type B struct {
+	At     time.Time
+	Uptime *uptime.Uptime
+}
+-- testdata/promoted/a_go_gen.cue.golden --
+// Code generated by cue get go. DO NOT EDIT.
+
+//cue:generate cue get go mod.test/testdata/promoted
+
+package promoted
+
+import (
+	"time"
+	"mod.test/uptime"
+)
+
+#A: {
+	At?:     time.Time
+	Uptime?: null | uptime.#Uptime @go(,*mod.test/uptime.Uptime)
+}
+-- testdata/promoted/b_go_gen.cue.golden --
+// Code generated by cue get go. DO NOT EDIT.
+
+//cue:generate cue get go mod.test/testdata/promoted
+
+package promoted
+
+import (
+	"time"
+	"mod.test/uptime"
+)
+
+#B: {
+	At:      time.Time
+	Uptime?: null | uptime.#Uptime @go(,*uptime.Uptime)
+}
+-- testdata/dotimport/a.go --
+package dotimport
+
+import . "time"
+
+type A struct {
+	At    Time
+	Since *Time
+}
+-- testdata/dotimport/b.go --
+package dotimport
+
+// The fields of A are promoted here, where time is only imported for
+// its side effects.
+
+import _ "time"
+
+type B struct {
+	*A
+}
+-- testdata/dotimport/a_go_gen.cue.golden --
+// Code generated by cue get go. DO NOT EDIT.
+
+//cue:generate cue get go mod.test/testdata/dotimport
+
+package dotimport
+
+import "time"
+
+#A: {
+	At:     time.Time
+	Since?: null | time.Time @go(,*time.Time)
+}
+-- testdata/dotimport/b_go_gen.cue.golden --
+// Code generated by cue get go. DO NOT EDIT.
+
+//cue:generate cue get go mod.test/testdata/dotimport
+
+package dotimport
+
+import "time"
+
+#B: {
+	At?:    time.Time
+	Since?: null | time.Time @go(,*time.Time)
+}
