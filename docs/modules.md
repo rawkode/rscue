@@ -101,6 +101,14 @@ versions and cache directory. Then run with `CUE_REGISTRY=none`. An uncached
 dependency will still need to be supplied through the cache, a local
 replacement, or a vendored package under `cue.mod`.
 
+To move a cache between machines, copy `mod/download` under the destination
+`CUE_CACHE_DIR` after downloads finish. Keep the directory structure intact.
+Both rscue and Go CUE v0.18.0 can rebuild `mod/extract` from the downloaded
+files. A pinned export can leave only a `.zip` in the cache. The
+[registry round trip](../crates/cli/tests/mod_registry.rs) checks that each
+CLI can read the other tool's archive offline. Run `mod get` and `mod tidy`
+online first if you also need dependency metadata.
+
 ## Maintain and publish a module
 
 | Command | Purpose |
