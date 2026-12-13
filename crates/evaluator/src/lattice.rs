@@ -1881,6 +1881,15 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> Unifier for CueUn
             return self.apply_bound_data_to_value(bb, lhs, span, ctx);
         }
 
+        // A pair of wrappers must keep both sets of fields as well as
+        // the unified scalar, which unify_structs handles below.
+        if let (VertexValue::Struct(a), VertexValue::Struct(b)) = (lhs, rhs)
+            && a.embedded_scalar.is_some()
+            && b.embedded_scalar.is_some()
+        {
+            return self.unify_structs(a, b, span, ctx);
+        }
+
         // Struct with embedded_scalar handling
         if let VertexValue::Struct(sa) = lhs
             && let Some(scalar_a) = &sa.embedded_scalar
@@ -2901,7 +2910,19 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         let mut combined_validators = sa.validators.clone();
         combined_validators.extend(sb.validators.iter().cloned());
 
+        let embedded_scalar = match (&sa.embedded_scalar, &sb.embedded_scalar) {
+            (Some(a), Some(b)) => {
+                let value = self.unify_values(a, b, None, None, span, ctx);
+                if value.is_bottom() {
+                    return value;
+                }
+                Some(Box::new(value))
+            }
+            _ => None,
+        };
         let mut out = StructData {
+            embedded_scalar,
+            has_plain_literal: sa.has_plain_literal || sb.has_plain_literal,
             has_ellipsis: sa.has_ellipsis || sb.has_ellipsis,
             is_closed: sa.is_closed || sb.is_closed,
             validators: SmallVec::new(),
@@ -3107,7 +3128,12 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
             out.field_chains.extend(sb.field_chains.iter().cloned());
         }
 
-        if out.embedded_scalar.is_some() && out.fields.iter().any(|f| f.label.is_regular()) {
+        if out.embedded_scalar.is_some()
+            && out
+                .fields
+                .iter()
+                .any(|f| f.label.is_regular() && f.constraint != FieldConstraint::Optional)
+        {
             return VertexValue::bottom(
                 BottomKind::Conflict,
                 "cannot unify scalar value with struct containing regular fields",

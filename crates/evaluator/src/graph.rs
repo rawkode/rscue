@@ -520,6 +520,9 @@ pub struct StructData {
     pub closed_sets: SmallVec<[ClosedSet; 1]>,
     pub has_ellipsis: bool,
     pub is_closed: bool,
+    /// A literal with no embeddings imposes the struct kind, even when
+    /// all its fields are hidden or optional.
+    pub has_plain_literal: bool,
     /// Scalar/list/bound value when struct contains a non-struct embedding alongside definitions/hidden fields.
     pub embedded_scalar: Option<Box<VertexValue>>,
     pub validators: SmallVec<[Arc<dyn ValidatorConstraint>; 2]>,

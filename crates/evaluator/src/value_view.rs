@@ -901,7 +901,13 @@ impl EvaluatedValue {
     /// Collect hard bottoms from non-optional fields, elements and selected defaults.
     pub fn collect_errors(&self) -> Vec<BottomInfo<'_>> {
         let mut errors = Vec::new();
-        self.visit_errors(|error| {
+        self.visit_errors(|mut error| {
+            // Preserve the standalone message expected by library callers.
+            // Traversal-based renderers instead join the relative path to
+            // their own prefix using ValueView::bottom_info.
+            if let Some(path) = error.relative_path.take() {
+                error.message = format!("{path}: {}", error.message).into();
+            }
             errors.push(error);
             false
         });
@@ -1986,6 +1992,7 @@ pub fn materialized_to_vertex_value(
         MaterializedValue::Struct(ms) => {
             let mut st = crate::graph::StructData {
                 is_closed: ms.is_closed,
+                has_plain_literal: true,
                 ..Default::default()
             };
             for attr in ms.attrs {

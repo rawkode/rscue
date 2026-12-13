@@ -4354,6 +4354,24 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
         }
     }
 
+    // A sibling expression can depend on the scalar value of self, even
+    // when its literal appears later. Move only that literal to the front.
+    if pending_embs.len() > 1
+        && let Some(index) = pending_embs.iter().position(|emb| {
+            matches!(
+                state.hir.expr(emb.expr),
+                HirExpr::Null(_)
+                    | HirExpr::Bool { .. }
+                    | HirExpr::Int { .. }
+                    | HirExpr::Float { .. }
+                    | HirExpr::String { .. }
+                    | HirExpr::Bytes { .. }
+            )
+        })
+    {
+        pending_embs[..=index].rotate_right(1);
+    }
+
     let mut comp_done = vec![false; pending_comps.len()];
     let mut dyn_done_count = 0usize;
     let mut emb_idx = 0usize;
@@ -4769,7 +4787,17 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                     }
                 }
                 other => {
-                    embedded_scalars.push(other);
+                    if other.is_concrete_scalar()
+                        && let VertexValue::Struct(st) =
+                            &mut state.arena.vertex_mut(target_vid).value
+                        && st.embedded_scalar.is_none()
+                    {
+                        // Keep definitions and hidden fields addressable via
+                        // the enclosing struct while scalar operands see self.
+                        Arc::make_mut(st).embedded_scalar = Some(Box::new(other));
+                    } else {
+                        embedded_scalars.push(other);
+                    }
                 }
             }
         }
@@ -5297,16 +5325,17 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                 default_resolver,
             );
         }
-        if !embedded_scalars.is_empty() {
-            let mut scalar_acc = if let Some(existing) = st.embedded_scalar.take() {
-                *existing
-            } else {
-                embedded_scalars.remove(0)
-            };
-            for sc in embedded_scalars {
-                scalar_acc = call_unifier(
-                    &scalar_acc,
-                    &sc,
+        let mut scalars = st
+            .embedded_scalar
+            .take()
+            .map(|v| *v)
+            .into_iter()
+            .chain(embedded_scalars);
+        if let Some(mut combined) = scalars.next() {
+            for scalar in scalars {
+                combined = call_unifier(
+                    &combined,
+                    &scalar,
                     None,
                     None,
                     span,
@@ -5318,31 +5347,67 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                     default_resolver,
                 );
             }
-            if scalar_acc.is_bottom() {
+            // Optional constraints alone do not force an embedded value
+            // to be a struct. Required and regular fields do.
+            if st.has_plain_literal
+                || st
+                    .fields
+                    .iter()
+                    .any(|f| f.label.is_regular() && f.constraint != FieldConstraint::Optional)
+            {
+                match combined {
+                    VertexValue::Top => {}
+                    VertexValue::Validator(vs) => st.validators.extend(vs),
+                    VertexValue::Bound(_) => {
+                        let data = VertexValue::struct_val(st);
+                        let checked = call_unifier(
+                            &data,
+                            &combined,
+                            None,
+                            None,
+                            span,
+                            state,
+                            unifier,
+                            bound_checker,
+                            closedness,
+                            cycle_detector,
+                            default_resolver,
+                        );
+                        if let VertexValue::Struct(value) = checked {
+                            st = VertexValue::into_struct_owned(value);
+                        } else {
+                            let vm = state.arena.vertex_mut(target_vid);
+                            vm.value = checked;
+                            vm.state = EvalState::Evaluated;
+                            vm.mat_flags = 0;
+                            return;
+                        }
+                    }
+                    value => {
+                        let vm = state.arena.vertex_mut(target_vid);
+                        vm.value = if value.is_bottom() {
+                            value
+                        } else {
+                            VertexValue::bottom(
+                                BottomKind::Conflict,
+                                "cannot embed scalar/non-struct value alongside regular fields",
+                                span,
+                            )
+                        };
+                        vm.state = EvalState::Evaluated;
+                        vm.mat_flags = 0;
+                        return;
+                    }
+                }
+            } else if combined.is_bottom() {
                 let vm = state.arena.vertex_mut(target_vid);
-                vm.value = scalar_acc;
+                vm.value = combined;
                 vm.state = EvalState::Evaluated;
                 vm.mat_flags = 0;
                 return;
+            } else {
+                st.embedded_scalar = Some(Box::new(combined));
             }
-            match scalar_acc {
-                VertexValue::Top if st.fields.iter().any(|f| f.label.is_regular()) => {}
-                VertexValue::Validator(vs) if st.fields.iter().any(|f| f.label.is_regular()) => {
-                    st.validators.extend(vs);
-                }
-                other => st.embedded_scalar = Some(Box::new(other)),
-            }
-        }
-        if st.embedded_scalar.is_some() && st.fields.iter().any(|f| f.label.is_regular()) {
-            let vm = state.arena.vertex_mut(target_vid);
-            vm.value = VertexValue::bottom(
-                BottomKind::Conflict,
-                "cannot embed scalar/non-struct value alongside regular fields",
-                span,
-            );
-            vm.state = EvalState::Evaluated;
-            vm.mat_flags = 0;
-            return;
         }
         if !target_is_explicit
             && target_ref_span.is_none()
@@ -5602,6 +5667,7 @@ fn install_hir_struct<R, B, C, CD, DR>(
         VertexValue::Struct(s) => VertexValue::into_struct_owned(s),
         _ => StructData::default(),
     };
+    st_data.has_plain_literal |= st_hir.embeddings.is_empty() && st_hir.comprehensions.is_empty();
     if st_hir.has_ellipsis {
         st_data.has_ellipsis = true;
     }
@@ -6317,6 +6383,7 @@ fn merge_struct_data_into_vertex<R, B, C, CD, DR>(
         VertexValue::Struct(s) => VertexValue::into_struct_owned(s),
         _ => StructData::default(),
     };
+    st.has_plain_literal |= other.has_plain_literal;
     st.has_ellipsis |= other.has_ellipsis;
     st.is_closed |= other.is_closed;
     for attr in &other.attrs {
@@ -6479,16 +6546,8 @@ fn merge_struct_data_into_vertex<R, B, C, CD, DR>(
             st.embedded_scalar = Some(sc.clone());
         }
     }
-    if st.embedded_scalar.is_some() && st.fields.iter().any(|f| f.label.is_regular()) {
-        let vm = state.arena.vertex_mut(target_vid);
-        vm.value = VertexValue::bottom(
-            BottomKind::Conflict,
-            "cannot embed scalar/non-struct value alongside regular fields",
-            span,
-        );
-        vm.mat_flags = 0;
-        return;
-    }
+    // Validate the accumulated scalar against the completed fields after
+    // all embeddings and comprehensions have been merged.
     let vm = state.arena.vertex_mut(target_vid);
     vm.value = VertexValue::struct_val(st);
     vm.mat_flags = 0;

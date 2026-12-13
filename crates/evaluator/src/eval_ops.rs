@@ -1878,7 +1878,7 @@ where
                 cycle_detector,
                 default_resolver,
             );
-            match unwrap_default_val(&state.arena.vertex(lv).value, &state.arena) {
+            match operand_value(lv, &state.arena) {
                 VertexValue::Int {
                     concrete: Some(i), ..
                 } => i.to_i64().unwrap_or(-1),
@@ -2303,7 +2303,7 @@ where
                 );
             }
             let list_val =
-                unwrap_default_val(&state.arena.vertex(arg_vids[0]).value, &state.arena).clone();
+                operand_value(arg_vids[0], &state.arena).clone();
             if let VertexValue::Bottom(b) = list_val {
                 return state.arena.alloc_val(VertexValue::Bottom(b), span);
             }
@@ -2369,7 +2369,7 @@ where
                 );
             }
             let list_val =
-                unwrap_default_val(&state.arena.vertex(arg_vids[0]).value, &state.arena).clone();
+                operand_value(arg_vids[0], &state.arena).clone();
             if let VertexValue::Bottom(b) = list_val {
                 return state.arena.alloc_val(VertexValue::Bottom(b), span);
             }
@@ -2425,7 +2425,7 @@ where
                     span,
                 );
             }
-            let msg_val = unwrap_default_val(&state.arena.vertex(arg_vids[0]).value, &state.arena);
+            let msg_val = operand_value(arg_vids[0], &state.arena);
             match msg_val {
                 VertexValue::String {
                     concrete: Some(msg),
@@ -2523,7 +2523,7 @@ where
         cycle_detector,
         default_resolver,
     );
-    let inner = unwrap_default_val(&state.arena.vertex(inner_vid).value, &state.arena).clone();
+    let inner = operand_value(inner_vid, &state.arena).clone();
     if let VertexValue::Bottom(b) = inner {
         return state.arena.alloc_val(VertexValue::Bottom(b), span);
     }
@@ -2616,7 +2616,7 @@ where
             rhs_vid, 0, state, unifier, bound_checker, closedness, cycle_detector, default_resolver,
         );
     }
-    let rhs_val = unwrap_default_val(&state.arena.vertex(rhs_vid).value, &state.arena).clone();
+    let rhs_val = operand_value(rhs_vid, &state.arena).clone();
     if let VertexValue::Bottom(b) = rhs_val {
         return state.arena.alloc_val(VertexValue::Bottom(b), span);
     }
@@ -2673,6 +2673,18 @@ where
         ),
         span,
     )
+}
+
+/// An embedding can retain a struct for its definitions and attributes.
+/// Scalar operations use the value of that embedding.
+fn operand_value(id: VertexId, arena: &EvalArena) -> &VertexValue {
+    let mut value = unwrap_default_val(&arena.vertex(id).value, arena);
+    while let VertexValue::Struct(st) = value
+        && let Some(inner) = st.embedded_scalar.as_deref()
+    {
+        value = unwrap_default_val(inner, arena);
+    }
+    value
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2897,8 +2909,8 @@ where
         default_resolver,
     );
 
-    let lval = unwrap_default_val(&state.arena.vertex(lv).value, &state.arena).clone();
-    let rval = unwrap_default_val(&state.arena.vertex(rv).value, &state.arena).clone();
+    let lval = operand_value(lv, &state.arena).clone();
+    let rval = operand_value(rv, &state.arena).clone();
 
     if let VertexValue::Bottom(b) = lval {
         return state.arena.alloc_val(VertexValue::Bottom(b), span);
@@ -2980,8 +2992,8 @@ where
             ),
         },
         HirBinaryOp::Eq | HirBinaryOp::Ne => {
-            let lf = unwrap_default_val(&state.arena.vertex(lv).value, &state.arena);
-            let rf = unwrap_default_val(&state.arena.vertex(rv).value, &state.arena);
+            let lf = operand_value(lv, &state.arena);
+            let rf = operand_value(rv, &state.arena);
             match vertex_values_structurally_equal(lf, rf, &state.arena, &ops) {
                 Some(eq) => VertexValue::Bool(Some(if op == HirBinaryOp::Eq { eq } else { !eq })),
                 None => VertexValue::bottom(

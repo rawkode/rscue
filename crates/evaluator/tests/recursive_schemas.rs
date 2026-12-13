@@ -155,3 +155,35 @@ fn recursive_alternatives_can_embed_their_shared_constraints() {
         assert_eq!(export(&source), json!({}));
     }
 }
+
+#[test]
+fn scalar_embeddings_are_visible_to_dependent_expressions_in_either_order() {
+    let actual = export(
+        r#"
+        a: {let R = self, "abc", [R + ""][0]}
+        b: {let R = self, [R + ""][0], "abc"}
+        c: {let R = self, "abc", #extra: R + "d"}.#extra
+        d: ({42, #foo: 1} & {_, opt?: string, #bar: true})
+    "#,
+    );
+    assert_eq!(actual, json!({"a":"abc","b":"abc","c":"abcd","d":42}));
+}
+
+#[test]
+fn embeddings_distinguish_optional_constraints_from_a_struct_value() {
+    for expr in ["{_, x: 1}", "{!=null, x: 1}", "{!={x: 2}, x: 1}"] {
+        assert_eq!(export(&format!("v: {expr}")), json!({"v":{"x":1}}));
+    }
+    assert_eq!(export("v: {1, x?: string}"), json!({"v":1}));
+    assert_eq!(export("v: {_, #def: int} & {}"), json!({"v":{}}));
+    for expr in [
+        "{1, x!: int}",
+        "{1} & {}",
+        "{1, #a: 2} & {#b: 3}",
+        "{!=1, x: 1}",
+        "{!={x: 1}, x: 1}",
+    ] {
+        let result = evaluate(&format!("v: {expr}"));
+        assert!(result.has_errors(), "{expr}");
+    }
+}
