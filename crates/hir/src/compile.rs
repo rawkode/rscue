@@ -2152,52 +2152,68 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 }
             }
             ast::Expr::Binary {
-                op,
-                lhs,
-                rhs,
+                op: ast::BinaryOp::Or,
                 span,
                 ..
             } => {
-                if *op == ast::BinaryOp::Or {
-                    let mut arms: SmallVec<[HirDisjunctionArm; 4]> = SmallVec::new();
-                    self.collect_disjunction_arms(*lhs, false, ctx, hir, diags, &mut arms);
-                    self.collect_disjunction_arms(*rhs, false, ctx, hir, diags, &mut arms);
-                    let has_defaults = arms.iter().any(|a| a.is_default);
-                    let arms_range = hir.alloc_disjunction_arms(arms);
-                    return hir.alloc_expr(HirExpr::Disjunction {
-                        arms: arms_range,
-                        has_defaults,
+                let mut arms: SmallVec<[HirDisjunctionArm; 4]> = SmallVec::new();
+                self.collect_disjunction_arms(expr_id, ctx, hir, diags, &mut arms);
+                let has_defaults = arms.iter().any(|a| a.is_default);
+                let arms_range = hir.alloc_disjunction_arms(arms);
+                hir.alloc_expr(HirExpr::Disjunction {
+                    arms: arms_range,
+                    has_defaults,
+                    span: *span,
+                })
+            }
+            ast::Expr::Binary { .. } => {
+                // The parser builds the left spine iteratively. It can be much
+                // deeper than the limit on nested source expressions. Lower
+                // it in postorder, keeping spans and diagnostics at each step.
+                let mut spine: SmallVec<[ast::ExprId; 8]> = SmallVec::new();
+                let mut first = expr_id;
+                while let ast::Expr::Binary { op, lhs, .. } = ctx.ast.expr(first)
+                    && *op != ast::BinaryOp::Or
+                {
+                    spine.push(first);
+                    first = *lhs;
+                }
+                let mut lowered_lhs = self.lower_expr(first, ctx, hir, diags);
+                for binary in spine.into_iter().rev() {
+                    let ast::Expr::Binary {
+                        op, lhs, rhs, span, ..
+                    } = ctx.ast.expr(binary)
+                    else {
+                        unreachable!("only binary expressions are on the spine");
+                    };
+                    let lowered_rhs = self.lower_expr(*rhs, ctx, hir, diags);
+                    if *op != ast::BinaryOp::And {
+                        for (syntax, lowered) in [(*lhs, lowered_lhs), (*rhs, lowered_rhs)] {
+                            let operand = hir.expr(lowered);
+                            if operand.fixed_type().is_some()
+                                || matches!(operand, HirExpr::Bound { .. })
+                            {
+                                let value = describe_operand(ctx.ast, syntax, operand);
+                                emit_error(
+                                    diags,
+                                    E_INVALID_OPERAND,
+                                    ctx.ast.expr(syntax).span(),
+                                    format!(
+                                        "invalid operand {value} ('{}' requires concrete value)",
+                                        op.symbol()
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    lowered_lhs = hir.alloc_expr(HirExpr::Binary {
+                        op: map_binary_op(*op),
+                        lhs: lowered_lhs,
+                        rhs: lowered_rhs,
                         span: *span,
                     });
                 }
-
-                let lowered_lhs = self.lower_expr(*lhs, ctx, hir, diags);
-                let lowered_rhs = self.lower_expr(*rhs, ctx, hir, diags);
-                if *op != ast::BinaryOp::And {
-                    for (syntax, lowered) in [(*lhs, lowered_lhs), (*rhs, lowered_rhs)] {
-                        let operand = hir.expr(lowered);
-                        if operand.fixed_type().is_some()
-                            || matches!(operand, HirExpr::Bound { .. })
-                        {
-                            let value = describe_operand(ctx.ast, syntax, operand);
-                            emit_error(
-                                diags,
-                                E_INVALID_OPERAND,
-                                ctx.ast.expr(syntax).span(),
-                                format!(
-                                    "invalid operand {value} ('{}' requires concrete value)",
-                                    op.symbol()
-                                ),
-                            );
-                        }
-                    }
-                }
-                hir.alloc_expr(HirExpr::Binary {
-                    op: map_binary_op(*op),
-                    lhs: lowered_lhs,
-                    rhs: lowered_rhs,
-                    span: *span,
-                })
+                lowered_lhs
             }
             ast::Expr::Postfix { op, expr, span, .. } => {
                 let inner = self.lower_expr(*expr, ctx, hir, diags);
@@ -2225,43 +2241,43 @@ impl<R: ScopeResolver> CueCompiler<R> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn collect_disjunction_arms<D: DiagnosticSink>(
         &mut self,
         expr_id: ast::ExprId,
-        is_default: bool,
         ctx: &LowerCtx<'_>,
         hir: &mut HirArena,
         diags: &mut D,
         arms: &mut SmallVec<[HirDisjunctionArm; 4]>,
     ) {
-        match ctx.ast.expr(expr_id) {
-            ast::Expr::Binary {
-                op: ast::BinaryOp::Or,
-                lhs,
-                rhs,
-                ..
-            } => {
-                self.collect_disjunction_arms(*lhs, is_default, ctx, hir, diags, arms);
-                self.collect_disjunction_arms(*rhs, is_default, ctx, hir, diags, arms);
-            }
-            ast::Expr::Unary {
-                op: ast::UnaryOp::Default,
-                expr: inner,
-                ..
-            } => {
-                // Parentheses are meaningful for *(a | *b). Preserve the
-                // nested disjunction so M2 can retain its own defaults.
-                self.collect_disjunction_arms(*inner, true, ctx, hir, diags, arms);
-            }
-            other => {
-                let span = other.span();
-                let lowered = self.lower_expr(expr_id, ctx, hir, diags);
-                arms.push(HirDisjunctionArm {
-                    is_default,
-                    expr: lowered,
-                    span,
-                });
+        let mut pending: SmallVec<[_; 8]> = smallvec::smallvec![(expr_id, false)];
+        while let Some((id, is_default)) = pending.pop() {
+            match ctx.ast.expr(id) {
+                ast::Expr::Binary {
+                    op: ast::BinaryOp::Or,
+                    lhs,
+                    rhs,
+                    ..
+                } => {
+                    pending.push((*rhs, is_default));
+                    pending.push((*lhs, is_default));
+                }
+                ast::Expr::Unary {
+                    op: ast::UnaryOp::Default,
+                    expr,
+                    ..
+                } => {
+                    // Stop at parentheses so *(a | *b) keeps its inner defaults.
+                    pending.push((*expr, true));
+                }
+                other => {
+                    let span = other.span();
+                    let lowered = self.lower_expr(id, ctx, hir, diags);
+                    arms.push(HirDisjunctionArm {
+                        is_default,
+                        expr: lowered,
+                        span,
+                    });
+                }
             }
         }
     }

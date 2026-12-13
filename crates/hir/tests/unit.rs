@@ -1311,3 +1311,45 @@ fn field_attributes_share_unchanged_lists_and_deduplicate_raw_text() {
     assert_eq!(parts[0].attrs.len(), 3);
     assert_eq!(parts[1].attrs.len(), 2);
 }
+
+#[test]
+fn long_left_associative_expressions_preserve_order_and_source_ranges() {
+    use rscue_core::Spanned;
+    let mut diags = VecDiagnosticSink::new();
+    let mut source = "1".to_owned();
+    source.push_str(&" & 2".repeat(4096));
+    let (expr, ast) = parse_expr(FileId::new(0), &source, &mut diags);
+    let (mut id, hir) = compile_expr(expr, &ast, PkgId::ROOT, &mut diags);
+    assert!(!diags.has_errors());
+    for i in (1..=4096).rev() {
+        let HirExpr::Binary {
+            op: HirBinaryOp::And,
+            lhs,
+            rhs,
+            span,
+        } = hir.expr(id)
+        else {
+            panic!("missing conjunction {i}")
+        };
+        assert_eq!(span.end, 1 + 4 * i);
+        assert_eq!(hir.expr(*rhs).span().start, 4 * i);
+        id = *lhs;
+    }
+    assert_eq!(hir.expr(id).span().start, 0);
+    let source = format!("*1{}", " | 2".repeat(4096));
+    let (expr, ast) = parse_expr(FileId::new(0), &source, &mut diags);
+    let (id, hir) = compile_expr(expr, &ast, PkgId::ROOT, &mut diags);
+    assert!(!diags.has_errors());
+    let HirExpr::Disjunction {
+        arms,
+        has_defaults: true,
+        ..
+    } = hir.expr(id)
+    else {
+        panic!("expected disjunction");
+    };
+    let arms = hir.disjunction_arms(*arms);
+    assert_eq!(arms.len(), 4097);
+    assert!(arms[0].is_default);
+    assert!(arms[1..].iter().all(|arm| !arm.is_default));
+}
