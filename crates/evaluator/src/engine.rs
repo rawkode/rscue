@@ -2524,6 +2524,19 @@ fn fixed_scalar_on_cycle<R>(id: VertexId, state: &EngineState<'_, R>) -> Option<
     None
 }
 
+/// The evaluation worker has a large stack. Deep inline calls can still
+/// exhaust it before reaching the language recursion limits, particularly
+/// in debug builds. Probe periodically on each recursive path, growing only
+/// when the next group of calls would have little space left.
+#[inline]
+pub(crate) fn with_eval_stack<T>(depth: usize, evaluate: impl FnOnce() -> T) -> T {
+    if depth.is_multiple_of(8) {
+        stacker::maybe_grow(2 * 1024 * 1024, 8 * 1024 * 1024, evaluate)
+    } else {
+        evaluate()
+    }
+}
+
 pub(crate) fn eval_vertex_with_policies<R, B, C, CD, DR>(
     id: VertexId,
     state: &mut EngineState<'_, R>,
@@ -2571,16 +2584,18 @@ pub(crate) fn eval_vertex_with_policies<R, B, C, CD, DR>(
         }
     }
     state.eval_depth += 1;
-    eval_vertex_with_policies_body(
-        id,
-        span,
-        state,
-        unifier,
-        bound_checker,
-        closedness,
-        cycle_detector,
-        default_resolver,
-    );
+    with_eval_stack(state.eval_depth, || {
+        eval_vertex_with_policies_body(
+            id,
+            span,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        )
+    });
     state.eval_depth -= 1;
     state.active_parent_groups.truncate(apg_mark);
     cycle_detector.exit_vertex(id);

@@ -81,17 +81,19 @@ where
         );
     }
     state.expr_depth += 1;
-    let out = eval_expr_with_policies_inner(
-        expr_id,
-        env,
-        close_mode,
-        state,
-        unifier,
-        bound_checker,
-        closedness,
-        cycle_detector,
-        default_resolver,
-    );
+    let out = crate::engine::with_eval_stack(state.expr_depth, || {
+        eval_expr_with_policies_inner(
+            expr_id,
+            env,
+            close_mode,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        )
+    });
     state.expr_depth -= 1;
     out
 }

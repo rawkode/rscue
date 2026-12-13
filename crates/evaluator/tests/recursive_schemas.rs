@@ -269,3 +269,17 @@ fn repeated_arithmetic_cycles_retry_all_intermediate_values() {
         assert!(evaluate(&format!("{src}\ntotal: a: 6.0")).has_errors());
     }
 }
+
+#[test]
+fn deep_list_expressions_finish_on_the_evaluator_worker() {
+    use std::fmt::Write;
+
+    // Resolve an acyclic chain from the head. Each link nests a selector,
+    // list iteration and arithmetic, giving debug builds large native frames.
+    let mut source = String::from("out: _step0\n");
+    for i in 0..300 {
+        writeln!(source, "_step{i}: [for x in [_step{}] {{x + 1}}][0]", i + 1).unwrap();
+    }
+    source.push_str("_step300: 0\n");
+    assert_eq!(export(&source), json!({"out":300}));
+}

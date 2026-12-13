@@ -40,6 +40,7 @@ rscue-evaluator = { version = "0.18.0", path = "crates/evaluator" }
 # Shared external dependencies
 rustc-hash = "2"
 smallvec = "1"
+stacker = "0.1.25"
 memchr = "2"
 num-bigint = "0.4"
 num-traits = "0.2"
