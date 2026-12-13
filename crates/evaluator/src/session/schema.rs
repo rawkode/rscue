@@ -65,6 +65,14 @@ impl<'a> CompiledSchema<'a> {
         &self.diagnostics
     }
 
+    /// Owning package of a hidden label from a value evaluated by this schema.
+    /// Source packages can use the same private name without sharing identity.
+    pub fn hidden_label_owner(&self, id: LabelId) -> Option<&str> {
+        if !id.is_valid() { return None; }
+        let pkg = self.program.hir.interner().label_pkg(id)?;
+        Some(&self.loaded.packages.get(pkg.raw() as usize)?.import_path)
+    }
+
     /// Run the entire input loop on one large stack, including teardown of each
     /// record's arena. Multiple sessions may use the same schema concurrently.
     pub fn with_session<T: Send>(

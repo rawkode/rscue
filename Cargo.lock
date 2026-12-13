@@ -679,6 +679,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "glob"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
+
+[[package]]
 name = "gosyn"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1342,8 +1348,10 @@ version = "0.18.0"
 dependencies = [
  "clap",
  "ctrlc",
+ "glob",
  "gosyn",
  "mimalloc",
+ "percent-encoding",
  "prost-types",
  "protox-parse",
  "rayon",
@@ -1362,6 +1370,7 @@ dependencies = [
  "tiny_http",
  "toml",
  "unicode-width 0.2.3",
+ "ureq",
  "zip",
 ]
 

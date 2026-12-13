@@ -388,7 +388,7 @@ impl Interner for FxInterner {
     #[inline]
     fn label_pkg(&self, id: LabelId) -> Option<PkgId> {
         if id.is_hidden() {
-            Some(self.hidden_entries[id.payload() as usize].1)
+            self.hidden_entries.get(id.payload() as usize).map(|entry| entry.1)
         } else {
             None
         }

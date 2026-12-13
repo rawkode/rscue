@@ -58,6 +58,8 @@ pub struct Cli {
 /// Supported CLI subcommands.
 #[derive(Clone, Debug, Subcommand, PartialEq, Eq)]
 pub enum Command {
+    /// Execute a workflow defined in a trusted _tool.cue file.
+    Cmd(CmdArgs),
     /// Generate CUE definitions from other languages.
     Get(GetArgs),
     /// Convert external files and schemas into CUE.
@@ -278,6 +280,25 @@ pub struct GetGoArgs {
     pub verbose: bool,
     /// Go package paths or directory patterns.
     pub packages: Vec<String>,
+}
+
+/// Arguments for `rscue cmd`.
+#[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
+pub struct CmdArgs {
+    /// Set a build tag or inject a field value (key=value).
+    #[arg(short = 't', long = "inject")]
+    pub inject: Vec<String>,
+    /// Enable system tag variables.
+    #[arg(short = 'T', long = "inject-vars", action = clap::ArgAction::Set,
+        default_value_t = true, require_equals = true, num_args = 0..=1, default_missing_value = "true")]
+    pub inject_vars: bool,
+    /// Fallback language version outside modules.
+    #[arg(long)]
+    pub language_version: Option<String>,
+    /// Name under the top-level command field.
+    pub name: String,
+    /// Package or CUE files and any additional data.
+    pub inputs: Vec<String>,
 }
 
 /// Arguments for `rscue mod`.

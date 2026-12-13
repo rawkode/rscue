@@ -47,11 +47,6 @@ const KNOWN_GAPS: &[(&str, usize, &str)] = &[
         13,
         "loader: unreadable dependency errors lack import context",
     ),
-    ("mod_absolute_package", 18, "cue cmd is not implemented"),
-    ("mod_absolute_package", 19, "cue cmd is not implemented"),
-    ("mod_absolute_package", 21, "cue cmd is not implemented"),
-    ("mod_absolute_package", 22, "cue cmd is not implemented"),
-    ("mod_absolute_package", 25, "cue cmd is not implemented"),
     (
         "modtidy_with_build_attrs",
         20,
@@ -91,7 +86,15 @@ const KNOWN_GAPS: &[(&str, usize, &str)] = &[
 
 #[test]
 fn go_mod_scripts() {
-    run_scripts(|name| !name.starts_with("get_go_") && !name.starts_with("fmt") && !is_rewrite(name) && !is_conversion(name));
+    run_scripts(|name| !name.starts_with("cmd_") && !name.starts_with("get_go_") && !name.starts_with("fmt") && !is_rewrite(name) && !is_conversion(name));
+}
+
+/// Includes CUE's process rendezvous, stdin, binary capture, environment
+/// and task-origin tests. These scripts also call POSIX utilities directly.
+#[test]
+#[cfg(unix)]
+fn go_workflow_scripts() {
+    run_scripts(|name| name.starts_with("cmd_"));
 }
 
 /// The archive already contains the JSON emitted by Go. Exercise the Rust
@@ -154,11 +157,19 @@ fn run_scripts_with(include: impl Fn(&str) -> bool, go: Option<&Path>) {
         dir.display()
     );
 
+    let helpers = scripts.iter().any(|path| path.ends_with("cmd_concurrent.txtar")).then(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let status = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+            .args(["--edition=2024", "tests/support/testcmd.rs", "--out-dir"])
+            .arg(dir.path()).status().unwrap();
+        assert!(status.success(), "compiling workflow test helper");
+        dir
+    });
     let failures: Vec<String> = scripts
         .iter()
         .filter_map(|path| {
             let name = path.file_stem().unwrap().to_string_lossy().into_owned();
-            Script::run(&name, &std::fs::read_to_string(path).unwrap(), go)
+            Script::run(&name, &std::fs::read_to_string(path).unwrap(), go, helpers.as_ref().map(tempfile::TempDir::path))
                 .err()
                 .map(|err| format!("{name}: {err}"))
         })
@@ -208,9 +219,14 @@ struct Script {
 }
 
 impl Script {
-    fn run(name: &str, text: &str, go: Option<&Path>) -> Result<(), String> {
+    fn run(name: &str, text: &str, go: Option<&Path>, helpers: Option<&Path>) -> Result<(), String> {
         let (commands, files) = parse_txtar(text);
         let mut script = Self::setup(&files);
+        if let Some(dir) = helpers {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let entries = std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&path));
+            script.env.insert("PATH".into(), std::env::join_paths(entries).unwrap().to_string_lossy().into_owned());
+        }
         let using_golden = name.starts_with("get_go_") && go.is_none();
         if let Some(bin) = go {
             go_source::configure(&mut script, &files, bin)?;
@@ -333,7 +349,7 @@ impl Script {
             ("exec", ["go", "run", "./marshal"]) => self.go(&["run", "./marshal"]),
             ("go", ["get", module]) => self.go(&["get", module]),
             ("go", ["mod", "tidy"]) => self.go(&["mod", "tidy"]),
-            ("exec", [program @ ("cue" | "git"), rest @ ..]) => self.exec(program, rest, negated),
+            ("exec", [program @ ("cue" | "git" | "cue_stdinpipe"), rest @ ..]) => self.exec(program, rest, negated),
             ("stdin", [file]) if !negated => {
                 self.stdin = Some(self.contents(file)?);
                 Ok(())
@@ -424,6 +440,13 @@ impl Script {
                 }
                 Ok(())
             }
+            ("stdout" | "stderr", [count, pattern]) if count.starts_with("-count=") => {
+                let count = count[7..].parse::<usize>().map_err(|e| e.to_string())?;
+                let output = if name == "stdout" { &self.stdout } else { &self.stderr };
+                let found = Regex::new(&format!("(?m){pattern}")).map_err(|e| e.to_string())?.find_iter(output).count();
+                if (found == count) == negated { return Err(format!("{name} count for {pattern:?} is {found}: {output}")); }
+                Ok(())
+            }
             ("stdout" | "stderr" | "grep", [pattern, rest @ ..]) => {
                 let output = match (name.as_str(), rest) {
                     ("stdout", []) => self.stdout.clone(),
@@ -464,8 +487,14 @@ impl Script {
     }
 
     fn exec(&mut self, program: &str, args: &[&str], negated: bool) -> Result<(), String> {
-        let executable = if program == "cue" { env!("CARGO_BIN_EXE_rscue") } else { program };
+        let executable = if matches!(program, "cue" | "cue_stdinpipe") { env!("CARGO_BIN_EXE_rscue") } else { program };
         let mut child = Command::new(executable);
+        let mut _writer = None;
+        if program == "cue_stdinpipe" {
+            let (reader, writer) = std::io::pipe().map_err(|e| e.to_string())?;
+            _writer = Some(writer);
+            child.stdin(reader);
+        }
         if let Some(data) = self.stdin.take() {
             let input = self.root.path().join("stdin");
             std::fs::write(&input, data).map_err(|e| e.to_string())?;
@@ -630,6 +659,7 @@ fn conditional_command(mut line: &str) -> Result<Option<&str>, String> {
         let matches = match condition {
             "windows" => cfg!(windows),
             "unix" => cfg!(unix),
+            "short" => false,
             "exec:git" => Command::new("git").arg("--version").output().is_ok(),
             // The module ZIP writer matches Go 1.27's compress/flate output.
             "go1.27" => true,
