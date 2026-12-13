@@ -6,7 +6,7 @@ use rscue_core::{MaterializedValue, Span};
 /// Compiled package graph for one root, optionally selecting a schema with
 /// [`EvalOptions::expression`]. The caller owns the source map for diagnostics.
 pub struct CompiledSchema<'a> {
-    loaded: &'a LoadResult,
+    loaded: std::borrow::Cow<'a, LoadResult>,
     program: Program,
     targets: Vec<FxHashMap<String, ResolvedImportEntry>>,
     options: EvalOptions,
@@ -32,8 +32,9 @@ impl CueEvaluator {
         let mut options = options.clone();
         options.skip_teardown = false;
         let mut diagnostics = VecDiagnosticSink::new();
+        let loaded = builtins::link(loaded, source_map);
         let program = self.prepare(
-            loaded,
+            &loaded,
             source_map,
             &mut diagnostics,
             fs,
@@ -41,7 +42,7 @@ impl CueEvaluator {
             options.expression.as_slice(),
             &loaded.roots,
         )?;
-        let targets = build_import_targets(self.stdlib, loaded, &program.packages);
+        let targets = build_import_targets(self.stdlib, &loaded, &program.packages);
         Ok(CompiledSchema {
             loaded,
             program,
@@ -106,7 +107,7 @@ impl SchemaSession<'_, '_> {
         );
         register_packages_with_targets(
             &mut engine,
-            schema.loaded,
+            &schema.loaded,
             &schema.program.packages,
             &schema.targets,
         );

@@ -537,6 +537,8 @@ impl CueEvaluator {
         expressions: &[String],
         expression_roots: &[usize],
     ) -> Result<EvalOutput, EvalError> {
+        let linked = builtins::link(loaded, &mut source_map);
+        let loaded = linked.as_ref();
         let Program {
             mut hir,
             packages: compiled_pkgs,
@@ -807,6 +809,7 @@ impl CueEvaluator {
 
 mod schema;
 mod tags;
+mod builtins;
 pub use schema::{CompiledSchema, SchemaSession};
 
 struct Program {

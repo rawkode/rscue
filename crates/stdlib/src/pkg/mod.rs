@@ -18,6 +18,7 @@ pub mod strings;
 pub mod struct_pkg;
 pub mod text_template;
 pub mod time;
+pub mod tool;
 pub mod universe;
 pub mod uuid_pkg;
 
