@@ -1,6 +1,7 @@
 //! High-performance JSON validation, formatting, marshaling, and arbitrary-precision unmarshaling.
 
 use std::convert::Infallible;
+use crate::{SourceLocations, locations::{Locations, Record}};
 use std::fmt::Write as _;
 
 use base64::Engine as _;
@@ -94,14 +95,17 @@ pub struct JsonParseError {
 
 /// Decode a single document and retain its input position on failure.
 pub fn parse_json(src: &str) -> Result<MaterializedValue, JsonParseError> {
-    let mut p = JsonParser::new(src);
-    p.skip_ws();
-    let value = p.parse_value().map_err(|err| p.locate(err))?;
-    p.skip_ws();
-    if p.pos != p.bytes.len() {
-        return Err(p.locate(p.invalid("after top-level value")));
-    }
-    Ok(value)
+    JsonParser::new(src, ()).single()
+}
+
+/// Parse strict JSON and record positions using the same parser as the
+/// ordinary decoder. Quoted keys and Unicode escapes are decoded once.
+pub fn parse_json_with_locations(
+    src: &str,
+) -> Result<(MaterializedValue, SourceLocations), JsonParseError> {
+    let mut p = JsonParser::new(src, Locations::default());
+    let value = p.single()?;
+    Ok((value, p.records.documents.pop().unwrap_or_default()))
 }
 
 /// Unmarshals a whitespace-separated stream of JSON values into [`MaterializedValue::List`].
@@ -120,16 +124,16 @@ pub fn unmarshal_json_stream_str(s: &str) -> Result<MaterializedValue, Validator
 
 /// Decode zero or more values from a complete chunk of a JSON stream.
 pub fn parse_json_stream(src: &str) -> Result<Vec<MaterializedValue>, JsonParseError> {
-    let mut p = JsonParser::new(src);
-    let mut items = Vec::new();
-    loop {
-        p.skip_ws();
-        if p.pos >= p.bytes.len() {
-            break;
-        }
-        items.push(p.parse_value().map_err(|err| p.locate(err))?);
-    }
-    Ok(items)
+    JsonParser::new(src, ()).stream()
+}
+
+/// Decode a stream, keeping one location map per top-level value.
+pub fn parse_json_stream_with_locations(
+    src: &str,
+) -> Result<(Vec<MaterializedValue>, Vec<SourceLocations>), JsonParseError> {
+    let mut p = JsonParser::new(src, Locations::default());
+    let values = p.stream()?;
+    Ok((values, p.records.documents))
 }
 
 fn write_value_json(v: &dyn ValueView, out: &mut String) -> Result<(), ValidatorError> {
@@ -546,18 +550,43 @@ impl<'a> JsonScanner<'a> {
     }
 }
 
-struct JsonParser<'a> {
+struct JsonParser<'a, R> {
+    records: R,
     src: &'a str,
     bytes: &'a [u8],
     pos: usize,
 }
 
-impl<'a> JsonParser<'a> {
-    fn new(src: &'a str) -> Self {
+impl<'a, R: Record> JsonParser<'a, R> {
+    fn new(src: &'a str, records: R) -> Self {
         Self {
+            records,
             src,
             bytes: src.as_bytes(),
             pos: 0,
+        }
+    }
+
+    fn single(&mut self) -> Result<MaterializedValue, JsonParseError> {
+        self.skip_ws();
+        self.records.document(self.pos);
+        let value = self.parse_value().map_err(|err| self.locate(err))?;
+        self.skip_ws();
+        if self.pos != self.bytes.len() {
+            return Err(self.locate(self.invalid("after top-level value")));
+        }
+        Ok(value)
+    }
+
+    fn stream(&mut self) -> Result<Vec<MaterializedValue>, JsonParseError> {
+        let mut items = Vec::new();
+        loop {
+            self.skip_ws();
+            if self.pos >= self.bytes.len() {
+                return Ok(items);
+            }
+            self.records.document(self.pos);
+            items.push(self.parse_value().map_err(|err| self.locate(err))?);
         }
     }
 
@@ -768,7 +797,9 @@ impl<'a> JsonParser<'a> {
         }
         loop {
             self.skip_ws();
+            self.records.element(elems.len(), self.pos);
             elems.push(self.parse_value()?);
+            self.records.end();
             self.skip_ws();
             match self.bytes.get(self.pos) {
                 Some(&b',') => self.pos += 1,
@@ -791,6 +822,7 @@ impl<'a> JsonParser<'a> {
         }
         loop {
             self.skip_ws();
+            let start = self.pos;
             let key = self.parse_string()?;
             self.skip_ws();
             if self.bytes.get(self.pos) != Some(&b':') {
@@ -798,7 +830,11 @@ impl<'a> JsonParser<'a> {
             }
             self.pos += 1;
             self.skip_ws();
+            // CUE points to the first byte inside a JSON key's quotes.
+            self.records.key(&key, start + 1);
+            self.records.value(self.src, self.pos);
             let val = self.parse_value()?;
+            self.records.end();
             if let Some((_, existing)) = st.fields.get(&key) {
                 let unified = crate::helpers::unify_values(existing, &val)?;
                 st = st.with_field(key, unified);
@@ -822,6 +858,28 @@ impl<'a> JsonParser<'a> {
 mod tests {
     use super::*;
     use rscue_core::FieldInfo;
+
+    #[test]
+    fn positioned_json_decodes_escapes_and_keeps_absolute_stream_offsets() {
+        let input = r#"  {"\u0061":[{"a.b": 7}],"\ud83d\ude03": true}
+  {"a":false}
+"#;
+        let (values, documents) = parse_json_stream_with_locations(input).unwrap();
+        assert_eq!(values.len(), 2);
+        assert_eq!(documents.len(), 2);
+        let first = &documents[0];
+        assert_eq!(first[""].value, 2);
+        assert_eq!(first["a"].key, input.find(r"\u0061").unwrap());
+        assert_eq!(first["a.0"].value, input.find(r#"{"a.b""#).unwrap());
+        assert_eq!(first[r#"a.0."a.b""#].value, input.find('7').unwrap());
+        assert_eq!(first[r#""😃""#].value, input.find("true").unwrap());
+        assert_eq!(documents[1]["a"].value, input.find("false").unwrap());
+        let malformed = r#" {"x":[1,2,]}"#;
+        assert_eq!(
+            parse_json_with_locations(malformed).unwrap_err().offset,
+            parse_json(malformed).unwrap_err().offset,
+        );
+    }
 
     #[test]
     fn json_duplicate_fields_and_exact_number_spelling() {

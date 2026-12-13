@@ -6,8 +6,8 @@
 //! (`|`, `>`), and `!!binary` byte sequences.
 
 mod locations;
-use locations::Record;
-pub use locations::source_locations;
+use crate::locations::Record;
+pub use locations::{source_locations, unmarshal_yaml_with_locations};
 
 use std::collections::HashMap;
 
@@ -53,7 +53,10 @@ pub fn marshal_yaml_stream(v: &dyn ValueView) -> Result<String, ValidatorError> 
 ///
 /// Fails if the stream contains more than one document.
 pub fn unmarshal_yaml(src: &[u8]) -> Result<MaterializedValue, ValidatorError> {
-    let docs = parse_yaml_documents(src)?;
+    single_document(parse_yaml_documents(src)?)
+}
+
+fn single_document(docs: Vec<MaterializedValue>) -> Result<MaterializedValue, ValidatorError> {
     if docs.len() > 1 {
         return Err(ValidatorError::new(
             BottomKind::EvalError,

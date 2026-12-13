@@ -2,9 +2,7 @@
 //! position tables for failing inputs. A JSONL stream is never buffered here.
 use std::collections::{BTreeMap, HashMap};
 
-use rscue_core::{
-    Diagnostic, FileId, InMemorySourceMap, SourceFile, SourceMap, Span, encoding::DataLocation,
-};
+use rscue_core::{Diagnostic, FileId, InMemorySourceMap, SourceFile, SourceMap, Span};
 
 use super::{DataFormat, EvalBatch};
 
@@ -13,9 +11,8 @@ pub(super) type Inputs = BTreeMap<String, super::OriginalInput>;
 struct Document {
     file: FileId,
     schema: bool,
-    json: bool,
     placed: bool,
-    locations: HashMap<String, DataLocation>,
+    locations: rscue_stdlib::SourceLocations,
 }
 
 impl EvalBatch {
@@ -106,8 +103,7 @@ impl EvalBatch {
                 }
                 if let Some(position) = doc.locations.get(location_path) {
                     let offset = if key || doc.schema {
-                        // JSON positions refer to the first byte inside the key's quotes.
-                        position.key + usize::from(doc.json)
+                        position.key
                     } else {
                         position.value
                     };
@@ -137,6 +133,24 @@ impl EvalBatch {
     }
 }
 
+/// Called only after an input failed validation. Keep the original error
+/// if no source positions are available.
+pub(super) fn source_locations(
+    format: DataFormat,
+    text: &str,
+) -> Option<Vec<rscue_stdlib::SourceLocations>> {
+    match format {
+        DataFormat::Json => rscue_stdlib::json_fmt::parse_json_with_locations(text)
+            .ok()
+            .map(|(_, positions)| vec![positions]),
+        DataFormat::Yaml => rscue_stdlib::yaml::source_locations(text).ok(),
+        DataFormat::Toml => rscue_stdlib::pkg::encoding_toml::source_locations(text)
+            .ok()
+            .map(|table| vec![table]),
+        DataFormat::JsonLines | DataFormat::Binary | DataFormat::Text => None,
+    }
+}
+
 fn load(
     label: &str,
     inputs: &mut Inputs,
@@ -160,24 +174,14 @@ fn load(
     else {
         return;
     };
-    let locations = match format {
-        DataFormat::Json | DataFormat::Yaml => rscue_stdlib::yaml::source_locations(&text),
-        DataFormat::Toml => {
-            rscue_stdlib::pkg::encoding_toml::source_locations(&text).map(|table| vec![table])
-        }
-        DataFormat::JsonLines | DataFormat::Binary | DataFormat::Text => return,
-    };
-    // The source was already decoded by the selected format's parser.
-    // Diagnostic lookup may fail independently, for example on a JSON
-    // escape unsupported by the YAML flow parser. Preserve the prior error.
-    let Ok(mut locations) = locations else {
+    let Some(mut locations) = source_locations(format, &text) else {
         return;
     };
     let placed = !placements.is_empty();
     if placed {
         // Each placed file becomes one synthesized CUE file, including
         // when the input was a YAML stream with several documents.
-        let mut mapped = HashMap::new();
+        let mut mapped = rscue_stdlib::SourceLocations::default();
         for (index, prefix) in placements {
             let Some(values) = locations.get_mut(index) else {
                 continue;
@@ -205,7 +209,6 @@ fn load(
             Document {
                 file,
                 schema: converted.is_some(),
-                json: format == DataFormat::Json,
                 placed,
                 locations,
             },

@@ -1,9 +1,10 @@
 //! TOML data conversions shared with the CLI.
+use crate::SourceLocations;
 use crate::helpers::require_bytes_or_str;
 use crate::traits::{DefaultStdlibPackage, StdlibPackage};
 use rscue_core::encoding::DataLocation;
 use rscue_core::{BottomKind, MaterializedValue as Value, ValidatorError};
-use std::collections::HashMap;
+use serde::Deserialize;
 use std::fmt::Write as _;
 use toml::de::{DeTable, DeValue};
 
@@ -63,38 +64,66 @@ fn toml_value(v: toml::Value) -> Result<Value, ValidatorError> {
 }
 
 /// Find original byte positions in a TOML document, including arrays of tables.
-pub fn source_locations(text: &str) -> Result<HashMap<String, DataLocation>, ValidatorError> {
+pub fn source_locations(text: &str) -> Result<SourceLocations, ValidatorError> {
     let table = DeTable::parse(text).map_err(invalid)?;
-    let mut out = HashMap::new();
-    out.insert(String::new(), DataLocation { key: 0, value: 0 });
-    table_locations(table.get_ref(), &mut String::new(), &mut out);
-    Ok(out)
+    Ok(locations(table.get_ref()))
 }
 
-fn table_locations(
-    table: &DeTable<'_>,
-    path: &mut String,
-    out: &mut HashMap<String, DataLocation>,
-) {
+/// Read a TOML file and collect offsets before consuming the parsed table.
+pub fn unmarshal_with_locations(text: &str) -> Result<(Value, SourceLocations), ValidatorError> {
+    let table = DeTable::parse(text).map_err(invalid)?;
+    let positions = locations(table.get_ref());
+    let table = toml::Table::deserialize(toml::de::Deserializer::from(table)).map_err(invalid)?;
+    Ok((toml_value(toml::Value::Table(table))?, positions))
+}
+
+fn locations(table: &DeTable<'_>) -> SourceLocations {
+    let mut out = SourceLocations::default();
+    if let Some(key) = table.keys().next() {
+        let first = key.span().start;
+        out.insert(
+            String::new(),
+            DataLocation {
+                key: first,
+                value: first,
+            },
+        );
+    }
+    table_locations(table, &mut String::new(), &mut out);
+    out
+}
+
+fn table_locations(table: &DeTable<'_>, path: &mut String, out: &mut SourceLocations) {
     let parent = path.len();
     for (key, value) in table {
         rscue_core::diag::push_field(path, key.get_ref());
-        record_location(value, key.span().start, path, out);
+        record_location(value, Some(key.span().start), path, out);
         path.truncate(parent);
     }
 }
 
 fn record_location(
     value: &toml::Spanned<DeValue<'_>>,
-    key: usize,
+    key: Option<usize>,
     path: &mut String,
-    out: &mut HashMap<String, DataLocation>,
+    out: &mut SourceLocations,
 ) {
+    let mut start = value.span().start;
+    // A dotted key contributes a nested struct beginning at the next
+    // segment. An inline table already has an explicit opening brace.
+    if let DeValue::Table(table) = value.get_ref()
+        && let Some(key) = key
+        && start == key
+        && let Some(child) = table.keys().next()
+        && child.span().start > key
+    {
+        start = child.span().start;
+    }
     out.insert(
         path.clone(),
         DataLocation {
-            key,
-            value: value.span().start,
+            key: key.unwrap_or(start),
+            value: start,
         },
     );
     match value.get_ref() {
@@ -103,7 +132,7 @@ fn record_location(
             let parent = path.len();
             for (i, elem) in elements.iter().enumerate() {
                 let _ = write!(path, ".{i}");
-                record_location(elem, elem.span().start, path, out);
+                record_location(elem, None, path, out);
                 path.truncate(parent);
             }
         }

@@ -1,82 +1,22 @@
-//! Optional source mapping for already validated JSON/YAML input. The normal
-//! decoder is instantiated with a zero-sized recorder and retains no paths.
-use std::collections::HashMap;
-use std::fmt::Write;
+//! Source positions for YAML documents and aliases.
+use super::{MaterializedValue, ValidatorError, YamlParser};
+use crate::{SourceLocations, locations::Locations};
 
-use super::{ValidatorError, YamlParser};
-use rscue_core::diag::push_field;
-
-use rscue_core::encoding::DataLocation as Location;
+/// Decode one YAML document and preserve the byte positions of its fields.
+pub fn unmarshal_yaml_with_locations(
+    src: &str,
+) -> Result<(MaterializedValue, SourceLocations), ValidatorError> {
+    let mut parser = YamlParser::new(src, Locations::default());
+    let value = super::single_document(parser.parse_stream()?)?;
+    Ok((value, parser.records.documents.pop().unwrap_or_default()))
+}
 
 /// Returns a table of CUE diagnostic paths for each document in a YAML stream.
 /// Only explicit occurrences are recorded. An alias points to its own use site.
-pub fn source_locations(src: &str) -> Result<Vec<HashMap<String, Location>>, ValidatorError> {
+pub fn source_locations(src: &str) -> Result<Vec<SourceLocations>, ValidatorError> {
     let mut parser = YamlParser::new(src, Locations::default());
     parser.parse_stream()?;
     Ok(parser.records.documents)
-}
-
-pub(super) trait Record {
-    fn document(&mut self, _offset: usize) {}
-    fn key(&mut self, _key: &str, _offset: usize) {}
-    fn element(&mut self, _index: usize, _offset: usize) {}
-    fn value(&mut self, _src: &str, _offset: usize) {}
-    fn end(&mut self) {}
-}
-impl Record for () {}
-
-#[derive(Default)]
-struct Locations {
-    documents: Vec<HashMap<String, Location>>,
-    path: String,
-    parents: Vec<usize>,
-}
-
-impl Locations {
-    fn insert(&mut self, start: usize) {
-        self.documents.last_mut().expect("active document").insert(
-            self.path.clone(),
-            Location {
-                key: start,
-                value: start,
-            },
-        );
-    }
-}
-
-impl Record for Locations {
-    fn document(&mut self, offset: usize) {
-        debug_assert!(self.parents.is_empty() && self.path.is_empty());
-        self.documents.push(HashMap::new());
-        self.insert(offset);
-    }
-    fn key(&mut self, key: &str, offset: usize) {
-        self.parents.push(self.path.len());
-        push_field(&mut self.path, key);
-        self.insert(offset);
-    }
-    fn element(&mut self, index: usize, offset: usize) {
-        self.parents.push(self.path.len());
-        if !self.path.is_empty() {
-            self.path.push('.');
-        }
-        let _ = write!(self.path, "{index}");
-        self.insert(offset);
-    }
-    fn value(&mut self, src: &str, offset: usize) {
-        let start = src.len() - src[offset..].trim_start_matches([' ', '\t']).len();
-        let entry = self
-            .documents
-            .last_mut()
-            .expect("active document")
-            .get_mut(&self.path)
-            .expect("active value");
-        entry.value = start;
-    }
-    fn end(&mut self) {
-        self.path
-            .truncate(self.parents.pop().expect("paired location"));
-    }
 }
 
 #[cfg(test)]

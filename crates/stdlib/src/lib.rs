@@ -9,10 +9,12 @@
 pub mod go_time;
 pub mod helpers;
 pub mod json_fmt;
+mod locations;
 pub mod pkg;
 pub mod traits;
 pub mod yaml;
 
+pub use locations::SourceLocations;
 pub use rscue_core;
 
 pub use pkg::list::{is_sorted_with_comparator, sort_with_comparator};

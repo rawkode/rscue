@@ -209,7 +209,7 @@ impl Records<'_, '_> {
             }
             let (line, column) = original
                 .and_then(|source| {
-                    let locations = rscue_stdlib::yaml::source_locations(&source.source).ok()?;
+                    let locations = origins::source_locations(source.format, &source.source)?;
                     let offset = locations.get(doc)?.get(&relative)?.value;
                     Some(rscue_loader::syntax::line_column(&source.source, offset))
                 })
