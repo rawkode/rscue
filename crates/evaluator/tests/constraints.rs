@@ -519,3 +519,32 @@ fn embedded_selections_close_only_their_inherited_children() {
         );
     }
 }
+
+#[test]
+fn conditional_fields_are_specific_to_the_selected_disjunct() {
+    for arms in [
+        r#"{kind:"a"} | *{kind:"b"}"#,
+        r#"*{kind:"b"} | {kind:"a"}"#,
+        r#"_a | *_b"#,
+    ] {
+        let base = format!(
+            r#"_a: {{kind:"a"}}
+            _b: {{kind:"b"}}
+            value: {{
+                kind: *"a" | "b"
+                {arms}
+                if kind == "a" {{a: true}}
+                if kind == "b" {{b: kind + "!"}}
+            }}"#
+        );
+        assert_eq!(export(&base)["value"], json!({"kind":"b","b":"b!"}));
+        assert_eq!(
+            export(&format!("{base}\nvalue: kind: \"a\""))["value"],
+            json!({"kind":"a","a":true})
+        );
+        assert_eq!(
+            export(&base.replace("b: kind + \"!\"", "b: _|_"))["value"],
+            json!({"kind":"a","a":true})
+        );
+    }
+}

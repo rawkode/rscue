@@ -3032,9 +3032,21 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                     let encloses = c.span.file == expr_span.file
                         && c.span.start <= expr_span.start
                         && c.span.end >= expr_span.end;
-                    if c.span != Span::dummy() && c.span != expr_span && !encloses {
+                    let site = if c.span != Span::dummy() && c.span != expr_span && !encloses {
+                        Some(c.span)
+                    } else if state.arena.vertex(id).is_explicit_unify
+                        && matches!(
+                            state.hir.expr(*eid),
+                            HirExpr::Ref { .. } | HirExpr::Selector { .. }
+                        )
+                    {
+                        Some(expr_span)
+                    } else {
+                        None
+                    };
+                    if let Some(site) = site {
                         for r in &mut recipes[before_r..] {
-                            r.3 = c.span;
+                            r.3 = site;
                             r.5 = true;
                         }
                     }
@@ -3172,11 +3184,12 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
             )
         })
     {
-        eval_struct_recipes_with_caller_envs(
+        expand_struct(
             id,
             &recipes,
             &extra_vals,
             &recipe_caller_envs,
+            &[],
             span,
             state,
             unifier,
@@ -3326,11 +3339,12 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
         state.arena.vertex_mut(struct_vid).is_explicit_unify =
             state.arena.vertex(id).is_explicit_unify;
         state.arena.vertex_mut(struct_vid).ref_span = state.arena.vertex(id).ref_span;
-        eval_struct_recipes_with_caller_envs(
+        expand_struct(
             struct_vid,
             &recipes,
             &[],
             &recipe_caller_envs,
+            &[],
             span,
             state,
             unifier,
@@ -4242,11 +4256,12 @@ pub(crate) fn eval_struct_recipes_with_caller_env<R, B, C, CD, DR>(
     DR: DefaultResolver,
 {
     let envs = vec![caller_env; recipes.len()];
-    eval_struct_recipes_with_caller_envs(
+    expand_struct(
         target_vid,
         recipes,
         extra_struct_vals,
         &envs,
+        &[],
         span,
         state,
         unifier,
@@ -4257,12 +4272,15 @@ pub(crate) fn eval_struct_recipes_with_caller_env<R, B, C, CD, DR>(
     );
 }
 
+/// Selections belong to one expansion. An index distinguishes repeated
+/// embeddings of the same expression, for example in different loop iterations.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
+fn expand_struct<R, B, C, CD, DR>(
     target_vid: VertexId,
     recipes: &[(HirStructId, EnvId, CloseMode, Span, bool, bool)],
     extra_struct_vals: &[VertexId],
     caller_envs: &[Option<EnvId>],
+    selections: &[(usize, VertexId)],
     span: Span,
     state: &mut EngineState<'_, R>,
     unifier: &dyn Unifier,
@@ -4330,6 +4348,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
 
     let target_ref_span = state.arena.vertex(target_vid).ref_span;
     let target_is_explicit = state.arena.vertex(target_vid).is_explicit_unify;
+    let mut single_site = None;
     for (idx, &(sid, parent_env, cm, r_span, is_emb, force_ref)) in recipes.iter().enumerate() {
         let prev_cs = match &state.arena.vertex(target_vid).value {
             VertexValue::Struct(s) => s.closed_sets.len(),
@@ -4348,6 +4367,9 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
         } else {
             None
         };
+        if recipes.len() == 1 {
+            single_site = eff_ref_span;
+        }
         install_hir_struct(
             target_vid,
             sid,
@@ -4427,6 +4449,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
     let mut deferred_embedding = None;
     let mut embedded_scalars: Vec<VertexValue> = Vec::new();
     struct DisjunctionSplit {
+        embedding: usize,
         expr: HirExprId,
         branches: Vec<(bool, VertexId)>,
         has_default: bool,
@@ -4448,6 +4471,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
     let mut seen_embs: SmallVec<[SeenEmb; 8]> = SmallVec::new();
     let mut closed_cycles: SmallVec<[(usize, usize); 1]> = SmallVec::new();
 
+    let mut branch_conditions = false;
     for _pass in 0..32 {
         let mut progress = false;
 
@@ -4756,17 +4780,23 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                     }
                 }
             }
-            let emb_vid = eval_expr_with_policies(
-                emb.expr,
-                emb.env,
-                emb.close_mode,
-                state,
-                unifier,
-                bound_checker,
-                closedness,
-                cycle_detector,
-                default_resolver,
-            );
+            let emb_vid = if let Some((_, branch)) =
+                selections.iter().find(|(index, _)| *index == emb_idx - 1)
+            {
+                *branch
+            } else {
+                eval_expr_with_policies(
+                    emb.expr,
+                    emb.env,
+                    emb.close_mode,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                )
+            };
             let emb_val = state.arena.vertex(emb_vid).value.clone();
             match emb_val {
                 VertexValue::Struct(mut sdata) => {
@@ -4850,6 +4880,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                     let branch_ids: Vec<(bool, VertexId)> =
                         disj.variants.iter().map(|b| (b.is_default, b.vertex)).collect();
                     disjunction_splits.push(DisjunctionSplit {
+                        embedding: emb_idx - 1,
                         expr: emb.expr,
                         branches: branch_ids,
                         has_default: disj.has_marked_default,
@@ -4883,6 +4914,14 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                     }
                 }
             }
+        }
+
+        // Conditions must see each branch's fields, including defaults
+        // overridden by the chosen arm. Evaluating them against the shared
+        // prefix can suppress a yield or leak it into a sibling alternative.
+        if selections.is_empty() && !disjunction_splits.is_empty() && comp_done.contains(&false) {
+            branch_conditions = true;
+            break;
         }
 
         // 2. Resolve dynamic fields
@@ -5185,7 +5224,8 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
         // With no additional constraints the embedding already has the
         // correct alternatives. Reattaching the parent to each child would
         // replay all siblings on the next intersection.
-        if disjunction_splits.len() == 1
+        if !branch_conditions
+            && disjunction_splits.len() == 1
             && base_st.fields.is_empty()
             && base_st.attrs.is_empty()
             && base_st.patterns.is_empty()
@@ -5411,6 +5451,39 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
         let branch_vertices: Vec<(bool, VertexId)> = current_branches
             .into_iter()
             .map(|(mut st, is_def, chosen)| {
+                if branch_conditions {
+                    let selected: SmallVec<[(usize, VertexId); 2]> = disjunction_splits
+                        .iter()
+                        .zip(chosen.iter())
+                        .map(|(split, &branch)| (split.embedding, branch))
+                        .collect();
+                    let candidate = state.arena.alloc_vertex(Vertex::new(span));
+                    expand_struct(
+                        candidate,
+                        recipes,
+                        extra_struct_vals,
+                        caller_envs,
+                        &selected,
+                        span,
+                        state,
+                        unifier,
+                        bound_checker,
+                        closedness,
+                        cycle_detector,
+                        default_resolver,
+                    );
+                    materialize_regular_for_disjunction(
+                        candidate,
+                        0,
+                        state,
+                        unifier,
+                        bound_checker,
+                        closedness,
+                        cycle_detector,
+                        default_resolver,
+                    );
+                    return (is_def, candidate);
+                }
                 // The scalar is already the result of choosing a branch.
                 // Replaying the enclosing recipe here would re-enter the
                 // same disjunction on every subsequent unification.
@@ -5671,6 +5744,15 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                         labels,
                     });
                 }
+            }
+        }
+        // References in an explicit unification give the nested fields
+        // one source site. Their conditional declarations are peers and
+        // computed labels at that site follow the static fields.
+        if let Some(site) = single_site {
+            for chain in &mut st.field_chains {
+                chain.file = site.file;
+                chain.pos = site.start;
             }
         }
         let _ = has_for_dyn;
