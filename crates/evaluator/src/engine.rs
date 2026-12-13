@@ -3766,7 +3766,9 @@ where
             if let CloseMode::RecursiveClosed { allow_embedding_siblings } = close_mode {
                 let mut pending: SmallVec<[HirExprId; 4]> = smallvec::smallvec![rhs, lhs];
                 let mut local_literals: SmallVec<[usize; 4]> = SmallVec::new();
+                let mut refines_definition = false;
                 while let Some(operand) = pending.pop() {
+                    refines_definition |= is_definition_reference(operand, state.hir);
                     let mode = match state.hir.expr(operand) {
                         HirExpr::Binary {
                             op: HirBinaryOp::And,
@@ -3825,15 +3827,16 @@ where
                     extra_vals.truncate(before_e);
                     return false;
                 }
-                if recipes[before_r..]
+                if refines_definition || recipes[before_r..]
                     .iter()
                     .any(|recipe| state.hir.hir_struct(recipe.0).has_ellipsis)
                     || extra_vals[before_e..].iter().any(|&vid| {
                         matches!(&state.arena.vertex(vid).value, VertexValue::Struct(st) if st.has_ellipsis)
                     })
                 {
-                    // The ellipsis opens the definition's own conjuncts at this level.
-                    // Each referenced definition and nested field retains its own closedness.
+                    // A refinement describes only its own fields. The referenced
+                    // definition still enforces its independent closed set. A
+                    // local ellipsis also opens this level without opening children.
                     for index in local_literals {
                         recipes[index].2 = CloseMode::InheritedChildren { allow_embedding_siblings };
                     }
@@ -4295,21 +4298,18 @@ fn has_definition_operand(c: &Conjunct, hir: &HirArena) -> bool {
     };
     let mut pending: SmallVec<[HirExprId; 4]> = smallvec::smallvec![root];
     while let Some(expr) = pending.pop() {
-        match hir.expr(expr) {
-            HirExpr::Ref {
-                reference: ResolvedRef::Field { label, .. },
-                ..
-            } if label.is_definition() => return true,
-            HirExpr::Binary {
-                op: HirBinaryOp::And,
-                lhs,
-                rhs,
-                ..
-            } => {
-                pending.push(*rhs);
-                pending.push(*lhs);
-            }
-            _ => {}
+        if is_definition_reference(expr, hir) {
+            return true;
+        }
+        if let HirExpr::Binary {
+            op: HirBinaryOp::And,
+            lhs,
+            rhs,
+            ..
+        } = hir.expr(expr)
+        {
+            pending.push(*rhs);
+            pending.push(*lhs);
         }
     }
     false
@@ -7139,6 +7139,31 @@ fn apply_patterns_with_policies<R, B, C, CD, DR>(
     }
 }
 
+/// A refinement and its base are installed on the same vertex. Their
+/// children may come from different files or pass through an embedding.
+/// Only the refinement inherits the base's labels, never the reverse.
+fn refines_enclosing_definition(mut local: EnvId, mut base: EnvId, arena: &EvalArena) -> bool {
+    while local != base {
+        let lhs = arena.env(local);
+        let rhs = arena.env(base);
+        if lhs.vertex.is_none() || lhs.vertex != rhs.vertex {
+            return false;
+        }
+        if matches!(lhs.close_mode, CloseMode::InheritedChildren { .. })
+            && rhs.close_mode.is_closed()
+        {
+            return true;
+        }
+        if !lhs.close_mode.is_inherited_closed() || !rhs.close_mode.is_inherited_closed() {
+            break;
+        }
+        let (Some(l), Some(r)) = (lhs.parent, rhs.parent) else { break };
+        local=l;
+        base=r;
+    }
+    false
+}
+
 #[allow(clippy::too_many_arguments)]
 fn check_struct_closedness_with_policies<R, B, C, CD, DR>(
     st: &mut StructData,
@@ -7190,12 +7215,16 @@ fn check_struct_closedness_with_policies<R, B, C, CD, DR>(
             && let Some(de) = cs.def_env
         {
             for sib in &snapshot {
+                let base = sib.from_enclosing_def && sib.def_env.is_some_and(|other| {
+                    refines_enclosing_definition(de, other, &state.arena)
+                });
                 // An open child from an independent definition cannot
                 // grant new labels to this closed child.
-                if sib.is_open && sib.from_enclosing_def && sib.def_env != Some(de) {
+                if !base && sib.is_open && sib.from_enclosing_def && sib.def_env != Some(de) {
                     continue;
                 }
-                if sib.conjunct_env == Some(de)
+                if base
+                    || sib.conjunct_env == Some(de)
                     || (cs.conjunct_env.is_some() && sib.conjunct_env == cs.conjunct_env)
                     || cs.closed_group.is_some_and(|cg| {
                         sib.closed_group == Some(cg) || sib.parent_groups.contains(&cg)
@@ -7224,7 +7253,8 @@ fn check_struct_closedness_with_policies<R, B, C, CD, DR>(
                     cs.patterns.extend(sib.patterns.iter().copied());
                     // Disjunction splitting also sets is_open temporarily.
                     // Only a real ellipsis can open another declaration.
-                    cs.is_open |= st.has_ellipsis && sib.is_open && !sib.from_enclosing_def;
+                    cs.is_open |=
+                        st.has_ellipsis && sib.is_open && (base || !sib.from_enclosing_def);
                 }
             }
         }

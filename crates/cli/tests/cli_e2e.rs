@@ -1963,3 +1963,48 @@ m: {n: x, o: n}
     assert!(text.contains("// x.a: conflicting values"), "{text}");
     assert!(text.contains("// z.b: incomplete value string"), "{text}");
 }
+
+#[test]
+fn an_embedded_refinement_keeps_the_imported_definition_boundaries() {
+    let dir = FixtureDir::new("refinement");
+    dir.write(
+        "cue.mod/module.cue",
+        "module: \"example.org/shop\"\nlanguage: version: \"v0.18.0\"\n",
+    );
+    dir.write(
+        "api/base.cue",
+        r#"package api
+#Base: {revision: 2, metadata: {id: 7}, labels: {type: "t", ...}, value: _}
+"#,
+    );
+    for refinement in [
+        "#Spec: api.#Base & {metadata: {}, labels: {}, value: {}}",
+        "#Spec: {metadata: {}, labels: {}, value: {}}\n#Spec: api.#Base",
+    ] {
+        let check = |extra: &str| {
+            dir.write("spec.cue", &format!(
+                "import \"example.org/shop/api\"\n{refinement}\nresult: {{#Spec}} & {{labels: {{x: 1}}, {extra}}}\n"
+            ));
+            run_rscue(dir.path(), &["export", "spec.cue", "-e", "result"])
+        };
+        let out = check("");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
+            serde_json::json!({
+                "revision": 2, "metadata": {"id": 7}, "labels": {"type": "t", "x": 1}, "value": {}
+            })
+        );
+        for extra in ["bad: 1", "metadata: {bad: 1}", "value: {bad: 1}"] {
+            let out = check(extra);
+            assert!(!out.status.success(), "{refinement}: {extra}");
+            let message = String::from_utf8_lossy(&out.stderr);
+            assert!(message.contains("bad: field not allowed"), "{message}");
+            assert!(!message.contains("id: field not allowed"), "{message}");
+        }
+    }
+}
