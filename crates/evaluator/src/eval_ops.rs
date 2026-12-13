@@ -9,15 +9,15 @@ pub(crate) use inline::InlineSelection;
 use std::sync::Arc;
 
 use rscue_core::{
-    BottomKind, BoundOp, CueFloat, CueInt, CueNumber, CueNumericOps, Interner, LabelId,
-    LabelKind, NumericOps, Span, Spanned, parse_cue_float, parse_cue_int,
+    BottomKind, BoundOp, CueFloat, CueInt, CueNumber, CueNumericOps, Interner, LabelId, LabelKind,
+    NumericOps, Span, Spanned, parse_cue_float, parse_cue_int,
 };
 use rscue_hir::{
     HirArena, HirBinaryOp, HirClause, HirComprehensionId, HirExpr, HirExprId, HirInterpPart,
     HirStructId, HirUnaryOp, ResolvedRef, ScopeKind, UniverseSymbol,
 };
-use rscue_stdlib::{BuiltinMode, StdlibMember, StdlibRegistry};
 use rscue_parser::FieldConstraint;
+use rscue_stdlib::{BuiltinMode, StdlibMember, StdlibRegistry};
 use smallvec::SmallVec;
 
 use crate::engine::{
@@ -333,10 +333,13 @@ where
                     );
                 }
             }
-            if label.is_definition() && let Some(closed) = close_implicit_list(res, span, &mut state.arena) {
+            if label.is_definition()
+                && let Some(closed) = close_implicit_list(res, span, &mut state.arena)
+            {
                 return closed;
             }
-            if label.is_definition() && matches!(state.arena.vertex(res).value, VertexValue::Struct(_))
+            if label.is_definition()
+                && matches!(state.arena.vertex(res).value, VertexValue::Struct(_))
             {
                 let is_pkg_base = matches!(
                     state.arena.vertex(base_vid).value,
@@ -749,7 +752,9 @@ where
                 cycle_detector,
                 default_resolver,
             );
-            if label.is_definition() && let Some(closed) = close_implicit_list(res, span, &mut state.arena) {
+            if label.is_definition()
+                && let Some(closed) = close_implicit_list(res, span, &mut state.arena)
+            {
                 return closed;
             }
             let has_evaluating_field = match &state.arena.vertex(res).value {
@@ -1638,8 +1643,14 @@ fn format_cue_float_interp(f: &rscue_core::CueFloat) -> String {
 
 // A reference to #D closes its implicit list tail without changing the
 // original vertex. Explicit ellipses continue to admit typed elements.
-fn close_implicit_list(vid: VertexId, span: Span, arena: &mut crate::graph::EvalArena) -> Option<VertexId> {
-    let VertexValue::List(list) = &arena.vertex(vid).value else { return None };
+fn close_implicit_list(
+    vid: VertexId,
+    span: Span,
+    arena: &mut crate::graph::EvalArena,
+) -> Option<VertexId> {
+    let VertexValue::List(list) = &arena.vertex(vid).value else {
+        return None;
+    };
     if !list.is_open || list.open_elem.is_some() {
         return None;
     }
@@ -2136,9 +2147,9 @@ where
                 open_elem: None,
                 validators: SmallVec::new(),
             }),
-            VertexValue::Bytes {concrete: Some(b), ..} if hi <= b.len() => {
-                VertexValue::bytes(&b[lo..hi])
-            }
+            VertexValue::Bytes {
+                concrete: Some(b), ..
+            } if hi <= b.len() => VertexValue::bytes(&b[lo..hi]),
             VertexValue::Bottom(b) => VertexValue::Bottom(b.clone()),
             _ => VertexValue::bottom(BottomKind::Incomplete, "non-concrete slice subject", span),
         }
@@ -2185,9 +2196,12 @@ where
             sym @ (UniverseSymbol::CloseAll | UniverseSymbol::Reclose),
         )) => match crate::engine::closing::argument_mode(sym, &arg_exprs, state.hir) {
             Ok(mode) => mode,
-            Err(message) => return state.arena.alloc_val(
-                VertexValue::bottom(BottomKind::EvalError, message, span), span,
-            ),
+            Err(message) => {
+                return state.arena.alloc_val(
+                    VertexValue::bottom(BottomKind::EvalError, message, span),
+                    span,
+                );
+            }
         },
         _ => CloseMode::Open,
     };
@@ -2444,8 +2458,7 @@ where
                     span,
                 );
             }
-            let list_val =
-                operand_value(arg_vids[0], &state.arena).clone();
+            let list_val = operand_value(arg_vids[0], &state.arena).clone();
             if let VertexValue::Bottom(b) = list_val {
                 return state.arena.alloc_val(VertexValue::Bottom(b), span);
             }
@@ -2510,8 +2523,7 @@ where
                     span,
                 );
             }
-            let list_val =
-                operand_value(arg_vids[0], &state.arena).clone();
+            let list_val = operand_value(arg_vids[0], &state.arena).clone();
             if let VertexValue::Bottom(b) = list_val {
                 return state.arena.alloc_val(VertexValue::Bottom(b), span);
             }
@@ -2604,17 +2616,17 @@ where
                 // Avoid building an owned view of every child (including the
                 // active field itself) just to count visible fields or items.
                 let count = match operand_value(*subject, &state.arena) {
-                        VertexValue::Struct(st) => Some(
-                            st.fields
-                                .iter()
-                                .filter(|f| {
-                                    f.label.is_regular() && f.constraint == FieldConstraint::None
-                                })
-                                .count(),
-                        ),
-                        VertexValue::List(list) => Some(list.elems.len()),
-                        _ => None,
-                    };
+                    VertexValue::Struct(st) => Some(
+                        st.fields
+                            .iter()
+                            .filter(|f| {
+                                f.label.is_regular() && f.constraint == FieldConstraint::None
+                            })
+                            .count(),
+                    ),
+                    VertexValue::List(list) => Some(list.elems.len()),
+                    _ => None,
+                };
                 if let Some(count) = count {
                     return state
                         .arena
@@ -2797,10 +2809,20 @@ where
     // Comparisons need concrete regular children, including for a bare bound
     // which is later frozen and reused by a validator.
     if matches!(op, BoundOp::Eq | BoundOp::Ne)
-        && matches!(state.arena.vertex(rhs_vid).value, VertexValue::Struct(_) | VertexValue::List(_))
+        && matches!(
+            state.arena.vertex(rhs_vid).value,
+            VertexValue::Struct(_) | VertexValue::List(_)
+        )
     {
         materialize_regular_for_disjunction(
-            rhs_vid, 0, state, unifier, bound_checker, closedness, cycle_detector, default_resolver,
+            rhs_vid,
+            0,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
         );
     }
     let rhs_val = operand_value(rhs_vid, &state.arena).clone();
@@ -3263,12 +3285,29 @@ where
                 ),
             }
         }
-        HirBinaryOp::Add if matches!((&lval, &rval), (VertexValue::List(_), VertexValue::List(_))) => {
+        HirBinaryOp::Add
+            if matches!((&lval, &rval), (VertexValue::List(_), VertexValue::List(_))) =>
+        {
             list_arithmetic(op, &lval, &rval, span, &state.arena, state.hir.interner())
         }
-        HirBinaryOp::Mul if matches!((&lval, &rval),
-            (VertexValue::List(_), VertexValue::Int { concrete: Some(_), .. })
-            | (VertexValue::Int { concrete: Some(_), .. }, VertexValue::List(_))) => {
+        HirBinaryOp::Mul
+            if matches!(
+                (&lval, &rval),
+                (
+                    VertexValue::List(_),
+                    VertexValue::Int {
+                        concrete: Some(_),
+                        ..
+                    }
+                ) | (
+                    VertexValue::Int {
+                        concrete: Some(_),
+                        ..
+                    },
+                    VertexValue::List(_)
+                )
+            ) =>
+        {
             list_arithmetic(op, &lval, &rval, span, &state.arena, state.hir.interner())
         }
         HirBinaryOp::Add => eval_add(&lval, &rval, &ops, span),
@@ -4038,8 +4077,7 @@ where
                 cycle_detector,
                 default_resolver,
             );
-            let src_val =
-                operand_value(src_vid, &state.arena).clone();
+            let src_val = operand_value(src_vid, &state.arena).clone();
             match src_val {
                 VertexValue::Bottom(b) => {
                     if in_try && b.optional_miss {
@@ -4189,8 +4227,7 @@ where
                 cycle_detector,
                 default_resolver,
             );
-            let cval =
-                operand_value(cond_vid, &state.arena).clone();
+            let cval = operand_value(cond_vid, &state.arena).clone();
             match cval {
                 VertexValue::Bool(Some(true)) => expand_clauses_rec(
                     clauses,

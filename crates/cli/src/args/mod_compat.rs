@@ -5,12 +5,12 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use rscue_core::rawarg;
-use rscue_loader::module::go_quote;
 use rscue_loader::modedit::ModuleEdit;
+use rscue_loader::module::go_quote;
 
 use super::{
     Cli, Command, ModArgs, ModCommand, ModEditArgs, ModGetArgs, ModInitArgs, ModMirrorArgs,
-    ModPublishArgs, ModRegistryArgs, ModRenameArgs, ModUpgradeArgs, ModResolveArgs, ModTidyArgs,
+    ModPublishArgs, ModRegistryArgs, ModRenameArgs, ModResolveArgs, ModTidyArgs, ModUpgradeArgs,
 };
 
 pub(crate) struct ModInvocation {
@@ -80,7 +80,13 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
         return Err((1, "requires at least 1 arg(s), only received 0\n".into()));
     }
     if command == "registry" && flags.positional.len() > 1 {
-        return Err((1, format!("accepts at most 1 arg(s), received {}\n", flags.positional.len())));
+        return Err((
+            1,
+            format!(
+                "accepts at most 1 arg(s), received {}\n",
+                flags.positional.len()
+            ),
+        ));
     }
     let exact_args = match command {
         "edit" | "fix" => Some(0),
@@ -172,8 +178,10 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
 }
 
 /// Subcommands whose help text is ported.
-const HELP_COMMANDS: [&str; 11] =
-    ["edit", "fix", "get", "init", "mirror", "publish", "registry", "rename", "resolve", "tidy", "upgrade"];
+const HELP_COMMANDS: [&str; 11] = [
+    "edit", "fix", "get", "init", "mirror", "publish", "registry", "rename", "resolve", "tidy",
+    "upgrade",
+];
 
 /// `cue help mod [command]`: Cobra's help command, which prints a command's help without
 /// the `-h` flag line, and reports an unknown topic with the nearest command's usage.
@@ -697,7 +705,8 @@ Flags:
 "#,
             "",
         ),
-        "registry" => (r#"This command starts an OCI-compliant server that stores all its
+        "registry" => (
+            r#"This command starts an OCI-compliant server that stores all its
 contents in memory. It can serve as a scratch CUE modules registry
 for use in testing.
 
@@ -716,8 +725,11 @@ Usage:
 
 Flags:
   -h, --help[=true|false]   help for registry
-"#, ""),
-        "rename" => (r#"Rename changes the name of the current module,
+"#,
+            "",
+        ),
+        "rename" => (
+            r#"Rename changes the name of the current module,
 updating import statements in source files as required.
 
 Usage:
@@ -725,8 +737,11 @@ Usage:
 
 Flags:
   -h, --help[=true|false]   help for rename
-"#, ""),
-        "upgrade" => (r#"Upgrade moves the module to language version <version>: it rewrites the
+"#,
+            "",
+        ),
+        "upgrade" => (
+            r#"Upgrade moves the module to language version <version>: it rewrites the
 module's files for the syntax and semantics of that version, and then
 records the version in cue.mod/module.cue.
 
@@ -782,7 +797,9 @@ Usage:
 Flags:
   -f, --force[=true|false]   write the files that converted and bump the version even when some file could not be converted
   -h, --help[=true|false]    help for upgrade
-"#, ""),
+"#,
+            "",
+        ),
         "resolve" => (
             r#"This command prints information about how a given
 module path will resolve to an actual registry in the

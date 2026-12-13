@@ -207,7 +207,9 @@ where
         Ok(code) => code,
         Err(CliError::Reported { .. }) => 1,
         Err(CliError::Plain(message))
-        | Err(CliError::Eval(rscue_evaluator::EvalError::InvalidTag { reason: message, .. })) => {
+        | Err(CliError::Eval(rscue_evaluator::EvalError::InvalidTag {
+            reason: message, ..
+        })) => {
             let message = error::relative_module_locations(&message, &ctx.work_dir);
             let _ = ctx.stderr.write_str(&format!("{message}\n"));
             let _ = ctx.stderr.flush();

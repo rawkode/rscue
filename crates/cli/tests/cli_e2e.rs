@@ -98,12 +98,19 @@ inc: int
         dir.path(),
         &["eval", "-t", "env=prod", "-t", "enable", "-T"],
     );
-    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let s = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(s, format!(
-        "a:       1\nb:       \"hello\"\nenv:     \"prod\"\nos:      \"{}\"\nflagTag: true\n#Def: x: string\ninc: int\n",
-        std::env::consts::OS,
-    ));
+    assert_eq!(
+        s,
+        format!(
+            "a:       1\nb:       \"hello\"\nenv:     \"prod\"\nos:      \"{}\"\nflagTag: true\n#Def: x: string\ninc: int\n",
+            std::env::consts::OS,
+        )
+    );
     assert!(!s.contains("_hidden:"), "stdout: {s}");
     assert!(!s.contains("opt?:"), "stdout: {s}");
     assert!(!s.contains("@tag"), "stdout: {s}");
@@ -612,10 +619,15 @@ fn composite_conflicts_show_the_data_literal_without_evaluating_more_fields() {
     };
     let schema = "v: {x: bool} & _ @embed(file=data.json)";
     let data = r#"{"x":{"a.b":[1,true], "_meta":{"name":"api"}}}"#;
-    assert_eq!(check(schema, data),
-        "v.x: conflicting values bool and {\"a.b\":[1,true],\"_meta\":{name:\"api\"}} (mismatched types bool and struct):\n    ./z.cue:4:8\n    data.json:1:6\n");
     assert_eq!(
-        check("v: _ @embed(file=data.json)\nv: x: bool", r#"{"x":[{"a":1}]}"#),
+        check(schema, data),
+        "v.x: conflicting values bool and {\"a.b\":[1,true],\"_meta\":{name:\"api\"}} (mismatched types bool and struct):\n    ./z.cue:4:8\n    data.json:1:6\n"
+    );
+    assert_eq!(
+        check(
+            "v: _ @embed(file=data.json)\nv: x: bool",
+            r#"{"x":[{"a":1}]}"#
+        ),
         "v.x: conflicting values [{a:1}] and bool (mismatched types list and bool):\n    ./z.cue:5:7\n    data.json:1:6\n"
     );
     let large = format!(r#"{{"x":{{"long":"{}"}}}}"#, "x".repeat(4096));
@@ -845,9 +857,16 @@ fn failed_late_export_leaves_destination_untouched() {
 #[test]
 fn match_if_checks_only_the_selected_schema_without_adding_fields() {
     let dir = FixtureDir::new("match-if");
-    dir.write("main.cue", include_str!("fixtures/differential/match_if.cue"));
+    dir.write(
+        "main.cue",
+        include_str!("fixtures/differential/match_if.cue"),
+    );
     let out = run_rscue(dir.path(), &["export", "main.cue"]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(json["result"]["unchanged"], serde_json::json!({}));
     for expr in [
@@ -862,10 +881,16 @@ fn match_if_checks_only_the_selected_schema_without_adding_fields() {
         dir.write("main.cue", &format!("v: {expr}"));
         let out = run_rscue(dir.path(), &["export", "main.cue"]);
         assert!(!out.status.success(), "{expr}");
-        assert!(String::from_utf8_lossy(&out.stderr).contains("matchIf"), "{expr}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("matchIf"),
+            "{expr}"
+        );
     }
     dir.write("main.cue", "#Row: {port: matchIf(int, >0, string)}");
-    dir.write("data.jsonl", "{\"port\":80}\n{\"port\":\"http\"}\n{\"port\":0}\n");
+    dir.write(
+        "data.jsonl",
+        "{\"port\":80}\n{\"port\":\"http\"}\n{\"port\":0}\n",
+    );
     let out = run_rscue(dir.path(), &["vet", "-d", "#Row", "main.cue", "data.jsonl"]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("matchIf"));
@@ -874,8 +899,14 @@ fn match_if_checks_only_the_selected_schema_without_adding_fields() {
 #[test]
 fn tags_are_checked_against_build_conditions_and_injection_sites() {
     let dir = FixtureDir::new("tag-use");
-    dir.write("main.cue", "package app\nenv: string @tag(env,short=prod|dev)\nx: 1\n");
-    dir.write("excluded.cue", "@if(!disabled && other)\npackage app\nflag: true\n");
+    dir.write(
+        "main.cue",
+        "package app\nenv: string @tag(env,short=prod|dev)\nx: 1\n",
+    );
+    dir.write(
+        "excluded.cue",
+        "@if(!disabled && other)\npackage app\nflag: true\n",
+    );
     for flags in [
         &["-t", "prod", "-t", "disabled"][..],
         &["-t", "env=qa", "-t", "other", "-t", "disabled"],
@@ -883,7 +914,11 @@ fn tags_are_checked_against_build_conditions_and_injection_sites() {
         let mut args = vec!["export", "-e", "x"];
         args.extend_from_slice(flags);
         let output = run_rscue(dir.path(), &args);
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         assert_eq!(output.stdout, b"1\n");
     }
     for (tag, error) in [
@@ -925,15 +960,26 @@ fn equality_bounds_require_values_and_compare_regular_fields() {
 #[test]
 fn compiled_validator_preserves_equality_bounds_across_documents() {
     let dir = FixtureDir::new("compiled-eq");
-    dir.write("schema.cue", "@experiment(structcmp)\n#Row: {x: =={a: 2}}\n");
+    dir.write(
+        "schema.cue",
+        "@experiment(structcmp)\n#Row: {x: =={a: 2}}\n",
+    );
     dir.write("rows.jsonl", "{\"x\":{\"a\":2}}\n{\"x\":{\"a\":2}}\n");
-    let vet = || run_rscue(dir.path(), &["vet", "schema.cue", "-d", "#Row", "rows.jsonl"]);
+    let vet = || {
+        run_rscue(
+            dir.path(),
+            &["vet", "schema.cue", "-d", "#Row", "rows.jsonl"],
+        )
+    };
     let ok = vet();
     assert!(ok.status.success(), "{ok:?}");
     dir.write("rows.jsonl", "{\"x\":{\"a\":2}}\n{\"x\":{\"a\":3}}\n");
     let err = vet();
     assert!(!err.status.success(), "{err:?}");
-    assert!(String::from_utf8_lossy(&err.stderr).contains("=="), "{err:?}");
+    assert!(
+        String::from_utf8_lossy(&err.stderr).contains("=="),
+        "{err:?}"
+    );
 }
 
 #[test]
@@ -958,27 +1004,39 @@ fn list_experiment_respects_definition_boundaries_and_typed_tails() {
     dir.write("in.cue", "#: [1, 2]\nx: #[0]\ny: #[1:]\n");
     let out = run_rscue(dir.path(), &["export", "in.cue"]);
     assert!(out.status.success(), "{out:?}");
-    assert_eq!(serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
-        serde_json::json!({"x": 1, "y": [2]}));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
+        serde_json::json!({"x": 1, "y": [2]})
+    );
 }
 
 #[test]
 fn composite_validators_wait_for_data_and_recheck_every_merge() {
     let dir = FixtureDir::new("deferred-validator");
-    dir.write("schema.cue", r#"
+    dir.write(
+        "schema.cue",
+        r#"
         #S: matchIf({kind: "a", ...}, {x!: int, ...}, {x!: string, ...}) & {
             kind!: string
             x!: matchN(1, [int & >0, string])
         }
         #T: matchN(1, [{a!: int, ...}]) & {a?: int, ...}
-    "#);
+    "#,
+    );
     for data in [r#"{"kind":"a","x":1}"#, r#"{"kind":"b","x":"ok"}"#] {
         dir.write("data.json", data);
         let out = run_rscue(dir.path(), &["vet", "-d", "#S", "schema.cue", "data.json"]);
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
     dir.write("data.jsonl", "{\"a\":1}\n{}\n");
-    let out = run_rscue(dir.path(), &["vet", "-c", "-d", "#T", "schema.cue", "data.jsonl"]);
+    let out = run_rscue(
+        dir.path(),
+        &["vet", "-c", "-d", "#T", "schema.cue", "data.jsonl"],
+    );
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("0 matched"));
     for input in [
@@ -1020,16 +1078,25 @@ fn shared_labels_keep_the_ordering_edges_of_every_input_file() {
 #[test]
 fn eval_aligns_adjacent_fields_and_compacts_nested_structs() {
     let dir = FixtureDir::new("eval-layout");
-    dir.write("in.cue", r#"a: 1
+    dir.write(
+        "in.cue",
+        r#"a: 1
 "á-á": *"x" | "y"
 x: {omit?: int, name: "one"}
 yy: n: "two"
 items: [{a:1}, {a:2, b:3}]
 nested: {a: 1, larger: 2}
-"#);
+"#,
+    );
     let out = run_rscue(dir.path(), &["eval", "in.cue"]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(String::from_utf8_lossy(&out.stdout), r#"a:     1
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        r#"a:     1
 "á-á": "x"
 x: name: "one"
 yy: n:   "two"
@@ -1043,7 +1110,8 @@ nested: {
     a:      1
     larger: 2
 }
-"#);
+"#
+    );
 }
 
 #[test]

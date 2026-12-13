@@ -482,7 +482,7 @@ pub struct ImportArgs {
     #[arg(long)]
     pub dry_run: bool,
     /// Select directory inputs by extension.
-    #[arg(long="ext")]
+    #[arg(long = "ext")]
     pub extensions: Vec<String>,
     /// Write separate files for individual records.
     #[arg(long)]
@@ -504,7 +504,7 @@ pub struct GetArgs {
     pub command: GetLanguage,
 }
 
-#[derive(Clone,Debug,PartialEq,Eq,Subcommand)]
+#[derive(Clone, Debug, PartialEq, Eq, Subcommand)]
 pub enum GetLanguage {
     /// Generate version packages from Kubernetes CustomResourceDefinitions.
     Crd(GetCrdArgs),
@@ -525,10 +525,10 @@ pub struct GetCrdArgs {
     pub files: Vec<String>,
 }
 
-#[derive(Clone,Debug,Default,Args,PartialEq,Eq)]
+#[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
 pub struct GetGoArgs {
     /// Codec priority for struct tags.
-    #[arg(long,default_value="json,yaml")]
+    #[arg(long, default_value = "json,yaml")]
     pub codec: String,
     /// Write files alongside packages in the main module.
     #[arg(long)]
@@ -536,19 +536,19 @@ pub struct GetGoArgs {
     /// Comma-separated selectors for declarations or methods to omit.
     #[arg(long)]
     pub omit: Vec<String>,
-    #[arg(long,hide=true)]
+    #[arg(long, hide = true)]
     pub exclude: Option<String>,
     /// Generate a single file for a single package.
     #[arg(long)]
     pub outfile: Option<PathBuf>,
     /// Override the package name in generated files.
-    #[arg(short='p',long)]
+    #[arg(short = 'p', long)]
     pub package: Option<String>,
     /// Fallback language version outside a module.
     #[arg(long)]
     pub language_version: Option<String>,
     /// Show generated files.
-    #[arg(short='v',long)]
+    #[arg(short = 'v', long)]
     pub verbose: bool,
     /// Go package paths or directory patterns.
     pub packages: Vec<String>,

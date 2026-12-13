@@ -109,8 +109,12 @@ impl YamlExporter {
             };
         }
         match kind {
-            ValueKind::Struct => return with_stack_space(|| self.write_struct(value, w, indent, pos, path)),
-            ValueKind::List => return with_stack_space(|| self.write_list(value, w, indent, pos, path)),
+            ValueKind::Struct => {
+                return with_stack_space(|| self.write_struct(value, w, indent, pos, path));
+            }
+            ValueKind::List => {
+                return with_stack_space(|| self.write_list(value, w, indent, pos, path));
+            }
             ValueKind::Bottom => return Err(bottom_error(value, path)),
             _ => {}
         }

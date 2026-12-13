@@ -219,12 +219,20 @@ impl CueExporter {
                 None if !self.options.concrete_only => w.write_str("bytes"),
                 None => Err(incomplete_error(value, path)),
             },
-            ValueKind::Struct => {
-                with_stack_space(|| {
-                    self.write_struct(value, w, depth, path, is_root, in_definition, StructLayout::Compact)
-                })
+            ValueKind::Struct => with_stack_space(|| {
+                self.write_struct(
+                    value,
+                    w,
+                    depth,
+                    path,
+                    is_root,
+                    in_definition,
+                    StructLayout::Compact,
+                )
+            }),
+            ValueKind::List => {
+                with_stack_space(|| self.write_list(value, w, depth, path, None, None))
             }
-            ValueKind::List => with_stack_space(|| self.write_list(value, w, depth, path, None, None)),
             ValueKind::Bound => {
                 if self.options.concrete_only {
                     Err(incomplete_error(value, path))
@@ -1018,10 +1026,7 @@ struct LineWidth<const LIMIT: usize = CLI_LINE_WIDTH>(usize);
 
 impl<const LIMIT: usize> FormatWriter for LineWidth<LIMIT> {
     fn write_str(&mut self, s: &str) -> Result<(), ExportError> {
-        self.0 += s
-            .chars()
-            .take((LIMIT + 1).saturating_sub(self.0))
-            .count();
+        self.0 += s.chars().take((LIMIT + 1).saturating_sub(self.0)).count();
         Ok(())
     }
 }

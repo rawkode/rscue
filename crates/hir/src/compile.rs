@@ -9,8 +9,8 @@ use std::collections::hash_map::Entry;
 use bindings::{Bindings, Name};
 use rscue_core::num::check_cue_decimal_range;
 use rscue_core::{
-    AttrTarget, BoundOp, CueNumber, DiagnosticSink, FileId, FxInterner, Idx, IdxRange, Interner, LabelId,
-    LabelKind, PkgId, Span, Spanned, StrId, parse_cue_number,
+    AttrTarget, BoundOp, CueNumber, DiagnosticSink, FileId, FxInterner, Idx, IdxRange, Interner,
+    LabelId, LabelKind, PkgId, Span, Spanned, StrId, parse_cue_number,
 };
 use rscue_parser::ast::{self, AstArena};
 use rscue_parser::literal;
@@ -19,14 +19,14 @@ use smallvec::SmallVec;
 
 use crate::error::{
     E_DUPLICATE_BINDING, E_INVALID_ALIAS, E_INVALID_BINDING, E_INVALID_IMPORT, E_INVALID_LITERAL,
-    E_INVALID_NUMBER, E_INVALID_OPERAND, E_MISPLACED_DEFAULT, E_PACKAGE_MISMATCH, E_PATTERN_SELF_REF,
-    E_UNBOUND_IDENT, E_UNKNOWN_RESERVED_IDENT, emit_error,
+    E_INVALID_NUMBER, E_INVALID_OPERAND, E_MISPLACED_DEFAULT, E_PACKAGE_MISMATCH,
+    E_PATTERN_SELF_REF, E_UNBOUND_IDENT, E_UNKNOWN_RESERVED_IDENT, emit_error,
 };
 use crate::hir::{
-    HirAlias, HirAliasId, HirAliasTarget, HirArena, HirAttr, HirAttrId, HirAttrItemId,
-    HirBinaryOp, HirBinding, HirClause, HirClauseId, HirComprehension, HirComprehensionId, HirDecl,
-    HirDeclId, HirDisjunctionArm, HirDynamicField, HirDynamicFieldId, HirEllipsis, HirEllipsisId,
-    HirExpr, HirExprId, HirFallback, HirField, HirFieldConjunct, HirInterpPart, HirLet, HirLetId,
+    HirAlias, HirAliasId, HirAliasTarget, HirArena, HirAttr, HirAttrId, HirAttrItemId, HirBinaryOp,
+    HirBinding, HirClause, HirClauseId, HirComprehension, HirComprehensionId, HirDecl, HirDeclId,
+    HirDisjunctionArm, HirDynamicField, HirDynamicFieldId, HirEllipsis, HirEllipsisId, HirExpr,
+    HirExprId, HirFallback, HirField, HirFieldConjunct, HirInterpPart, HirLet, HirLetId,
     HirListEllipsis, HirModule, HirModuleId, HirPackage, HirPackageId, HirPattern, HirPatternId,
     HirStruct, HirStructId, HirUnaryOp, ImportRef, ResolvedRef, UniverseSymbol,
 };
@@ -829,14 +829,20 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 ast::Decl::Let(let_decl) => {
                     let name_str = ast.str(let_decl.name.name);
                     let name_hir = hir.intern_str(name_str);
-                    if let Some(slot) =
-                        self.resolver
-                            .declare_let(name_hir, let_decl.name.span, hir.interner(), diags)
-                    {
-                        let label =
-                            hir.interner_mut()
-                                .intern_label(name_str, LabelKind::Let, None);
-                        self.bindings.declare(let_decl.name.span, let_decl.span, Name::Local(name_hir));
+                    if let Some(slot) = self.resolver.declare_let(
+                        name_hir,
+                        let_decl.name.span,
+                        hir.interner(),
+                        diags,
+                    ) {
+                        let label = hir
+                            .interner_mut()
+                            .intern_label(name_str, LabelKind::Let, None);
+                        self.bindings.declare(
+                            let_decl.name.span,
+                            let_decl.span,
+                            Name::Local(name_hir),
+                        );
                         slots.lets.insert(
                             decl_id,
                             HirBinding {
@@ -1060,20 +1066,30 @@ impl<R: ScopeResolver> CueCompiler<R> {
         if let Some(alias) = value_alias {
             let name = ctx.ast.str(alias.name);
             let name_id = hir.intern_str(name);
-            if let Some(slot) = self.resolver.declare_let(name_id, alias.span, hir.interner(), diags) {
+            if let Some(slot) =
+                self.resolver
+                    .declare_let(name_id, alias.span, hir.interner(), diags)
+            {
                 let label = hir.interner_mut().intern_label(name, LabelKind::Let, None);
                 let value = hir.alloc_expr(HirExpr::Ref {
                     reference: ResolvedRef::SelfValue { depth: 0 },
                     span: alias.span,
                 });
                 let id = hir.alloc_let(HirLet {
-                    binding: HirBinding { label, slot, span: alias.span },
+                    binding: HirBinding {
+                        label,
+                        slot,
+                        span: alias.span,
+                    },
                     value,
                     module: ctx.module_id,
                     span: alias.span,
                 });
                 acc.lets.push(id);
-                acc.decls.push(PendingDecl::Let { id, module: ctx.module_id });
+                acc.decls.push(PendingDecl::Let {
+                    id,
+                    module: ctx.module_id,
+                });
             }
         }
 
@@ -1642,10 +1658,16 @@ impl<R: ScopeResolver> CueCompiler<R> {
         hir: &mut HirArena,
         diags: &mut D,
     ) -> HirExprId {
-        if let ast::Expr::Alias { name, value, span, .. } = ctx.ast.expr(expr_id) {
+        if let ast::Expr::Alias {
+            name, value, span, ..
+        } = ctx.ast.expr(expr_id)
+        {
             if let ast::Expr::Struct(st) = ctx.ast.expr(*value) {
                 let struct_id = self.lower_struct(st, Some(*name), ctx, hir, diags);
-                return hir.alloc_expr(HirExpr::Struct { struct_id, span: *span });
+                return hir.alloc_expr(HirExpr::Struct {
+                    struct_id,
+                    span: *span,
+                });
             }
             let name_str = ctx.ast.str(name.name);
             let name_hir = hir.intern_str(name_str);

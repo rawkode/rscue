@@ -138,7 +138,9 @@ pub fn parse_data_file<F: FileSystem>(
         message: e.to_string(),
     };
     let value = match spec.format {
-        DataFormat::Binary => MaterializedValue::Bytes(Some(fs.read_bytes(&resolved).map_err(error)?)),
+        DataFormat::Binary => {
+            MaterializedValue::Bytes(Some(fs.read_bytes(&resolved).map_err(error)?))
+        }
         DataFormat::Text => MaterializedValue::string(fs.read_source(&resolved).map_err(error)?),
         _ => return parse_data_text(spec, &fs.read_source(&resolved).map_err(error)?),
     };
@@ -156,10 +158,14 @@ fn parse_data_text(spec: &DataFileSpec, src: &str) -> Result<Vec<DataDocument>, 
     };
     let invalid_json = |e| json_error(&spec.path, src, 0, e);
     let values = match spec.format {
-        DataFormat::Text | DataFormat::Binary => unreachable!("handled before parsing structured data"),
+        DataFormat::Text | DataFormat::Binary => {
+            unreachable!("handled before parsing structured data")
+        }
         DataFormat::Json => vec![parse_json(src).map_err(invalid_json)?],
         DataFormat::JsonLines => parse_json_stream(src).map_err(invalid_json)?,
-        DataFormat::Toml => vec![rscue_stdlib::pkg::encoding_toml::unmarshal(src.as_bytes()).map_err(invalid)?],
+        DataFormat::Toml => {
+            vec![rscue_stdlib::pkg::encoding_toml::unmarshal(src.as_bytes()).map_err(invalid)?]
+        }
         DataFormat::Yaml => parse_yaml_for_merge(src.as_bytes()).map_err(invalid)?,
     };
     Ok(values
@@ -235,9 +241,15 @@ fn write_cue_expr(val: &MaterializedValue, indent: usize, out: &mut String) {
         MaterializedValue::Float(Some(f)) => {
             let decimal = f.as_bigdecimal();
             match decimal.fractional_digit_count().cmp(&0) {
-                std::cmp::Ordering::Less => { let _ = write!(out, "{decimal:E}"); }
-                std::cmp::Ordering::Equal => { let _ = write!(out, "{decimal}e0"); }
-                std::cmp::Ordering::Greater => { let _ = write!(out, "{decimal}"); }
+                std::cmp::Ordering::Less => {
+                    let _ = write!(out, "{decimal:E}");
+                }
+                std::cmp::Ordering::Equal => {
+                    let _ = write!(out, "{decimal}e0");
+                }
+                std::cmp::Ordering::Greater => {
+                    let _ = write!(out, "{decimal}");
+                }
             }
         }
         MaterializedValue::String(Some(s)) => write_cue_quoted_string(s, out),
@@ -477,8 +489,15 @@ fn evaluate_os(
     };
     let fs = stdin::WithStdin::new(&ctx.work_dir);
     let loader = CuePackageLoader::new(
-        CueModuleRegistry::new(&fs, CueModFileParser, UreqOciRegistryClient::default(), true),
-        FastHeaderScanner, CueModFileParser, DefaultBuildFilter,
+        CueModuleRegistry::new(
+            &fs,
+            CueModFileParser,
+            UreqOciRegistryClient::default(),
+            true,
+        ),
+        FastHeaderScanner,
+        CueModFileParser,
+        DefaultBuildFilter,
     );
     evaluate_inputs(ctx, &fs, loader, &evaluator, req, placement, output)
 }
@@ -560,32 +579,38 @@ fn evaluate_inputs<F: FileSystem>(
     options.load_options.use_working_module = true;
     options.input_forms.extend(plan.forms);
     let mut base_loaded = if classified.cue_targets.is_empty() {
-        loader.validate_working_module(&ctx.work_dir)
+        loader
+            .validate_working_module(&ctx.work_dir)
             .map_err(|err| CliError::Plain(err.to_string()))?;
-        let package = req.eval_options.package_name.as_ref()
-            .filter(|name| !rawarg::has_escaped_bytes(name)).cloned();
+        let package = req
+            .eval_options
+            .package_name
+            .as_ref()
+            .filter(|name| !rawarg::has_escaped_bytes(name))
+            .cloned();
         make_empty_loaded_result(package)
     } else {
         let refs: Vec<_> = classified.cue_targets.iter().map(String::as_str).collect();
-        loader.load_args(
-            &ctx.work_dir,
-            &refs,
-            &options.effective_load_options(),
-            &mut source_map,
-            &mut loader_diags,
-        )
-        .map_err(|err| {
-            if err.is_plain() {
-                return CliError::Plain(err.to_string());
-            }
-            let mut diags = loader_diags.take();
-            if diags.is_empty() {
-                diags.push(err.to_diagnostic());
-            }
-            let count = diags.len();
-            let _ = ctx.emit_diagnostics(&diags, &source_map);
-            CliError::Reported { count }
-        })?
+        loader
+            .load_args(
+                &ctx.work_dir,
+                &refs,
+                &options.effective_load_options(),
+                &mut source_map,
+                &mut loader_diags,
+            )
+            .map_err(|err| {
+                if err.is_plain() {
+                    return CliError::Plain(err.to_string());
+                }
+                let mut diags = loader_diags.take();
+                if diags.is_empty() {
+                    diags.push(err.to_diagnostic());
+                }
+                let count = diags.len();
+                let _ = ctx.emit_diagnostics(&diags, &source_map);
+                CliError::Reported { count }
+            })?
     };
 
     if !schemas.is_empty() {

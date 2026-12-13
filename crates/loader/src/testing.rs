@@ -232,17 +232,21 @@ impl MockRegistry {
         headers: &[(&'static str, &str)],
         body: &[u8],
     ) {
-        self.lock().oci_responses.entry(path.to_owned()).or_default().insert(
-            method.to_owned(),
-            Response {
-                status,
-                headers: headers
-                    .iter()
-                    .map(|&(name, value)| (name, value.to_owned()))
-                    .collect(),
-                body: body.to_vec().into(),
-            },
-        );
+        self.lock()
+            .oci_responses
+            .entry(path.to_owned())
+            .or_default()
+            .insert(
+                method.to_owned(),
+                Response {
+                    status,
+                    headers: headers
+                        .iter()
+                        .map(|&(name, value)| (name, value.to_owned()))
+                        .collect(),
+                    body: body.to_vec().into(),
+                },
+            );
     }
 
     /// Sends gzip responses without Content-Length when the client accepts gzip.
@@ -370,7 +374,8 @@ impl MockRegistry {
         let mut descriptor = |media_type: &str, bytes: Vec<u8>| {
             let digest = sha256_digest(&bytes);
             let size = bytes.len();
-            state.registry
+            state
+                .registry
                 .blobs
                 .insert((repository.to_owned(), digest.clone()), bytes.into());
             serde_json::json!({ "mediaType": media_type, "digest": digest, "size": size })
@@ -413,7 +418,8 @@ impl MockRegistry {
 
     /// Returns the original manifest bytes for a repository tag or digest.
     pub fn manifest_bytes(&self, repository: &str, reference: &str) -> Option<Vec<u8>> {
-        self.lock().registry
+        self.lock()
+            .registry
             .manifests
             .get(&(repository.to_owned(), reference.to_owned()))
             .map(|manifest| manifest.bytes.to_vec())
@@ -628,10 +634,16 @@ fn route(
         }
         return response;
     }
-    state.registry.dispatch(endpoint, Request {
-        method: &request.method,
-        target, body, content_range, content_type,
-    })
+    state.registry.dispatch(
+        endpoint,
+        Request {
+            method: &request.method,
+            target,
+            body,
+            content_range,
+            content_type,
+        },
+    )
 }
 
 fn direct_auth_error(authorization: Option<&str>, challenge: &str, invalid: &str) -> Response {

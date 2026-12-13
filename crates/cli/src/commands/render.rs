@@ -40,9 +40,9 @@ pub(super) fn output_target(
     path: Option<&Path>,
     mode: OutputMode,
 ) -> Result<OutputTarget<'_>, CliError> {
-    use rscue_parser::FileForm;
     use OutputFormatArg as F;
-    let (requested,path)=if requested.is_none()
+    use rscue_parser::FileForm;
+    let (requested, path) = if requested.is_none()
         && let Some((encoding, name)) = path.and_then(Path::to_str).and_then(|p| p.split_once(':'))
         && encoding.len() > 1
         && !encoding.contains(['/', '\\'])

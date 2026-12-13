@@ -627,7 +627,16 @@ impl StructData {
         // passes. Other single chains are in insertion order already.
         match self.field_chains.as_slice() {
             [] => return Vec::new(),
-            [chain] if !chain.is_for || chain.labels.iter().copied().eq(self.fields.iter().map(|f| f.label)) => return Vec::new(),
+            [chain]
+                if !chain.is_for
+                    || chain
+                        .labels
+                        .iter()
+                        .copied()
+                        .eq(self.fields.iter().map(|f| f.label)) =>
+            {
+                return Vec::new();
+            }
             _ => {}
         }
         // Definitions and hidden labels participate in the source order too.

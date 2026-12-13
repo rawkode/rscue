@@ -284,8 +284,10 @@ fn check_eq_bound(
         BoundRhs::Vertex(id) => {
             vertex_values_structurally_equal(val, &arena.vertex(*id).value, arena, ops)
         }
-        _ => Some(BoundRhs::from_value(val, None)
-            .is_some_and(|actual| bound_rhs_equal(&actual, rhs, arena, ops))),
+        _ => Some(
+            BoundRhs::from_value(val, None)
+                .is_some_and(|actual| bound_rhs_equal(&actual, rhs, arena, ops)),
+        ),
     };
     match equal {
         Some(true) => Ok(()),
@@ -371,21 +373,28 @@ fn check_ne_bound(
         },
         BoundRhs::Vertex(vid) => {
             let expected = &arena.vertex(*vid).value;
-            if !matches!((val, expected),
+            if !matches!(
+                (val, expected),
                 (VertexValue::Struct(_), VertexValue::Struct(_))
-                | (VertexValue::List(_), VertexValue::List(_)))
-            {
+                    | (VertexValue::List(_), VertexValue::List(_))
+            ) {
                 return Err(BottomPayload::new(
-                    BottomKind::Conflict, "mismatched types for != bound", span,
+                    BottomKind::Conflict,
+                    "mismatched types for != bound",
+                    span,
                 ));
             }
             match vertex_values_structurally_equal(val, expected, arena, ops) {
                 Some(false) => Ok(()),
                 Some(true) => Err(BottomPayload::new(
-                    BottomKind::Conflict, "invalid value (out of bound !=)", span,
+                    BottomKind::Conflict,
+                    "invalid value (out of bound !=)",
+                    span,
                 )),
                 None => Err(BottomPayload::new(
-                    BottomKind::Incomplete, "non-concrete value for != bound", span,
+                    BottomKind::Incomplete,
+                    "non-concrete value for != bound",
+                    span,
                 )),
             }
         }
@@ -1047,8 +1056,14 @@ fn bound_subsumes(sub: &BoundConstraint, sup: &BoundConstraint, ops: &CueNumeric
         (BoundOp::Le, BoundOp::Lt) => {
             matches!(bound_rhs_cmp(&sub.rhs, &sup.rhs, ops), Some(Ordering::Less))
         }
-        (BoundOp::Eq, BoundOp::Eq) | (BoundOp::Ne, BoundOp::Ne) | (BoundOp::Match, BoundOp::Match) | (BoundOp::NotMatch, BoundOp::NotMatch) => {
-            matches!(bound_rhs_cmp(&sub.rhs, &sup.rhs, ops), Some(Ordering::Equal))
+        (BoundOp::Eq, BoundOp::Eq)
+        | (BoundOp::Ne, BoundOp::Ne)
+        | (BoundOp::Match, BoundOp::Match)
+        | (BoundOp::NotMatch, BoundOp::NotMatch) => {
+            matches!(
+                bound_rhs_cmp(&sub.rhs, &sup.rhs, ops),
+                Some(Ordering::Equal)
+            )
         }
         _ => false,
     }
@@ -2658,7 +2673,10 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                 ctx,
             ),
             VertexValue::Bool(None)
-                if bd.constraints.iter().any(|b| matches!(b.rhs, BoundRhs::Bool(_))) =>
+                if bd
+                    .constraints
+                    .iter()
+                    .any(|b| matches!(b.rhs, BoundRhs::Bool(_))) =>
             {
                 VertexValue::bound_val(bd.clone())
             }
@@ -2842,9 +2860,12 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                 }
             }
             VertexValue::Struct(st) => {
-                let fids: Vec<VertexId> = st.fields.iter()
+                let fids: Vec<VertexId> = st
+                    .fields
+                    .iter()
                     .filter(|f| f.label.is_regular() && f.constraint == FieldConstraint::None)
-                    .map(|f| f.value).collect();
+                    .map(|f| f.value)
+                    .collect();
                 for fid in fids {
                     ctx.eval_vertex_id(fid);
                 }
@@ -2857,7 +2878,8 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         let mut retained = SmallVec::<[Arc<dyn ValidatorConstraint>; 2]>::new();
         for (index, v) in vs.iter().enumerate() {
             use crate::schema_match::PendingValidator;
-            let v = v.evaluator_constraint()
+            let v = v
+                .evaluator_constraint()
                 .and_then(|a| a.downcast_ref::<PendingValidator>())
                 .map_or(v, |p| &p.constraint);
             let result = match v.evaluator_constraint() {
@@ -3667,13 +3689,19 @@ pub(crate) fn failed_disjunction(
         if failed.len() > 1 && !err.kind.is_unresolved() {
             causes.push(err.to_bottom_data());
         }
-        if best.as_ref().is_none_or(|(n, b)| depth > *n || (depth == *n && err.is_hard_error() && !b.is_hard_error())) {
+        if best.as_ref().is_none_or(|(n, b)| {
+            depth > *n || (depth == *n && err.is_hard_error() && !b.is_hard_error())
+        }) {
             best = Some((depth, err));
         }
     }
-    let mut err = best.map(|(_,e)|e).unwrap_or_else(||BottomPayload::new(
-        BottomKind::Conflict, "empty disjunction (all branches failed)", span
-    ));
+    let mut err = best.map(|(_, e)| e).unwrap_or_else(|| {
+        BottomPayload::new(
+            BottomKind::Conflict,
+            "empty disjunction (all branches failed)",
+            span,
+        )
+    });
     err.with_causes(true, causes);
     VertexValue::Bottom(err)
 }

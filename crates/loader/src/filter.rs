@@ -69,7 +69,9 @@ impl std::fmt::Display for ExcludeReason {
             Self::IgnoreAttr => f.write_str("@ignore() attribute found"),
             Self::BuildTagMismatch { expr } => write!(f, "@if({expr}) did not match"),
             Self::MissingPackageDecl => f.write_str("no package name"),
-            Self::PackageMismatch { found, expected } => write!(f,"package is {found}, want {expected}"),
+            Self::PackageMismatch { found, expected } => {
+                write!(f, "package is {found}, want {expected}")
+            }
         }
     }
 }

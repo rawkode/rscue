@@ -11,7 +11,6 @@ use rscue_core::value::{
     ValidatorError, ValueKind, ValueView, ValueViewExt,
 };
 
-use rscue_export::cue::diagnostic_argument;
 use crate::helpers::{
     all_fields_equal, check_not_bottom, cue_values_cmp, materialize_view, require_closed_list,
     require_i64, require_list_view, require_number, require_number_list, require_string_list,
@@ -20,6 +19,7 @@ use crate::helpers::{
 use crate::traits::{
     DefaultStdlibPackage, ParameterizedValidatorBuiltin, StdlibPackage, ZeroArgValidatorBuiltin,
 };
+use rscue_export::cue::diagnostic_argument;
 
 const MAX_RANGE_STEPS: usize = 1_000_000;
 const MAX_REPEAT_COUNT: i64 = 1_000_000;
@@ -46,7 +46,11 @@ pub fn build_package() -> impl StdlibPackage {
             "IsSorted",
             1,
             false,
-            |args| Ok(Arc::new(IsSortedValidator(detect_builtin_comparator(args[0])?))),
+            |args| {
+                Ok(Arc::new(IsSortedValidator(detect_builtin_comparator(
+                    args[0],
+                )?)))
+            },
         ))
         .with_builtin(ZeroArgValidatorBuiltin::new(
             "list",
@@ -331,11 +335,13 @@ impl ValidatorConstraint for ContainsValidator {
     }
 
     fn validate(&self, value: &dyn ValueView) -> Result<(), ValidatorError> {
-        let message = || format!(
-            "invalid value {} (does not satisfy list.Contains({}))",
-            diagnostic_argument(value),
-            diagnostic_argument(&self.target)
-        );
+        let message = || {
+            format!(
+                "invalid value {} (does not satisfy list.Contains({}))",
+                diagnostic_argument(value),
+                diagnostic_argument(&self.target)
+            )
+        };
         match self.predicate(value) {
             Ok(true) => Ok(()),
             Ok(false) => Err(ValidatorError::conflict(message())),

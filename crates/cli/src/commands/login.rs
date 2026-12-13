@@ -1,8 +1,8 @@
 //! `rscue login`: stores a CUE registry token in `logins.json`, like Go `cue login`.
 
 use rscue_core::rawarg;
-use rscue_loader::{CueRegistryConfig, LoaderError};
 use rscue_loader::auth::{CueLogins, Environment, RegistryLogin, RegistryOAuth, logins_path};
+use rscue_loader::{CueRegistryConfig, LoaderError};
 
 use super::mod_common::registry_config_error;
 use crate::args::LoginArgs;
@@ -56,7 +56,11 @@ impl CliCommand for LoginCommand {
         let host = match hosts.as_slice() {
             [] => return Err(CliError::Plain("no CUE registry to log into".into())),
             [host] => host,
-            _ => return Err(CliError::Plain("need a single CUE registry to log into".into())),
+            _ => {
+                return Err(CliError::Plain(
+                    "need a single CUE registry to log into".into(),
+                ));
+            }
         };
         let env = Environment::process();
         let path = logins_path(&env).map_err(|e| {
@@ -68,7 +72,11 @@ impl CliCommand for LoginCommand {
 
         let mut login = match self.args.token.as_deref() {
             // `--token=""` is refused: it is an easy mistake via `--token=${UNSET_VAR}`.
-            Some("") => return Err(CliError::Plain("the --token flag needs a non-empty string".into())),
+            Some("") => {
+                return Err(CliError::Plain(
+                    "the --token flag needs a non-empty string".into(),
+                ));
+            }
             // Registry-generated tokens carry no expiry, so none is stored.
             Some(token) if is_token_format(token) => RegistryLogin {
                 access_token: rawarg::lossy(token).into_owned(),

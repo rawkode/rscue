@@ -324,7 +324,11 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
             st.eval_status_match,
             active,
             if *dir == "compile" {
-                format!(", compile_vs_go_eval={}/{}", st.parse_match, st.parse_match + st.parse_mismatch)
+                format!(
+                    ", compile_vs_go_eval={}/{}",
+                    st.parse_match,
+                    st.parse_match + st.parse_mismatch
+                )
             } else {
                 String::new()
             }

@@ -121,7 +121,9 @@ fn go_conversion_scripts() {
 }
 
 fn is_rewrite(name: &str) -> bool {
-    name.starts_with("modrename") || name.starts_with("modupgrade") || name.starts_with("fix")
+    name.starts_with("modrename")
+        || name.starts_with("modupgrade")
+        || name.starts_with("fix")
         || name.starts_with("trim")
         || name == "issue236"
 }
@@ -155,21 +157,31 @@ fn run_scripts_with(include: impl Fn(&str) -> bool, go: Option<&Path>) {
         dir.display()
     );
 
-    let helpers = scripts.iter().any(|path| path.ends_with("cmd_concurrent.txtar")).then(|| {
-        let dir = tempfile::tempdir().unwrap();
-        let status = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
-            .args(["--edition=2024", "tests/support/testcmd.rs", "--out-dir"])
-            .arg(dir.path()).status().unwrap();
-        assert!(status.success(), "compiling workflow test helper");
-        dir
-    });
+    let helpers = scripts
+        .iter()
+        .any(|path| path.ends_with("cmd_concurrent.txtar"))
+        .then(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let status = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+                .args(["--edition=2024", "tests/support/testcmd.rs", "--out-dir"])
+                .arg(dir.path())
+                .status()
+                .unwrap();
+            assert!(status.success(), "compiling workflow test helper");
+            dir
+        });
     let failures: Vec<String> = scripts
         .iter()
         .filter_map(|path| {
             let name = path.file_stem().unwrap().to_string_lossy().into_owned();
-            Script::run(&name, &std::fs::read_to_string(path).unwrap(), go, helpers.as_ref().map(tempfile::TempDir::path))
-                .err()
-                .map(|err| format!("{name}: {err}"))
+            Script::run(
+                &name,
+                &std::fs::read_to_string(path).unwrap(),
+                go,
+                helpers.as_ref().map(tempfile::TempDir::path),
+            )
+            .err()
+            .map(|err| format!("{name}: {err}"))
         })
         .collect();
     assert!(
@@ -198,7 +210,8 @@ fn parse_txtar(text: &str) -> (String, Vec<(String, String)>) {
     }
     // Go txtar supplies a final newline for the last non-empty file.
     if let Some((_, data)) = files.last_mut()
-        && !data.is_empty() && !data.ends_with('\n')
+        && !data.is_empty()
+        && !data.ends_with('\n')
     {
         data.push('\n');
     }
@@ -217,13 +230,24 @@ struct Script {
 }
 
 impl Script {
-    fn run(name: &str, text: &str, go: Option<&Path>, helpers: Option<&Path>) -> Result<(), String> {
+    fn run(
+        name: &str,
+        text: &str,
+        go: Option<&Path>,
+        helpers: Option<&Path>,
+    ) -> Result<(), String> {
         let (commands, files) = parse_txtar(text);
         let mut script = Self::setup(name, &files);
         if let Some(dir) = helpers {
             let path = std::env::var_os("PATH").unwrap_or_default();
             let entries = std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&path));
-            script.env.insert("PATH".into(), std::env::join_paths(entries).unwrap().to_string_lossy().into_owned());
+            script.env.insert(
+                "PATH".into(),
+                std::env::join_paths(entries)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+            );
         }
         let using_golden = name.starts_with("get_go_") && go.is_none();
         if let Some(bin) = go {
@@ -236,7 +260,9 @@ impl Script {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            if using_golden && matches!(line, "exec go run ./marshal" | "cmp stdout go_marshal.json") {
+            if using_golden
+                && matches!(line, "exec go run ./marshal" | "cmp stdout go_marshal.json")
+            {
                 continue;
             }
             let number = index + 1;
@@ -246,7 +272,9 @@ impl Script {
             if line.starts_with("skip ") {
                 return Ok(());
             }
-            script.command(line).map_err(|err| format!("line {number}: {line}\n{err}"))?;
+            script
+                .command(line)
+                .map_err(|err| format!("line {number}: {line}\n{err}"))?;
         }
         Ok(())
     }
@@ -340,7 +368,9 @@ impl Script {
             ("exec", ["go", "run", "./marshal"]) => self.go(&["run", "./marshal"]),
             ("go", ["get", module]) => self.go(&["get", module]),
             ("go", ["mod", "tidy"]) => self.go(&["mod", "tidy"]),
-            ("exec", [program @ ("cue" | "git" | "cue_stdinpipe"), rest @ ..]) => self.exec(program, rest, negated),
+            ("exec", [program @ ("cue" | "git" | "cue_stdinpipe"), rest @ ..]) => {
+                self.exec(program, rest, negated)
+            }
             ("stdin", [file]) if !negated => {
                 self.stdin = Some(self.contents(file)?);
                 Ok(())
@@ -372,10 +402,16 @@ impl Script {
             ("oauthregistry", [mode]) if !negated => {
                 let registry = MockRegistry::start();
                 match *mode {
-                    "device-code-not-found" => registry.reject_device_authorization("404 Not Found"),
-                    "device-code-method-not-allowed" => registry.reject_device_authorization("405 Method Not Allowed"),
+                    "device-code-not-found" => {
+                        registry.reject_device_authorization("404 Not Found")
+                    }
+                    "device-code-method-not-allowed" => {
+                        registry.reject_device_authorization("405 Method Not Allowed")
+                    }
                     // The token fixture must complete without contacting the device endpoint.
-                    "device-code-expired" => registry.reject_device_authorization("400 Bad Request"),
+                    "device-code-expired" => {
+                        registry.reject_device_authorization("400 Bad Request")
+                    }
                     _ => return Err(format!("unknown oauthregistry mode {mode}")),
                 }
                 self.env.insert(
@@ -470,10 +506,12 @@ impl Script {
                 let pattern = quoted.as_deref().unwrap_or(pattern);
                 // Go treats a trailing opening brace as a literal. The Rust
                 // regex parser expects a repetition count after it.
-                let regex = Regex::new(&format!("(?m){pattern}")).or_else(|err| {
-                    let prefix = pattern.strip_suffix('{').ok_or(err)?;
-                    Regex::new(&format!(r"(?m){prefix}\{{"))
-                }).map_err(|e| e.to_string())?;
+                let regex = Regex::new(&format!("(?m){pattern}"))
+                    .or_else(|err| {
+                        let prefix = pattern.strip_suffix('{').ok_or(err)?;
+                        Regex::new(&format!(r"(?m){prefix}\{{"))
+                    })
+                    .map_err(|e| e.to_string())?;
                 if let Some(count) = count {
                     let found = regex.find_iter(&output).count();
                     if (found == count) == negated {
@@ -502,12 +540,21 @@ impl Script {
     }
 
     fn go(&mut self, args: &[&str]) -> Result<(), String> {
-        let bin = self.env.get("RSCUE_GO_BIN").filter(|s| !s.is_empty()).ok_or("missing Go toolchain")?.clone();
+        let bin = self
+            .env
+            .get("RSCUE_GO_BIN")
+            .filter(|s| !s.is_empty())
+            .ok_or("missing Go toolchain")?
+            .clone();
         self.exec(&bin, args, false)
     }
 
     fn exec(&mut self, program: &str, args: &[&str], negated: bool) -> Result<(), String> {
-        let executable = if matches!(program, "cue" | "cue_stdinpipe") { env!("CARGO_BIN_EXE_rscue") } else { program };
+        let executable = if matches!(program, "cue" | "cue_stdinpipe") {
+            env!("CARGO_BIN_EXE_rscue")
+        } else {
+            program
+        };
         let mut child = Command::new(executable);
         let mut _writer = None;
         if program == "cue_stdinpipe" {

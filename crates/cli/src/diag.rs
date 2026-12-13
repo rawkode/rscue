@@ -307,12 +307,10 @@ impl CollectedValidation {
         let mut errors = self.hard_errors;
         if errors.len() > 1 {
             errors.sort_by(|a, b| {
-                a.value_path
-                    .cmp(&b.value_path)
-                    .then_with(|| {
-                        (a.code.as_deref() != Some(CHOICE_HEADER))
-                            .cmp(&(b.code.as_deref() != Some(CHOICE_HEADER)))
-                    })
+                a.value_path.cmp(&b.value_path).then_with(|| {
+                    (a.code.as_deref() != Some(CHOICE_HEADER))
+                        .cmp(&(b.code.as_deref() != Some(CHOICE_HEADER)))
+                })
             });
             if !all {
                 errors.dedup();
@@ -518,11 +516,13 @@ fn collect_node<'a>(
                 let p = format_segments(path);
                 let message = constraint_text(val)
                     .map(|v| format!("incomplete value {v}"))
-                    .unwrap_or_else(|| "incomplete value: disjunction has no unique default".into());
-                out.incomplete_errors.push(Diagnostic::error(
-                    Span::dummy(),
-                    format_path_message(&p, &message),
-                ).with_value_path(&p));
+                    .unwrap_or_else(|| {
+                        "incomplete value: disjunction has no unique default".into()
+                    });
+                out.incomplete_errors.push(
+                    Diagnostic::error(Span::dummy(), format_path_message(&p, &message))
+                        .with_value_path(&p),
+                );
             }
         }
         ValueKind::Top | ValueKind::Number | ValueKind::Bound | ValueKind::Validator => {
@@ -538,10 +538,13 @@ fn collect_node<'a>(
                     _ => unreachable!(),
                 };
                 let p = format_segments(path);
-                out.incomplete_errors.push(Diagnostic::error(
-                    Span::dummy(),
-                    format_path_message(&p, &format!("incomplete value {desc}")),
-                ).with_value_path(&p));
+                out.incomplete_errors.push(
+                    Diagnostic::error(
+                        Span::dummy(),
+                        format_path_message(&p, &format!("incomplete value {desc}")),
+                    )
+                    .with_value_path(&p),
+                );
             }
         }
         ValueKind::Bool if val.as_bool().is_none() => {
@@ -594,10 +597,13 @@ fn push_incomplete_scalar(
 ) {
     if in_exported_data {
         let p = format_segments(path);
-        out.incomplete_errors.push(Diagnostic::error(
-            Span::dummy(),
-            format_path_message(&p, &format!("incomplete value {ty_name}")),
-        ).with_value_path(&p));
+        out.incomplete_errors.push(
+            Diagnostic::error(
+                Span::dummy(),
+                format_path_message(&p, &format!("incomplete value {ty_name}")),
+            )
+            .with_value_path(&p),
+        );
     }
 }
 
@@ -712,10 +718,18 @@ mod tests {
 
     #[test]
     fn incomplete_constraint_diagnostics_are_bounded_single_lines() {
-        let choices = |left| MaterializedValue::disjunction(vec![
-            DisjunctionVariant { is_default: false, value: left },
-            DisjunctionVariant { is_default: false, value: MaterializedValue::String(None) },
-        ]);
+        let choices = |left| {
+            MaterializedValue::disjunction(vec![
+                DisjunctionVariant {
+                    is_default: false,
+                    value: left,
+                },
+                DisjunctionVariant {
+                    is_default: false,
+                    value: MaterializedValue::String(None),
+                },
+            ])
+        };
         let text = choices(MaterializedValue::string("one"));
         let errors = collect_value_diagnostics(&text, true);
         assert_eq!(
@@ -773,8 +787,16 @@ mod tests {
 
         let collected = collect_value_diagnostics(&val, true);
         assert_eq!(collected.hard_errors.len(), 1);
-        assert!(collected.hard_errors[0].message.contains("#Schema.bad: conflict"));
+        assert!(
+            collected.hard_errors[0]
+                .message
+                .contains("#Schema.bad: conflict")
+        );
         assert_eq!(collected.incomplete_errors.len(), 1);
-        assert!(collected.incomplete_errors[0].message.contains("inc: incomplete value string"));
+        assert!(
+            collected.incomplete_errors[0]
+                .message
+                .contains("inc: incomplete value string")
+        );
     }
 }

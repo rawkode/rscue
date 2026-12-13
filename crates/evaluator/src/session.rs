@@ -14,8 +14,8 @@ use rscue_loader::{
     CueModFileParser, CuePackageLoader, DefaultCueLoader, LoadOptions, LoadResult, ModFileParser,
     PackageLoader,
 };
-use rscue_stdlib::{DefaultStdlibRegistry, StdlibRegistry};
 use rscue_parser::{ParserConfig, parse_file_with_config};
+use rscue_stdlib::{DefaultStdlibRegistry, StdlibRegistry};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::engine::{CueEvalEngine, EngineSnapshot, TagBinding};
@@ -465,13 +465,8 @@ impl CueEvaluator {
         // library caller with no version policy can use both generations.
         let mut version_cache = FxHashMap::default();
         let mut dialect = |root: Option<&Path>| {
-            let version = language_version(
-                root,
-                options,
-                fs,
-                &CueModFileParser,
-                &mut version_cache,
-            );
+            let version =
+                language_version(root, options, fs, &CueModFileParser, &mut version_cache);
             let legacy = version < (0, 18);
             let unrestricted = root.is_none()
                 && options.language_version_override.is_none()
@@ -662,13 +657,16 @@ impl CueEvaluator {
         }
 
         let docs = docs::bind(&hir, docs);
-        Ok((linked, Program {
-            hir,
-            packages: compiled_pkgs,
-            docs,
-            tags,
-            selectors,
-        }))
+        Ok((
+            linked,
+            Program {
+                hir,
+                packages: compiled_pkgs,
+                docs,
+                tags,
+                selectors,
+            },
+        ))
     }
 
     fn evaluate(
@@ -682,14 +680,8 @@ impl CueEvaluator {
     ) -> Result<EvalOutput, EvalError> {
         let expressions = request.expressions;
         let root_indices = request.roots;
-        let (linked, program) = self.prepare(
-            loaded,
-            &mut source_map,
-            &mut diags,
-            fs,
-            options,
-            request,
-        )?;
+        let (linked, program) =
+            self.prepare(loaded, &mut source_map, &mut diags, fs, options, request)?;
         let loaded = linked.as_ref();
         let Program {
             mut hir,
@@ -974,9 +966,9 @@ impl CueEvaluator {
 
 mod docs;
 pub(crate) use docs::FieldDocs;
+mod builtins;
 mod schema;
 mod selection;
-mod builtins;
 pub use schema::{CompiledSchema, SchemaInspection, SchemaSession};
 
 #[derive(Clone, Copy)]
@@ -1241,7 +1233,12 @@ fn language_version<F: FileSystem>(
     }
     // With no version policy retain the library's legacy embedding and
     // alias support while allowing implicit list commas.
-    let fallback = || options.fallback_language_version.as_deref().map_or((0, 17), language_series);
+    let fallback = || {
+        options
+            .fallback_language_version
+            .as_deref()
+            .map_or((0, 17), language_series)
+    };
     let Some(root) = module_root else {
         return fallback();
     };

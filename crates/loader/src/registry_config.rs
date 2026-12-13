@@ -109,9 +109,13 @@ impl CueRegistryConfig {
     pub fn parse(spec: &str) -> Result<Self, LoaderError> {
         match spec.split_once(':') {
             // Keep a simple host:port called "configuration" unambiguous.
-            Some(("configuration", rest)) if rest.split(['/', '+']).next()
-                .is_some_and(|port| !port.is_empty() && port.bytes().all(|c| c.is_ascii_digit())) =>
-                Self::parse_simple(spec),
+            Some(("configuration", rest))
+                if rest.split(['/', '+']).next().is_some_and(|port| {
+                    !port.is_empty() && port.bytes().all(|c| c.is_ascii_digit())
+                }) =>
+            {
+                Self::parse_simple(spec)
+            }
             Some(("file" | "configuration", path)) => {
                 let file = rawarg::path(path);
                 let source = OsFileSystem

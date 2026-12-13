@@ -347,10 +347,12 @@ fn strip_go_underscores(digits: &str, base: u32) -> Option<String> {
 fn parse_float(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let s = require_str(args[0], "strconv.ParseFloat s")?;
     let bit_size = require_i64(args[1], "strconv.ParseFloat bitSize")?;
-    let invalid = || ValidatorError::new(
-        BottomKind::EvalError,
-        format!("strconv.ParseFloat: invalid syntax {s:?}"),
-    );
+    let invalid = || {
+        ValidatorError::new(
+            BottomKind::EvalError,
+            format!("strconv.ParseFloat: invalid syntax {s:?}"),
+        )
+    };
     let clean;
     let literal = if s.contains('_') {
         if !valid_float_separators(s) {

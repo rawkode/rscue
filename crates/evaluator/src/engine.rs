@@ -12,17 +12,17 @@ use rscue_hir::{
     HirArena, HirBinaryOp, HirComprehensionId, HirExpr, HirExprId, HirPackageId, HirStructId,
     ResolvedRef, ScopeKind,
 };
-use rscue_stdlib::{DefaultStdlibRegistry, StdlibRegistry};
 use rscue_parser::FieldConstraint;
+use rscue_stdlib::{DefaultStdlibRegistry, StdlibRegistry};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use smallvec::SmallVec;
 
 use crate::error::BottomPayload;
 use crate::eval_ops::{
-    CompYield, InlineSelection, comprehension_tests_bottom, current_allow_siblings, eval_expr_with_policies,
-    eval_universe, expand_comprehension_raw, expand_comprehension_with_policies, lookup_let_slot,
-    materialize_regular_for_disjunction, materialize_vertex_with_policies,
-    walk_env_depth,
+    CompYield, InlineSelection, comprehension_tests_bottom, current_allow_siblings,
+    eval_expr_with_policies, eval_universe, expand_comprehension_raw,
+    expand_comprehension_with_policies, lookup_let_slot, materialize_regular_for_disjunction,
+    materialize_vertex_with_policies, walk_env_depth,
 };
 use crate::graph::{
     BoundConstraint, BuiltinTarget, CloseMode, CloseStrength, ClosedSet, Conjunct, ConjunctSource,
@@ -3764,7 +3764,9 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                 {
                     diagnostics::additional_conflicts(error, (&acc, acc_vid), remaining, state);
                 } else if let Some(subject) = match (&acc, &ev_val) {
-                    (VertexValue::Validator(_), value) | (value, VertexValue::Validator(_)) => Some(value),
+                    (VertexValue::Validator(_), value) | (value, VertexValue::Validator(_)) => {
+                        Some(value)
+                    }
                     _ => None,
                 } {
                     diagnostics::remaining_validators(error, subject, remaining, state);
@@ -4550,9 +4552,11 @@ where
     // Pattern constraints can add declarations to an ordinary selected
     // field. Their literals also describe one closed set.
     let repeated_literals = conjuncts.len() > 1
-        && conjuncts
-            .iter()
-            .all(|c| is_literal(c, state.hir) || (repeated && is_spread(c, state.hir)) || is_top(c, state.hir));
+        && conjuncts.iter().all(|c| {
+            is_literal(c, state.hir)
+                || (repeated && is_spread(c, state.hir))
+                || is_top(c, state.hir)
+        });
     if conjuncts.is_empty() {
         state.active_expand.pop();
         if matches!(state.arena.vertex(vid).value, VertexValue::Struct(_))
@@ -4800,9 +4804,9 @@ pub(crate) mod closing;
 pub(crate) mod comparator;
 mod comprehension_order;
 mod comprehensions;
+mod diagnostics;
 pub(crate) mod document;
 mod dynamic;
-mod diagnostics;
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn eval_struct_recipes_with_policies<R, B, C, CD, DR>(
@@ -5145,20 +5149,22 @@ fn expand_struct<R, B, C, CD, DR>(
             // reinstalling their recipes into the shared comprehension result.
             let selected_iteration_value = iteration.is_some()
                 && matches!(state.hir.expr(emb.expr), HirExpr::Selector { label, .. } if !label.is_definition());
-            if !selected_iteration_value && try_collect_struct_recipes(
-                false,
-                emb.expr,
-                emb.env,
-                emb.close_mode,
-                &mut sub_recipes,
-                &mut sub_extra,
-                state,
-                unifier,
-                bound_checker,
-                closedness,
-                cycle_detector,
-                default_resolver,
-            ) {
+            if !selected_iteration_value
+                && try_collect_struct_recipes(
+                    false,
+                    emb.expr,
+                    emb.env,
+                    emb.close_mode,
+                    &mut sub_recipes,
+                    &mut sub_extra,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                )
+            {
                 let skip = if let Some(entry) = retry {
                     entry.record(sub_recipes.iter().map(|r| r.0))
                 } else {
@@ -5238,11 +5244,20 @@ fn expand_struct<R, B, C, CD, DR>(
                         // literal contributed fields to that literal's closed set.
                         // Its own set must not exclude fields introduced by another
                         // embedding or by a comprehension in the same literal.
-                        (_, CloseMode::RecursiveClosed { .. } | CloseMode::InheritedClosed { .. })
-                            if allow_sib && (emb.owner_cs.is_some() || emb.open_literal) && !emb_is_and => (
-                            CloseMode::InheritedChildren { allow_embedding_siblings: true },
-                            state.arena.env(emb.env).closed_group.or(Some(emb.env)),
-                        ),
+                        (
+                            _,
+                            CloseMode::RecursiveClosed { .. } | CloseMode::InheritedClosed { .. },
+                        ) if allow_sib
+                            && (emb.owner_cs.is_some() || emb.open_literal)
+                            && !emb_is_and =>
+                        {
+                            (
+                                CloseMode::InheritedChildren {
+                                    allow_embedding_siblings: true,
+                                },
+                                state.arena.env(emb.env).closed_group.or(Some(emb.env)),
+                            )
+                        }
                         _ => (s_cm, None),
                     };
                     let st_span = state.hir.hir_struct(sid).span;
@@ -5301,7 +5316,10 @@ fn expand_struct<R, B, C, CD, DR>(
                             // In an open enclosing literal the first closed embedding
                             // supplies the shared boundary. Later contributions from
                             // this literal are admitted, but external conjuncts are not.
-                            if emb.owner_cs.is_none() && s.closed_sets.len() > prev_cs_len && !emb_is_and {
+                            if emb.owner_cs.is_none()
+                                && s.closed_sets.len() > prev_cs_len
+                                && !emb_is_and
+                            {
                                 let shared = Some(prev_cs_len);
                                 for pending in &mut pending_embs[emb_idx..] {
                                     if pending.env == emb.env && pending.owner_cs.is_none() {
@@ -5412,9 +5430,7 @@ fn expand_struct<R, B, C, CD, DR>(
                     }
                 }
             }
-            let emb_vid = if let Some((_, branch)) =
-                selections.iter().find(|(i, _)| *i == index)
-            {
+            let emb_vid = if let Some((_, branch)) = selections.iter().find(|(i, _)| *i == index) {
                 *branch
             } else {
                 eval_expr_with_policies(
@@ -5456,9 +5472,14 @@ fn expand_struct<R, B, C, CD, DR>(
                         .collect();
                     let added_pats: SmallVec<[VertexId; 2]> =
                         sdata.patterns.iter().map(|p| p.pattern).collect();
-                    let import_site = matches!(state.hir.expr(emb.expr),
-                        HirExpr::Ref { reference: ResolvedRef::Import { .. }, .. }
-                    ).then_some(emb.span);
+                    let import_site = matches!(
+                        state.hir.expr(emb.expr),
+                        HirExpr::Ref {
+                            reference: ResolvedRef::Import { .. },
+                            ..
+                        }
+                    )
+                    .then_some(emb.span);
                     merge_struct_data_into_vertex(
                         target_vid,
                         &sdata,
@@ -5482,7 +5503,9 @@ fn expand_struct<R, B, C, CD, DR>(
                         // so they do not force edges to neighboring embeddings.
                         if let Some(site) = import_site {
                             let start = s.field_chains.len() - sdata.field_chains.len();
-                            if let Some(chain) = s.field_chains[start..].iter_mut().find(|c| !c.is_comp) {
+                            if let Some(chain) =
+                                s.field_chains[start..].iter_mut().find(|c| !c.is_comp)
+                            {
                                 chain.file = site.file;
                                 chain.pos = site.start;
                             }
@@ -5694,9 +5717,9 @@ fn expand_struct<R, B, C, CD, DR>(
                 return;
             }
             if progress {
-                pending_fields.get_or_insert_with(|| BottomPayload::new(
-                    BottomKind::Incomplete, "unresolved comprehension", span
-                ));
+                pending_fields.get_or_insert_with(|| {
+                    BottomPayload::new(BottomKind::Incomplete, "unresolved comprehension", span)
+                });
             }
             if let Some(reason) = pending_fields.or(keys.reason.take())
                 && let VertexValue::Struct(st) = &mut state.arena.vertex_mut(target_vid).value
@@ -5894,16 +5917,17 @@ fn expand_struct<R, B, C, CD, DR>(
                                     }
                                 }
                                 // Re-enable closedness on `ocs` once all later splits sharing `ocs` have also run.
-                                let used_later = disjunction_splits[split_idx + 1..].iter().any(|other| {
-                                    let mut c2 = other.owner;
-                                    while let Some(x) = c2 {
-                                        if x == ocs {
-                                            return true;
+                                let used_later =
+                                    disjunction_splits[split_idx + 1..].iter().any(|other| {
+                                        let mut c2 = other.owner;
+                                        while let Some(x) = c2 {
+                                            if x == ocs {
+                                                return true;
+                                            }
+                                            c2 = cs_parent.get(x).copied().flatten();
                                         }
-                                        c2 = cs_parent.get(x).copied().flatten();
-                                    }
-                                    false
-                                });
+                                        false
+                                    });
                                 if !used_later
                                     && let Some(&(_, orig_open)) =
                                         saved_open_flags.iter().find(|&&(idx, _)| idx == ocs)
@@ -6027,90 +6051,97 @@ fn expand_struct<R, B, C, CD, DR>(
         let orig_origins = state.arena.vertex(target_vid).origin_structs.clone();
         let product: Vec<_> = current_branches
             .into_iter()
-            .map(|Candidate { data: mut st, chosen }| {
-                if branch_conditions {
-                    let selected: SmallVec<[(usize, VertexId); 2]> = disjunction_splits
-                        .iter()
-                        .zip(chosen.iter())
-                        .map(|(split, &(_, branch))| (split.embedding, branch))
-                        .collect();
-                    let candidate = state.arena.alloc_vertex(Vertex::new(span));
-                    expand_struct(
-                        candidate,
-                        recipes,
-                        extra_struct_vals,
-                        caller_envs,
-                        &selected,
-                        span,
-                        state,
-                        unifier,
-                        bound_checker,
-                        closedness,
-                        cycle_detector,
-                        default_resolver,
-                    );
-                    materialize_regular_for_disjunction(
-                        candidate,
-                        0,
-                        state,
-                        unifier,
-                        bound_checker,
-                        closedness,
-                        cycle_detector,
-                        default_resolver,
-                    );
-                    return (chosen, candidate);
-                }
-                // The scalar is already the result of choosing a branch.
-                // Replaying the enclosing recipe here would re-enter the
-                // same disjunction on every subsequent unification.
-                if st.embedded_scalar.is_some() {
-                    let value =
-                        if st.fields.is_empty() && st.attrs.is_empty() && st.patterns.is_empty() {
+            .map(
+                |Candidate {
+                     data: mut st,
+                     chosen,
+                 }| {
+                    if branch_conditions {
+                        let selected: SmallVec<[(usize, VertexId); 2]> = disjunction_splits
+                            .iter()
+                            .zip(chosen.iter())
+                            .map(|(split, &(_, branch))| (split.embedding, branch))
+                            .collect();
+                        let candidate = state.arena.alloc_vertex(Vertex::new(span));
+                        expand_struct(
+                            candidate,
+                            recipes,
+                            extra_struct_vals,
+                            caller_envs,
+                            &selected,
+                            span,
+                            state,
+                            unifier,
+                            bound_checker,
+                            closedness,
+                            cycle_detector,
+                            default_resolver,
+                        );
+                        materialize_regular_for_disjunction(
+                            candidate,
+                            0,
+                            state,
+                            unifier,
+                            bound_checker,
+                            closedness,
+                            cycle_detector,
+                            default_resolver,
+                        );
+                        return (chosen, candidate);
+                    }
+                    // The scalar is already the result of choosing a branch.
+                    // Replaying the enclosing recipe here would re-enter the
+                    // same disjunction on every subsequent unification.
+                    if st.embedded_scalar.is_some() {
+                        let value = if st.fields.is_empty()
+                            && st.attrs.is_empty()
+                            && st.patterns.is_empty()
+                        {
                             *st.embedded_scalar.take().unwrap()
                         } else {
                             VertexValue::struct_val(st)
                         };
-                    return (chosen, state.arena.alloc_val(value, span));
-                }
-                let mut origins = st.origin_structs.clone();
-                for &os in &orig_origins {
-                    if !origins.contains(&os) {
-                        origins.push(os);
+                        return (chosen, state.arena.alloc_val(value, span));
                     }
-                }
-                for &(_, b_vid) in &chosen {
-                    for &os in &state.arena.vertex(b_vid).origin_structs {
+                    let mut origins = st.origin_structs.clone();
+                    for &os in &orig_origins {
                         if !origins.contains(&os) {
                             origins.push(os);
                         }
                     }
-                }
-                st.origin_structs = origins.clone();
-                let vid = state.arena.alloc_val(VertexValue::struct_val(st), span);
-                let mut conjs = orig_conjs.clone();
-                for &(_, b_vid) in &chosen {
-                    let b_conjs = state.arena.vertex(b_vid).conjuncts.clone();
-                    if b_conjs.is_empty() {
-                        let env_guess = conjs
-                            .first()
-                            .map(|c| c.env)
-                            .unwrap_or_else(|| EnvId::from_raw(0));
-                        conjs.push(Conjunct {
-                            env: env_guess,
-                            source: ConjunctSource::Vertex(b_vid),
-                            close_mode: CloseMode::Open,
-                            span: state.arena.vertex(b_vid).span,
-                            caller_env: None,
-                        });
-                    } else {
-                        conjs.extend(b_conjs);
+                    for &(_, b_vid) in &chosen {
+                        for &os in &state.arena.vertex(b_vid).origin_structs {
+                            if !origins.contains(&os) {
+                                origins.push(os);
+                            }
+                        }
                     }
-                }
-                state.arena.vertex_mut(vid).conjuncts = conjs;
-                state.arena.vertex_mut(vid).origin_structs = origins;
-                (chosen, vid)
-            })
+                    st.origin_structs = origins.clone();
+                    let vid = state.arena.alloc_val(VertexValue::struct_val(st), span);
+                    let mut conjs = orig_conjs.clone();
+                    for &(_, b_vid) in &chosen {
+                        let b_conjs = state.arena.vertex(b_vid).conjuncts.clone();
+                        if b_conjs.is_empty() {
+                            let env_guess = conjs
+                                .first()
+                                .map(|c| c.env)
+                                .unwrap_or_else(|| EnvId::from_raw(0));
+                            conjs.push(Conjunct {
+                                env: env_guess,
+                                source: ConjunctSource::Vertex(b_vid),
+                                close_mode: CloseMode::Open,
+                                span: state.arena.vertex(b_vid).span,
+                                caller_env: None,
+                            });
+                        } else {
+                            conjs.extend(b_conjs);
+                        }
+                    }
+                    state.arena.vertex_mut(vid).conjuncts = conjs;
+                    state.arena.vertex_mut(vid).origin_structs = origins;
+                    (chosen, vid)
+                },
+            )
             .collect();
         let branch_vertices =
             choices::select_defaults(product, any_marked_default, &state.arena, state.hir);
@@ -6319,8 +6350,17 @@ fn expand_struct<R, B, C, CD, DR>(
             let data = VertexValue::struct_val(st);
             state.arena.vertex_mut(target_vid).value = data.clone();
             let checked = call_unifier(
-                &data, &validators, Some(target_vid), None, span, state, unifier,
-                bound_checker, closedness, cycle_detector, default_resolver,
+                &data,
+                &validators,
+                Some(target_vid),
+                None,
+                span,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
             );
             state.arena.vertex_mut(target_vid).value = checked;
         } else {
@@ -7391,9 +7431,11 @@ fn refines_enclosing_definition(mut local: EnvId, mut base: EnvId, arena: &EvalA
         if !lhs.close_mode.is_inherited_closed() || !rhs.close_mode.is_inherited_closed() {
             break;
         }
-        let (Some(l), Some(r)) = (lhs.parent, rhs.parent) else { break };
-        local=l;
-        base=r;
+        let (Some(l), Some(r)) = (lhs.parent, rhs.parent) else {
+            break;
+        };
+        local = l;
+        base = r;
     }
     false
 }
@@ -7423,8 +7465,8 @@ fn check_struct_closedness_with_policies<R, B, C, CD, DR>(
         if let Some(existing) = coalesced.iter_mut().find(|other| {
             (cs.close_call.is_some() && cs.close_call == other.close_call)
                 || (cs.definition.is_some()
-                && cs.definition == other.definition
-                && cs.from_enclosing_def == other.from_enclosing_def)
+                    && cs.definition == other.definition
+                    && cs.from_enclosing_def == other.from_enclosing_def)
                 || (cs.from_enclosing_def
                     && other.from_enclosing_def
                     && cs.def_env.is_some()
@@ -7449,9 +7491,10 @@ fn check_struct_closedness_with_policies<R, B, C, CD, DR>(
             && let Some(de) = cs.def_env
         {
             for sib in &snapshot {
-                let base = sib.from_enclosing_def && sib.def_env.is_some_and(|other| {
-                    refines_enclosing_definition(de, other, &state.arena)
-                });
+                let base = sib.from_enclosing_def
+                    && sib
+                        .def_env
+                        .is_some_and(|other| refines_enclosing_definition(de, other, &state.arena));
                 // An open child from an independent definition cannot
                 // grant new labels to this closed child.
                 if !base && sib.is_open && sib.from_enclosing_def && sib.def_env != Some(de) {

@@ -106,13 +106,15 @@ pub struct BottomGroup {
 impl BottomInfo<'_> {
     /// Materialize the diagnostic independently of its source value.
     pub fn into_owned(self) -> BottomData {
-        let context = (self.relative_path.is_some() || !self.related.is_empty() || self.group.is_some()).then(|| {
-            Arc::new(BottomContext {
-                relative_path: self.relative_path.map(str::to_owned),
-                related: self.related.to_vec(),
-                group: self.group.map(|g| Box::new(g.clone())),
-            })
-        });
+        let context =
+            (self.relative_path.is_some() || !self.related.is_empty() || self.group.is_some())
+                .then(|| {
+                    Arc::new(BottomContext {
+                        relative_path: self.relative_path.map(str::to_owned),
+                        related: self.related.to_vec(),
+                        group: self.group.map(|g| Box::new(g.clone())),
+                    })
+                });
         BottomData {
             kind: self.kind,
             context,

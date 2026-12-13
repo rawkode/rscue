@@ -42,7 +42,7 @@ pub(super) fn validate(
         .iter()
         .find(|d| d.severity == Severity::Error)
     {
-        let (offset, message) = describe(source,diag);
+        let (offset, message) = describe(source, diag);
         return Err(LoaderError::PlainDiagnostic(syntax_error(
             path, source, offset, &message,
         )));

@@ -1,7 +1,10 @@
 //! High-performance JSON validation, formatting, marshaling, and arbitrary-precision unmarshaling.
 
+use crate::{
+    SourceLocations,
+    locations::{Locations, Record},
+};
 use std::convert::Infallible;
-use crate::{SourceLocations, locations::{Locations, Record}};
 use std::fmt::Write as _;
 
 use base64::Engine as _;

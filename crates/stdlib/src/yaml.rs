@@ -563,18 +563,21 @@ impl<'a, R: Record> YamlParser<'a, R> {
     fn mapping_key(&mut self, ctx: NodeCtx) -> Result<(String, bool), ValidatorError> {
         let tag = if self.peek() == Some(b'!') {
             self.parse_properties()?.0
-        }else{None};
-        let plain = self.peek()==Some(b'<');
-        let key=match ctx{
-            NodeCtx::Block=>self.parse_block_map_key()?,
-            NodeCtx::Flow=>self.parse_flow_map_key()?,
+        } else {
+            None
         };
-        let merge = key=="<<" && match tag.as_deref(){
-            None=>plain,
-            Some("!!merge"|"tag:yaml.org,2002:merge")=>true,
-            _=>false,
+        let plain = self.peek() == Some(b'<');
+        let key = match ctx {
+            NodeCtx::Block => self.parse_block_map_key()?,
+            NodeCtx::Flow => self.parse_flow_map_key()?,
         };
-        Ok((key,merge))
+        let merge = key == "<<"
+            && match tag.as_deref() {
+                None => plain,
+                Some("!!merge" | "tag:yaml.org,2002:merge") => true,
+                _ => false,
+            };
+        Ok((key, merge))
     }
 
     fn is_seq_entry_start(&self) -> bool {

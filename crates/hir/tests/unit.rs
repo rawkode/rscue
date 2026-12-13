@@ -547,17 +547,26 @@ valAlias: foo: V={ a: V.b, b: 1 }
 
     // Value alias `valAlias: foo: V={ a: V.b, b: 1 }`
     let va_f = find_field(&hir, root, "valAlias", LabelKind::Regular);
-    let HirExpr::Struct { struct_id: va_st, .. } = hir.expr(hir.field_conjunct(va_f.conjuncts.start).value) else {
+    let HirExpr::Struct {
+        struct_id: va_st, ..
+    } = hir.expr(hir.field_conjunct(va_f.conjuncts.start).value)
+    else {
         panic!("expected struct");
     };
     let foo_f = find_field(&hir, *va_st, "foo", LabelKind::Regular);
-    let HirExpr::Struct { struct_id, .. } = hir.expr(hir.field_conjunct(foo_f.conjuncts.start).value)
-    else { panic!("expected a struct with a self binding"); };
+    let HirExpr::Struct { struct_id, .. } =
+        hir.expr(hir.field_conjunct(foo_f.conjuncts.start).value)
+    else {
+        panic!("expected a struct with a self binding");
+    };
     let lets = hir.let_list(hir.hir_struct(*struct_id).lets);
     assert_eq!(lets.len(), 1);
     assert!(matches!(
         hir.expr(hir.hir_let(lets[0]).value),
-        HirExpr::Ref { reference: rscue_hir::ResolvedRef::SelfValue { depth: 0 }, .. }
+        HirExpr::Ref {
+            reference: rscue_hir::ResolvedRef::SelfValue { depth: 0 },
+            ..
+        }
     ));
 }
 
@@ -853,7 +862,10 @@ base: { a: 1 }
             assert_eq!(defaults, vec![true, true, false]);
             assert!(matches!(
                 hir.expr(arm_slice[1].expr),
-                HirExpr::Disjunction { has_defaults: false, .. }
+                HirExpr::Disjunction {
+                    has_defaults: false,
+                    ..
+                }
             ));
         }
         other => panic!("expected Disjunction, got {other:?}"),
@@ -1196,7 +1208,6 @@ st: #{
     assert_eq!(bf_comp.fallback.unwrap().kind, FallbackKind::Fallback);
 }
 
-
 #[test]
 fn fixed_binary_operands_are_invalid_even_when_not_evaluated() {
     for (source, operand) in [
@@ -1243,7 +1254,10 @@ fn let_dependency_cycles_are_rejected_before_evaluation() {
     ] {
         let (_, _, diags) = compile_single(src);
         assert!(
-            diags.diagnostics().iter().any(|d| d.message.contains("cyclic references in let")),
+            diags
+                .diagnostics()
+                .iter()
+                .any(|d| d.message.contains("cyclic references in let")),
             "{src} {diags:?}"
         );
     }
@@ -1273,10 +1287,17 @@ fn detecting_unused_bindings_is_optional_and_lexically_scoped() {
         &mut hir,
         &mut diags,
     );
-    let messages = diags.diagnostics().iter().map(|d| d.message.as_str()).collect::<Vec<_>>();
+    let messages = diags
+        .diagnostics()
+        .iter()
+        .map(|d| d.message.as_str())
+        .collect::<Vec<_>>();
     assert_eq!(
         messages,
-        ["imported and not used: \"strings\" as unused", "unreferenced alias or let clause X"]
+        [
+            "imported and not used: \"strings\" as unused",
+            "unreferenced alias or let clause X"
+        ]
     );
 }
 

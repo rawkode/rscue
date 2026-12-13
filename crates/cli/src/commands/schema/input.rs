@@ -435,12 +435,8 @@ impl Context {
         }
         if let Some(test) = schema.get("if") {
             let test = self.expression(test)?;
-            let yes = self.expression(
-                schema.get("then").unwrap_or(&Value::Bool(true)),
-            )?;
-            let no = self.expression(
-                schema.get("else").unwrap_or(&Value::Bool(true)),
-            )?;
+            let yes = self.expression(schema.get("then").unwrap_or(&Value::Bool(true)))?;
+            let no = self.expression(schema.get("else").unwrap_or(&Value::Bool(true)))?;
             terms.push(format!("matchIf({test}, {yes}, {no})"));
         }
         if let Some(exclude) = schema.get("not") {
@@ -459,7 +455,9 @@ impl Context {
             kubernetes::constraints(schema, ty, &mut self.imports, &mut terms)?;
         }
         let position = match position {
-            Position::Field if !terms.is_empty() || schema["nullable"] == true => Position::Expression,
+            Position::Field if !terms.is_empty() || schema["nullable"] == true => {
+                Position::Expression
+            }
             other => other,
         };
         let shape = match ty {
@@ -725,10 +723,7 @@ impl Context {
                 } else {
                     tests.join(" & ")
                 };
-                lines.push(format!(
-                    "[{filter}]: {}",
-                    self.expression(v)?
-                ));
+                lines.push(format!("[{filter}]: {}", self.expression(v)?));
                 if crd && schema["x-kubernetes-preserve-unknown-fields"] == true {
                     lines.push("...".into());
                 }

@@ -1492,10 +1492,16 @@ where
                 ));
             }
             if module_lookup && let Some(qualifier) = spec.requested_pkg {
-                if module_wildcard && ignored_files.iter().any(|file| {
-                    !matches!(file.reason, ExcludeReason::UnderscoreFile)
-                }) {
-                    return Err(excluded_package(session.working_dir, spec.instance_import_path, &mut ignored_files));
+                if module_wildcard
+                    && ignored_files
+                        .iter()
+                        .any(|file| !matches!(file.reason, ExcludeReason::UnderscoreFile))
+                {
+                    return Err(excluded_package(
+                        session.working_dir,
+                        spec.instance_import_path,
+                        &mut ignored_files,
+                    ));
                 }
                 let mut excluded = 0;
                 for file in &ignored_files {
@@ -1806,49 +1812,68 @@ where
                     version,
                     qualifier: want_pkg,
                     explicit_qualifier: false,
-                }.to_string();
-                let dep_indices = self.load_package_dirs(
-                    session,
-                    PackageDirSpec {
-                        main_module: input.main_module,
-                        from_module: dep_mod_ctx.as_deref(),
-                        dirs: &dirs,
-                        display_import_path: &dep_display,
-                        instance_import_path: &dep_import,
-                        requested_pkg: Some(want_pkg),
-                        in_main_module: dep_in_main,
-                        lookup: DirectoryLookup::Module,
-                        resolved_module_version,
-                    },
-                ).map_err(|mut error| {
-                    match &mut error {
-                        LoaderError::ModulePackageNotFound { reason, .. } => {
-                            return input.import_failed(session, &raw, import, reason);
+                }
+                .to_string();
+                let dep_indices = self
+                    .load_package_dirs(
+                        session,
+                        PackageDirSpec {
+                            main_module: input.main_module,
+                            from_module: dep_mod_ctx.as_deref(),
+                            dirs: &dirs,
+                            display_import_path: &dep_display,
+                            instance_import_path: &dep_import,
+                            requested_pkg: Some(want_pkg),
+                            in_main_module: dep_in_main,
+                            lookup: DirectoryLookup::Module,
+                            resolved_module_version,
+                        },
+                    )
+                    .map_err(|mut error| {
+                        match &mut error {
+                            LoaderError::ModulePackageNotFound { reason, .. } => {
+                                return input.import_failed(session, &raw, import, reason);
+                            }
+                            LoaderError::Vfs(err) if err.kind == VfsErrorKind::PermissionDenied => {
+                                let name = rawarg::decode(
+                                    err.path.file_name().unwrap_or(err.path.as_os_str()),
+                                );
+                                let detail =
+                                    crate::modload_error::format_vfs_path_error("open", &name, err);
+                                return input.import_failed(
+                                    session,
+                                    &raw,
+                                    import,
+                                    &format!("cannot get imports: {detail}"),
+                                );
+                            }
+                            LoaderError::PlainDiagnostic(reason) if want_pkg == "*" => {
+                                return session.import_diagnostic(
+                                    &input.files,
+                                    &raw,
+                                    String::new(),
+                                    std::mem::take(reason),
+                                    None,
+                                );
+                            }
+                            LoaderError::ImportDiagnostic {
+                                packages,
+                                positions,
+                                ..
+                            } => {
+                                packages.push(input.instance_import_path.to_owned());
+                                positions.extend(import_position(
+                                    session.source_map,
+                                    &input.files,
+                                    &raw,
+                                ));
+                            }
+                            _ => {}
                         }
-                        LoaderError::Vfs(err) if err.kind == VfsErrorKind::PermissionDenied => {
-                            let name = rawarg::decode(err.path.file_name().unwrap_or(err.path.as_os_str()));
-                            let detail = crate::modload_error::format_vfs_path_error("open", &name, err);
-                            return input.import_failed(
-                                session, &raw, import, &format!("cannot get imports: {detail}"),
-                            );
-                        }
-                        LoaderError::PlainDiagnostic(reason) if want_pkg == "*" => {
-                            return session.import_diagnostic(
-                                &input.files, &raw, String::new(), std::mem::take(reason), None,
-                            );
-                        }
-                        LoaderError::ImportDiagnostic { packages, positions, .. } => {
-                            packages.push(input.instance_import_path.to_owned());
-                            positions.extend(import_position(session.source_map, &input.files, &raw));
-                        }
-                        _ => {}
-                    }
-                    error
-                })?;
+                        error
+                    })?;
                 if let Some(&dep_idx) = dep_indices.first() {
-                    session
-                        .resolved_import_cache
-                        .insert(cache_key, dep_idx);
+                    session.resolved_import_cache.insert(cache_key, dep_idx);
                     let dep_key = session.result.packages[dep_idx].import_path.clone();
                     resolved_import_map.insert(raw, dep_key.clone());
                     if !package_imports.contains(&dep_key) {
@@ -1909,9 +1934,12 @@ where
                 .as_ref()
                 .is_some_and(|file| !file.module.is_empty())
         {
-            let invalid = |reason| LoaderError::PlainDiagnostic(format!(
-                "cannot determine import path for {} ({reason})", go_quote(target, '"')
-            ));
+            let invalid = |reason| {
+                LoaderError::PlainDiagnostic(format!(
+                    "cannot determine import path for {} ({reason})",
+                    go_quote(target, '"')
+                ))
+            };
             if !dir.starts_with(&ctx.root) {
                 return Err(invalid("dir outside of root"));
             }
@@ -2432,12 +2460,14 @@ where
         if is_local {
             // A trailing slash or package qualifier disambiguates a directory
             // whose name would otherwise be parsed as a file with an extension.
-            if explicit_pkg.is_none() && trimmed_dir == base_target
+            if explicit_pkg.is_none()
+                && trimmed_dir == base_target
                 && let Some(ext) = dir.extension().filter(|ext| !ext.is_empty())
                 && self.registry.fs().is_dir(&resolved_dir)
             {
                 return Err(LoaderError::PlainDiagnostic(format!(
-                    "unknown file extension .{}", rawarg::decode(ext)
+                    "unknown file extension .{}",
+                    rawarg::decode(ext)
                 )));
             }
             let mod_ctx = self.local_module(&session, &resolved_dir, target)?;
@@ -2449,21 +2479,20 @@ where
             let instance_import = local_package_import_path(mod_ctx.as_ref(), &display);
 
             let dirs = [(bound, resolved_dir)];
-            let root_indices = self
-                .load_package_dirs(
-                    &mut session,
-                    PackageDirSpec {
-                        main_module: mod_ctx.as_ref(),
-                        from_module: mod_ctx.as_ref(),
-                        dirs: &dirs,
-                        display_import_path: &display,
-                        instance_import_path: &instance_import,
-                        requested_pkg: explicit_pkg,
-                        in_main_module: true,
-                        lookup: DirectoryLookup::Local(trimmed_dir),
-                        resolved_module_version: None,
-                    },
-                )?;
+            let root_indices = self.load_package_dirs(
+                &mut session,
+                PackageDirSpec {
+                    main_module: mod_ctx.as_ref(),
+                    from_module: mod_ctx.as_ref(),
+                    dirs: &dirs,
+                    display_import_path: &display,
+                    instance_import_path: &instance_import,
+                    requested_pkg: explicit_pkg,
+                    in_main_module: true,
+                    lookup: DirectoryLookup::Local(trimmed_dir),
+                    resolved_module_version: None,
+                },
+            )?;
             for idx in root_indices {
                 if !session.result.roots.contains(&idx) {
                     session.result.roots.push(idx);
@@ -2534,21 +2563,20 @@ where
         } = resolved
         {
             let dep_display = parsed.unqualified();
-            let root_indices = self
-                .load_package_dirs(
-                    &mut session,
-                    PackageDirSpec {
-                        main_module: main_mod.as_ref(),
-                        from_module: module_ctx.as_deref(),
-                        dirs: &dirs,
-                        display_import_path: &dep_display,
-                        instance_import_path: target,
-                        requested_pkg: Some(import.qualifier),
-                        in_main_module,
-                        lookup: DirectoryLookup::Module,
-                        resolved_module_version,
-                    },
-                )?;
+            let root_indices = self.load_package_dirs(
+                &mut session,
+                PackageDirSpec {
+                    main_module: main_mod.as_ref(),
+                    from_module: module_ctx.as_deref(),
+                    dirs: &dirs,
+                    display_import_path: &dep_display,
+                    instance_import_path: target,
+                    requested_pkg: Some(import.qualifier),
+                    in_main_module,
+                    lookup: DirectoryLookup::Module,
+                    resolved_module_version,
+                },
+            )?;
             for idx in root_indices {
                 if !session.result.roots.contains(&idx) {
                     session.result.roots.push(idx);

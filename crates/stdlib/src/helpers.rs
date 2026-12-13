@@ -527,7 +527,9 @@ fn compare_values(
                             break;
                         }
                     }
-                    let Some(index) = matched else { return Ok(false) };
+                    let Some(index) = matched else {
+                        return Ok(false);
+                    };
                     rest.swap_remove(index);
                 }
             }
@@ -1060,17 +1062,22 @@ fn validate_against_bounds(
         check_not_bottom(bound_val)?;
         match op {
             BoundOp::Eq | BoundOp::Ne => {
-                if op == BoundOp::Ne && bound_val.kind() == ValueKind::Null && val.kind() != ValueKind::Null {
+                if op == BoundOp::Ne
+                    && bound_val.kind() == ValueKind::Null
+                    && val.kind() != ValueKind::Null
+                {
                     continue;
                 }
                 if val.is_concrete() && bound_val.is_concrete() {
                     if cue_values_equal(val, bound_val)? != (op == BoundOp::Eq) {
-                        return Err(ValidatorError::conflict(
-                            format!("value violates {op} bound constraint"),
-                        ));
+                        return Err(ValidatorError::conflict(format!(
+                            "value violates {op} bound constraint"
+                        )));
                     }
                 } else if concrete_required {
-                    return Err(ValidatorError::incomplete(format!("incomplete value for {op} bound")));
+                    return Err(ValidatorError::incomplete(format!(
+                        "incomplete value for {op} bound"
+                    )));
                 }
             }
             BoundOp::Lt | BoundOp::Le | BoundOp::Gt | BoundOp::Ge => {

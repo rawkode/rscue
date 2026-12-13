@@ -232,9 +232,13 @@ pub struct CueScopeResolver {
 
 impl CueScopeResolver {
     fn self_reference(&self) -> Option<ResolvedRef> {
-        self.frames.iter().rev()
+        self.frames
+            .iter()
+            .rev()
             .position(|frame| matches!(frame.kind, ScopeKind::Struct | ScopeKind::PackageRoot))
-            .map(|depth| ResolvedRef::SelfValue { depth: depth as u16 })
+            .map(|depth| ResolvedRef::SelfValue {
+                depth: depth as u16,
+            })
     }
 
     /// Creates a new [`CueScopeResolver`].

@@ -143,9 +143,16 @@ pub fn inject_embeds_in_package<F: FileSystem>(
     hir: &mut HirArena,
     hir_pkg: HirPackageId,
 ) -> Result<(), EvalError> {
-    match inject_embeds(fs, Some(module_root), Sources::ReadOnly(source_map), hir, hir_pkg, None)
-        .into_iter()
-        .next()
+    match inject_embeds(
+        fs,
+        Some(module_root),
+        Sources::ReadOnly(source_map),
+        hir,
+        hir_pkg,
+        None,
+    )
+    .into_iter()
+    .next()
     {
         Some(error) => Err(EvalError::Embed(error.message)),
         None => Ok(()),
@@ -369,7 +376,9 @@ impl<F: FileSystem> PackageEmbedLoader<'_, F> {
                 let effective_kind = infer_embed_kind(&target_path, spec.kind.as_deref())?;
                 self.decode(data, effective_kind, rel_path, positions, false)
             }
-            EmbedTarget::Glob(pattern) => self.resolve_embed_glob(base_dir, pattern, &spec, positions),
+            EmbedTarget::Glob(pattern) => {
+                self.resolve_embed_glob(base_dir, pattern, &spec, positions)
+            }
         }
     }
 
@@ -577,9 +586,11 @@ impl<F: FileSystem> PackageEmbedLoader<'_, F> {
         glob: bool,
     ) -> Result<MaterializedValue, EvalError> {
         let format = match kind {
-            EmbedKind::Text => return String::from_utf8(bytes)
-                .map(MaterializedValue::string)
-                .map_err(|e| EvalError::Embed(format!("text file is not valid UTF-8: {e}"))),
+            EmbedKind::Text => {
+                return String::from_utf8(bytes)
+                    .map(MaterializedValue::string)
+                    .map_err(|e| EvalError::Embed(format!("text file is not valid UTF-8: {e}")));
+            }
             EmbedKind::Binary => return Ok(MaterializedValue::bytes(bytes)),
             EmbedKind::Json => "JSON",
             EmbedKind::Jsonl => "JSONL",
@@ -598,9 +609,13 @@ impl<F: FileSystem> PackageEmbedLoader<'_, F> {
                 .map(&mut record)
                 .map_err(|e| e.error),
             EmbedKind::Json => json_fmt::parse_json(&text).map_err(|e| e.error),
-            EmbedKind::Yaml if capture => yaml::unmarshal_yaml_with_locations(&text).map(&mut record),
+            EmbedKind::Yaml if capture => {
+                yaml::unmarshal_yaml_with_locations(&text).map(&mut record)
+            }
             EmbedKind::Yaml => yaml::unmarshal_yaml(text.as_bytes()),
-            EmbedKind::Toml if capture => encoding_toml::unmarshal_with_locations(&text).map(&mut record),
+            EmbedKind::Toml if capture => {
+                encoding_toml::unmarshal_with_locations(&text).map(&mut record)
+            }
             EmbedKind::Toml => encoding_toml::unmarshal(text.as_bytes()),
             EmbedKind::Jsonl if capture => json_fmt::parse_json_stream_with_locations(&text)
                 .map(|(values, locations)| {

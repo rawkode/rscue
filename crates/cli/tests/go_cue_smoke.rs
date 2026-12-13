@@ -91,7 +91,8 @@ fn go_cue_batch_validation() {
 #[test]
 #[ignore = "requires the pinned Go CUE executable; run explicitly in differential CI"]
 fn go_cue_rejects_forbidden_fields_and_incompatible_scalars() {
-    let oracle = std::env::var_os("GO_CUE_BIN").expect("set GO_CUE_BIN to the pinned Go CUE binary");
+    let oracle =
+        std::env::var_os("GO_CUE_BIN").expect("set GO_CUE_BIN to the pinned Go CUE binary");
     let tmp = tempfile::tempdir().unwrap();
     for (schema, data) in [
         ("close({x:int})", r#"{"x":1,"y":2}"#),

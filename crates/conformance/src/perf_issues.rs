@@ -1095,10 +1095,13 @@ mod tests {
             }
         }
         let mut elapsed = [99.0, 4.0, 5.0, 2.0].into_iter();
-        let median = sample_median(1, 3, true, || Ok(ScalingMeasurement {
-            elapsed_ms: elapsed.next().unwrap(),
-            ..normal.clone()
-        })).unwrap();
+        let median = sample_median(1, 3, true, || {
+            Ok(ScalingMeasurement {
+                elapsed_ms: elapsed.next().unwrap(),
+                ..normal.clone()
+            })
+        })
+        .unwrap();
         assert_eq!(median.elapsed_ms, 4.0);
     }
 

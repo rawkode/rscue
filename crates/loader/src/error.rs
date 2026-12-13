@@ -182,7 +182,9 @@ impl LoaderError {
 fn format_package_conflict(dir: &Path, packages: &[String], files: &[String]) -> String {
     use crate::module::go_quote;
     let dir = rawarg::decode(dir.file_name().unwrap_or(dir.as_os_str()));
-    let mut entries = packages.iter().zip(files)
+    let mut entries = packages
+        .iter()
+        .zip(files)
         .map(|(pkg, file)| format!("{} ({file})", go_quote(pkg, '"')));
     match (entries.next(), entries.next()) {
         (Some(a), Some(b)) => format!("found packages {a} and {b} in {}", go_quote(&dir, '"')),

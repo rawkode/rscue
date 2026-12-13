@@ -13,9 +13,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use rscue_core::{
-    Attr, BottomData, BottomInfo, BottomKind, BoundOp, CueFloat, CueInt, CueNumericOps,
-    Diagnostic, FieldDoc, FieldInfo, FxInterner, IncompleteExpression, Interner, NumericOps, Span, Spanned, ValidatorConstraint,
-    ValidatorError, ValueKind, ValueView,
+    Attr, BottomData, BottomInfo, BottomKind, BoundOp, CueFloat, CueInt, CueNumericOps, Diagnostic,
+    FieldDoc, FieldInfo, FxInterner, IncompleteExpression, Interner, NumericOps, Span, Spanned,
+    ValidatorConstraint, ValidatorError, ValueKind, ValueView,
 };
 use rscue_hir::HirArena;
 use rscue_parser::FieldConstraint;
@@ -224,11 +224,15 @@ fn check_materialized_bound(
                     views_structurally_equal(expected.as_ref(), val, ops)
                 }
                 _ => {
-                    return Err(ValidatorError::conflict(format!("mismatched types for {op} bound")));
+                    return Err(ValidatorError::conflict(format!(
+                        "mismatched types for {op} bound"
+                    )));
                 }
             };
             if equal != (op == BoundOp::Eq) {
-                Err(ValidatorError::conflict(format!("value violates {op} bound")))
+                Err(ValidatorError::conflict(format!(
+                    "value violates {op} bound"
+                )))
             } else {
                 Ok(())
             }
@@ -1407,7 +1411,8 @@ fn freeze_vertex_impl(
         && let VertexValue::Bottom(b) = &vertex.value
         && b.kind == BottomKind::Incomplete
         && !b.optional_miss
-        && let Some(expression) = origin.and_then(|o| o.partial_expression(arena, &vertex.conjuncts))
+        && let Some(expression) =
+            origin.and_then(|o| o.partial_expression(arena, &vertex.conjuncts))
     {
         Arc::new(EvalNode::Deferred {
             error: Box::new(b.to_bottom_data()),

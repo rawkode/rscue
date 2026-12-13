@@ -1676,7 +1676,10 @@ fn deep_acyclic_chains_and_true_cycle_separation() {
         d: #d
         "#,
     );
-    assert_eq!(same_def_unroll_out["d"]["ben"], serde_json::json!([{"pos": 0}]));
+    assert_eq!(
+        same_def_unroll_out["d"]["ben"],
+        serde_json::json!([{"pos": 0}])
+    );
 
     // Mutual cyclic disjunction terminates rapidly without overflowing stack
     let mutual_disj_out = eval_src(

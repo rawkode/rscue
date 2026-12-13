@@ -105,9 +105,13 @@ impl CliCommand for ExportCommand {
             ExportFormat::Cue => {
                 plan.package_header = self.args.package.as_deref().filter(|pkg| !pkg.is_empty());
                 plan.exporter = AnyExporter::Cue(
-                    CueExporter::new(CueOptions::export().with_use_tabs(true).with_attributes(protobuf))
-                        .with_cli_layout(true)
-                        .with_documentation(encoding != OutputFormatArg::CueCompact),
+                    CueExporter::new(
+                        CueOptions::export()
+                            .with_use_tabs(true)
+                            .with_attributes(protobuf),
+                    )
+                    .with_cli_layout(true)
+                    .with_documentation(encoding != OutputFormatArg::CueCompact),
                 );
             }
             ExportFormat::Json => {

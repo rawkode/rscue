@@ -1001,7 +1001,7 @@ fn complete_file_followed_by_unmatched_closing_brace_expects_eof() {
 fn explicit_anonymous_package_is_valid() {
     let mut diagnostics = VecDiagnosticSink::new();
     let (file, arena) = parse_file(FileId::new(0), "package _\nx: 1\n", &mut diagnostics);
-    assert!(!diagnostics.has_errors(), "{:?}",diagnostics.diagnostics());
+    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diagnostics());
     assert_eq!(arena.str(file.package.unwrap().name.name), "_");
 }
 
