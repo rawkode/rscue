@@ -2988,12 +2988,71 @@ where
                 ),
             }
         }
+        HirBinaryOp::Add if matches!((&lval, &rval), (VertexValue::List(_), VertexValue::List(_))) => {
+            list_arithmetic(op, &lval, &rval, span, &state.arena, state.hir.interner())
+        }
+        HirBinaryOp::Mul if matches!((&lval, &rval),
+            (VertexValue::List(_), VertexValue::Int { concrete: Some(_), .. })
+            | (VertexValue::Int { concrete: Some(_), .. }, VertexValue::List(_))) => {
+            list_arithmetic(op, &lval, &rval, span, &state.arena, state.hir.interner())
+        }
         HirBinaryOp::Add => eval_add(&lval, &rval, &ops, span),
         HirBinaryOp::Sub => eval_sub(&lval, &rval, &ops, span),
         HirBinaryOp::Mul => eval_mul(&lval, &rval, &ops, span),
         HirBinaryOp::Div => eval_div(&lval, &rval, &ops, span),
     };
     state.arena.alloc_val(res, span)
+}
+
+/// List arithmetic was retired in CUE v0.11. Incomplete operands remain a
+/// deferred constraint, e.g. the fixed Go array form "5 * [int]" in a
+/// definition. They must still fail when concrete data is required.
+fn list_arithmetic(
+    op: HirBinaryOp,
+    lhs: &VertexValue,
+    rhs: &VertexValue,
+    span: Span,
+    arena: &EvalArena,
+    interner: &rscue_core::FxInterner,
+) -> VertexValue {
+    for (side, operand) in [("left", lhs), ("right", rhs)] {
+        let VertexValue::List(list) = operand else {
+            continue;
+        };
+        for (i, &id) in list.elems.iter().enumerate() {
+            let value = unwrap_default_val(&arena.vertex(id).value, arena);
+            if let VertexValue::Bottom(bottom) = value {
+                return VertexValue::Bottom(bottom.clone());
+            }
+            if !value.is_concrete_scalar()
+                && !rscue_core::ValueView::is_concrete(&ArenaView::from_value(
+                    value, arena, interner,
+                ))
+            {
+                let symbol = if op == HirBinaryOp::Add { "+" } else { "*" };
+                return VertexValue::bottom(
+                    BottomKind::Incomplete,
+                    format!(
+                        "invalid {side}-hand value to '{symbol}' (type list): {i}: incomplete value {}",
+                        kind_label(value)
+                    ),
+                    span,
+                );
+            }
+        }
+    }
+    let (operation, function) = if op == HirBinaryOp::Add {
+        ("Addition", "list.Concat")
+    } else {
+        ("Multiplication", "list.Repeat")
+    };
+    VertexValue::bottom(
+        BottomKind::EvalError,
+        format!(
+            "{operation} of lists is superseded by {function}; see https://cuelang.org/e/v0.11-list-arithmetic"
+        ),
+        span,
+    )
 }
 
 fn is_bottom_for_eq(val: &VertexValue, arena: &EvalArena) -> bool {

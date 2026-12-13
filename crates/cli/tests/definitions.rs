@@ -370,3 +370,25 @@ fn vet_reports_the_original_selected_value_and_json_field() {
         "bad: field not allowed:\n    ./in.json:3:4\n"
     );
 }
+
+#[test]
+fn list_arithmetic_is_deferred_only_for_incomplete_elements() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let source = cwd.join("array.cue");
+    for expr in ["3 * [int]", "[int] * 3", "[int] + [1]", "2 * [{n: string}]"] {
+        std::fs::write(&source, format!("#Array: {expr}\n")).unwrap();
+        success(run(cwd, &["vet", "-c=false", "array.cue"]));
+        assert!(
+            !run(cwd, &["export", "-e", "#Array", "array.cue"])
+                .status
+                .success()
+        );
+    }
+    for (expr, replacement) in [("2 * [1]", "list.Repeat"), ("[1] + [2]", "list.Concat")] {
+        std::fs::write(&source, format!("array: {expr}\n")).unwrap();
+        let out = run(cwd, &["vet", "-c=false", "array.cue"]);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(replacement));
+    }
+}
