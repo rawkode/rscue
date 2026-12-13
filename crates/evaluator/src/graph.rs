@@ -529,6 +529,16 @@ pub struct StructData {
 }
 
 impl StructData {
+    /// Only regular or required fields and plain struct literals require an
+    /// object. An embedding can otherwise supply a scalar or list value.
+    pub(crate) fn permits_scalar(&self) -> bool {
+        !self.has_plain_literal
+            && !self
+                .fields
+                .iter()
+                .any(|f| f.label.is_regular() && f.constraint != FieldConstraint::Optional)
+    }
+
     /// Freeze the allowed field set when applying an explicit close or
     /// importing a closed struct from the public materialized value API.
     pub(crate) fn close(&mut self, span: Span) {

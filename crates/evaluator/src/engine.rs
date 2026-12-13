@@ -3166,6 +3166,13 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
 
     if !recipes.is_empty()
         && !unwrapped_evaluated
+        // A bare disjunction may contribute its own defaults. Distributing
+        // the other operand first would discard them before intersection.
+        && !recipes.iter().all(|&(sid, ..)| {
+            let st = state.hir.hir_struct(sid);
+            st.decls.len() == 1 && matches!(state.hir.expr_list(st.embeddings),[expr]
+                if matches!(state.hir.expr(*expr), HirExpr::Disjunction{..}))
+        })
         && extra_vals.iter().all(|&ev| {
             matches!(
                 &state.arena.vertex(ev).value,
@@ -4370,6 +4377,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
     let mut comp_done = vec![false; pending_comps.len()];
     let mut dyn_done_count = 0usize;
     let mut emb_idx = 0usize;
+    let mut deferred_embedding = None;
     let mut embedded_scalars: Vec<VertexValue> = Vec::new();
     struct DisjunctionSplit {
         expr: HirExprId,
@@ -4775,6 +4783,9 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                         vm.mat_flags = 0;
                         return;
                     }
+                    // An unresolved embedded computation is not an empty
+                    // struct. It may later resolve to a scalar or a list.
+                    deferred_embedding.get_or_insert(b);
                 }
                 other => {
                     if other.is_concrete_scalar()
@@ -5049,12 +5060,75 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
         }
     }
 
-    // Disjunction splits from embedded disjunctions
+    if let Some(bottom) = deferred_embedding
+        && embedded_scalars.is_empty()
+        && disjunction_splits.is_empty()
+        && let VertexValue::Struct(st) = &state.arena.vertex(target_vid).value
+        && st.permits_scalar()
+        && st.embedded_scalar.is_none()
+    {
+        let target = state.arena.vertex_mut(target_vid);
+        target.value = VertexValue::Bottom(bottom);
+        target.state = EvalState::Evaluated;
+        target.mat_flags = 0;
+        return;
+    }
     if !disjunction_splits.is_empty() {
         let mut base_st = match &state.arena.vertex(target_vid).value {
             VertexValue::Struct(s) => (**s).clone(),
             _ => StructData::default(),
         };
+        if base_st.permits_scalar() && !embedded_scalars.is_empty() {
+            let mut existing = base_st
+                .embedded_scalar
+                .take()
+                .map_or(VertexValue::Top, |v| *v);
+            for scalar in embedded_scalars {
+                existing = call_unifier(
+                    &existing,
+                    &scalar,
+                    None,
+                    None,
+                    span,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+            }
+            base_st.embedded_scalar = Some(Box::new(existing));
+        }
+        // With no additional constraints the embedding already has the
+        // correct alternatives. Reattaching the parent to each child would
+        // replay all siblings on the next intersection.
+        if disjunction_splits.len() == 1
+            && base_st.fields.is_empty()
+            && base_st.attrs.is_empty()
+            && base_st.patterns.is_empty()
+            && base_st.dynamic_fields.is_empty()
+            && base_st.closed_sets.is_empty()
+            && base_st.validators.is_empty()
+            && base_st.embedded_scalar.is_none()
+            && !base_st.has_plain_literal
+            && !base_st.is_closed
+            && !base_st.has_ellipsis
+        {
+            let split = disjunction_splits.pop().unwrap();
+            let value = default_resolver.normalize_disjunction_with_interner(
+                split.branches,
+                split.has_default,
+                &mut state.arena,
+                state.hir.interner(),
+                span,
+            );
+            let target = state.arena.vertex_mut(target_vid);
+            target.value = value;
+            target.state = EvalState::Evaluated;
+            target.mat_flags = 0;
+            return;
+        }
         let mut saved_open_flags: SmallVec<[(usize, bool); 4]> = SmallVec::new();
         for split in &disjunction_splits {
             let mut cur_ocs = split.owner;
@@ -5148,6 +5222,39 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                             state.arena.vertex_mut(eff_b_vid).origin_structs = b_origins;
                         }
                     }
+                    // A bare embedding has no implicit object constraint.
+                    // A primitive alternative contributes its value to the
+                    // surrounding scope without imposing struct kind.
+                    if !matches!(state.arena.vertex(eff_b_vid).value, VertexValue::Struct(_))
+                        && branch_base.permits_scalar()
+                    {
+                        let mut value = state.arena.vertex(eff_b_vid).value.clone();
+                        if let Some(existing) = &branch_base.embedded_scalar {
+                            value = call_unifier(
+                                existing,
+                                &value,
+                                None,
+                                Some(eff_b_vid),
+                                span,
+                                state,
+                                unifier,
+                                bound_checker,
+                                closedness,
+                                cycle_detector,
+                                default_resolver,
+                            );
+                        }
+                        if value.is_bottom() {
+                            split_failed.push(state.arena.alloc_val(value, span));
+                            continue;
+                        }
+                        branch_base.embedded_scalar = Some(Box::new(value));
+                        let mut chosen = cur_chosen.clone();
+                        chosen.push(eff_b_vid);
+                        let next_def = *cur_def && (!split.has_default || b_def);
+                        next_branches.push((branch_base, next_def, chosen));
+                        continue;
+                    }
                     let copy_vid = state
                         .arena
                         .alloc_val(VertexValue::struct_val(branch_base), span);
@@ -5222,6 +5329,18 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
         let branch_vertices: Vec<(bool, VertexId)> = current_branches
             .into_iter()
             .map(|(mut st, is_def, chosen)| {
+                // The scalar is already the result of choosing a branch.
+                // Replaying the enclosing recipe here would re-enter the
+                // same disjunction on every subsequent unification.
+                if st.embedded_scalar.is_some() {
+                    let value =
+                        if st.fields.is_empty() && st.attrs.is_empty() && st.patterns.is_empty() {
+                            *st.embedded_scalar.take().unwrap()
+                        } else {
+                            VertexValue::struct_val(st)
+                        };
+                    return (is_def, state.arena.alloc_val(value, span));
+                }
                 let mut origins = st.origin_structs.clone();
                 for &os in &orig_origins {
                     if !origins.contains(&os) {
@@ -5360,14 +5479,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                     default_resolver,
                 );
             }
-            // Optional constraints alone do not force an embedded value
-            // to be a struct. Required and regular fields do.
-            if st.has_plain_literal
-                || st
-                    .fields
-                    .iter()
-                    .any(|f| f.label.is_regular() && f.constraint != FieldConstraint::Optional)
-            {
+            if !st.permits_scalar() {
                 match combined {
                     VertexValue::Top => {}
                     VertexValue::Validator(vs) => st.validators.extend(vs),

@@ -290,3 +290,54 @@ fn fixed_unary_operands_fail_only_when_evaluated() {
         json!({"y":{"n":1,"x":-1}})
     );
 }
+
+#[test]
+fn embedded_computations_and_choices_keep_their_value_kind() {
+    let result = evaluate(
+        r#"
+        _t: {#p: string, "hello \(#p)"}
+        r: "\(_t)"
+        a: *1 | int
+        b: *3 | int
+        choices: {b & a}
+    "#,
+    );
+    assert!(!result.has_errors(), "{:?}", result.value.collect_errors());
+    assert!(export_json(&result.value).is_err());
+    assert_eq!(
+        export(
+            r#"
+        x: {*1 | 2} & 2
+        y: {*int | string} & "value"
+        z: {#n: 2, *#n | 3}
+        item: {*{a: 1} | 2} & 2
+    "#
+        ),
+        json!({"x":2,"y":"value","z":2,"item":2})
+    );
+}
+
+#[test]
+fn applying_a_type_to_an_embedded_alternative_does_not_replay_its_parent() {
+    let incomplete = evaluate("v: {*int|string} & int");
+    assert!(!incomplete.has_errors());
+    assert!(export_json(&incomplete.value).is_err());
+    assert_eq!(
+        export("v: {*[1]|[2]} & [1], w: {*1|2} & >0"),
+        json!({"v":[1], "w":1}),
+    );
+    for expr in ["{*int|string} & [1]", "{*{a:1}|[]} & string"] {
+        assert!(evaluate(&format!("v: {expr}")).has_errors(), "{expr}");
+    }
+}
+
+#[test]
+fn an_embedded_default_participates_in_an_outer_disjunction_intersection() {
+    assert_eq!(
+        export(r#"
+        number: {*1 | {a: 1}} & (int | {a: 1})
+        object: {*{a: 1} | 2} & (int | {a: 1})
+        "#),
+        json!({"number":1,"object":{"a":1}}),
+    );
+}
