@@ -77,7 +77,9 @@ impl CliCommand for ExportCommand {
         let mut plan = BatchRenderPlan::new(format, true);
         match format {
             ExportFormat::Cue => {
-                plan.exporter = AnyExporter::Cue(CueExporter::new(CueOptions::export()));
+                plan.exporter = AnyExporter::Cue(
+                    CueExporter::new(CueOptions::export().with_use_tabs(true)).with_cli_layout(true),
+                );
             }
             ExportFormat::Json => {
                 let options = if self.args.compact {

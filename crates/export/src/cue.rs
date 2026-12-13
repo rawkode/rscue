@@ -18,13 +18,25 @@ const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CueExporter {
     options: CueOptions,
+    cli_layout: bool,
 }
 
 impl CueExporter {
     /// Creates a [`CueExporter`] with the specified [`CueOptions`].
     #[inline]
     pub const fn new(options: CueOptions) -> Self {
-        Self { options }
+        Self {
+            options,
+            cli_layout: false,
+        }
+    }
+
+    /// Render the CUE CLI's compact nested fields, aligned values and inline list
+    /// elements. This view elides closedness like `cue eval`; leave it disabled
+    /// to retain explicit `close` calls when serializing schemas.
+    pub const fn with_cli_layout(mut self, enabled: bool) -> Self {
+        self.cli_layout = enabled;
+        self
     }
 
     /// Creates a [`CueExporter`] configured for `cue eval` defaults.
@@ -140,7 +152,7 @@ impl CueExporter {
                 None => Err(incomplete_error(value, path)),
             },
             ValueKind::Struct => {
-                self.write_struct(value, w, depth, path, is_root, in_definition)
+                self.write_struct(value, w, depth, path, is_root, in_definition, true)
             }
             ValueKind::List => self.write_list(value, w, depth, path),
             ValueKind::Bound => {
@@ -189,6 +201,7 @@ impl CueExporter {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn write_struct<V, W>(
         &self,
         value: &V,
@@ -197,13 +210,16 @@ impl CueExporter {
         path: Option<&PathNode<'_>>,
         is_root: bool,
         in_definition: bool,
+        compact: bool,
     ) -> Result<(), ExportError>
     where
         V: ValueView + ?Sized,
         W: FormatWriter + ?Sized,
     {
-        let emit_close =
-            !self.options.concrete_only && value.struct_is_closed() && !in_definition;
+        let emit_close = !self.cli_layout
+            && !self.options.concrete_only
+            && value.struct_is_closed()
+            && !in_definition;
 
         let visible_attrs = if self.options.include_attributes {
             collect_dedup_attrs(value.struct_attrs())
@@ -212,6 +228,11 @@ impl CueExporter {
         };
 
         let mut visible_fields = 0usize;
+        let mut layout = Vec::new();
+        let align = self.cli_layout && value.struct_len() > 1;
+        if align {
+            layout.reserve(value.struct_len());
+        }
         for i in 0..value.struct_len() {
             let Some((info, child)) = value.struct_field_ref(i) else {
                 continue;
@@ -228,8 +249,12 @@ impl CueExporter {
                     path: format_path(Some(&field_path)),
                 });
             }
+            if align {
+                layout.push(self.field_layout(&info, child)?);
+            }
             visible_fields += 1;
         }
+        align_fields(&mut layout);
 
         let visible_patterns = if self.options.concrete_only {
             0
@@ -247,6 +272,15 @@ impl CueExporter {
             };
         }
 
+        if self.cli_layout
+            && compact
+            && !is_root
+            && let Some((info, child)) = self.singleton(value)
+        {
+            w.write_byte(b'{')?;
+            self.write_field(w, &info, child, depth, path, 0)?;
+            return w.write_byte(b'}');
+        }
         let use_braces = !is_root || self.options.top_level_braces || emit_close;
         let inner_depth = if use_braces { depth + 1 } else { depth };
 
@@ -290,6 +324,7 @@ impl CueExporter {
         }
 
         // 3. Regular / definition / hidden / optional fields
+        let mut rows = layout.into_iter();
         for i in 0..value.struct_len() {
             let Some((info, child)) = value.struct_field_ref(i) else {
                 continue;
@@ -303,36 +338,8 @@ impl CueExporter {
             need_newline = true;
             self.write_indent(w, inner_depth)?;
 
-            write_cue_label(w, &info.label, info.label_kind)?;
-            match info.presence() {
-                rscue_core::FieldPresence::Optional => w.write_byte(b'?')?,
-                rscue_core::FieldPresence::Required => w.write_byte(b'!')?,
-                rscue_core::FieldPresence::Regular => {}
-            }
-            w.write_str(": ")?;
-
-            let field_path = PathNode::field(path, &info.label);
-            let child_is_def = info.label_kind.is_definition();
-            let has_attrs = self.options.include_attributes && !info.attrs.is_empty();
-
-            self.write_value(
-                child,
-                w,
-                inner_depth,
-                Some(&field_path),
-                false,
-                child_is_def,
-                true,
-                !has_attrs,
-            )?;
-
-            if has_attrs {
-                let field_attrs = collect_dedup_attrs(&info.attrs);
-                for attr in field_attrs {
-                    w.write_byte(b' ')?;
-                    write_attr(w, attr)?;
-                }
-            }
+            let padding = rows.next().map_or(0, |row| row.width);
+            self.write_field(w, &info, child, inner_depth, path, padding)?;
         }
 
         if use_braces {
@@ -345,6 +352,148 @@ impl CueExporter {
         }
 
         Ok(())
+    }
+
+    /// Shorthand is only correct if it preserves every visible constraint and
+    /// does not bypass checks for omitted fields during concrete export.
+    fn singleton<'a, V: ValueView + ?Sized>(
+        &self,
+        value: &'a V,
+    ) -> Option<(
+        std::borrow::Cow<'a, rscue_core::FieldInfo>,
+        &'a dyn ValueView,
+    )> {
+        if value.kind() != ValueKind::Struct
+            || (self.options.include_attributes && !value.struct_attrs().is_empty())
+            || (!self.options.concrete_only && value.pattern_constraint_len() != 0)
+        {
+            return None;
+        }
+        let mut field = None;
+        for i in 0..value.struct_len() {
+            let Some((info, child)) = value.struct_field_ref(i) else {
+                continue;
+            };
+            if self.should_include_field(&info) {
+                if field.is_some() || (self.options.concrete_only && info.is_required) {
+                    return None;
+                }
+                field = Some((info, child));
+            } else if self.options.concrete_only && !info.is_optional {
+                return None;
+            }
+        }
+        field
+    }
+
+    fn field_layout(
+        &self,
+        info: &rscue_core::FieldInfo,
+        child: &dyn ValueView,
+    ) -> Result<FieldLayout, ExportError> {
+        let mut width = if is_valid_unquoted_label(&info.label, info.label_kind) {
+            info.label.chars().count()
+        } else {
+            let mut label = String::new();
+            write_cue_string(&mut label, &info.label)?;
+            label.chars().count()
+        };
+        width += usize::from(info.is_optional || info.is_required);
+        if (!self.options.include_attributes || info.attrs.is_empty())
+            && let Some((nested, value)) = self.singleton(child)
+        {
+            let mut row = self.field_layout(&nested, value)?;
+            if row.labels != 0 {
+                row.width += width + 2;
+                row.labels += 1;
+            }
+            return Ok(row);
+        }
+        // Braced structs, multiline strings, and lists with multiline elements
+        // start a new alignment group on either side.
+        let multiline = match child.kind() {
+            ValueKind::Struct => child.struct_len() > 0 || child.pattern_constraint_len() > 0,
+            ValueKind::String => child.as_str().is_some_and(can_use_cue_multiline),
+            ValueKind::List => self.list_layout(child) != ListLayout::Inline,
+            _ => false,
+        };
+        Ok(if multiline {
+            FieldLayout::default()
+        } else {
+            FieldLayout { width, labels: 1 }
+        })
+    }
+
+    fn write_field<W: FormatWriter + ?Sized>(
+        &self,
+        w: &mut W,
+        info: &rscue_core::FieldInfo,
+        child: &dyn ValueView,
+        depth: usize,
+        path: Option<&PathNode<'_>>,
+        padding: usize,
+    ) -> Result<(), ExportError> {
+        write_cue_label(w, &info.label, info.label_kind)?;
+        match info.presence() {
+            rscue_core::FieldPresence::Optional => w.write_byte(b'?')?,
+            rscue_core::FieldPresence::Required => w.write_byte(b'!')?,
+            rscue_core::FieldPresence::Regular => {}
+        }
+        w.write_str(": ")?;
+        let field_path = PathNode::field(path, &info.label);
+        let has_attrs = self.options.include_attributes && !info.attrs.is_empty();
+        if self.cli_layout
+            && !has_attrs
+            && let Some((nested, value)) = self.singleton(child)
+        {
+            return self.write_field(w, &nested, value, depth, Some(&field_path), padding);
+        }
+        w.write_spaces(padding)?;
+        self.write_value(
+            child,
+            w,
+            depth,
+            Some(&field_path),
+            false,
+            info.label_kind.is_definition(),
+            true,
+            !has_attrs,
+        )?;
+        if has_attrs {
+            for attr in collect_dedup_attrs(&info.attrs) {
+                w.write_byte(b' ')?;
+                write_attr(w, attr)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn list_layout<V: ValueView + ?Sized>(&self, value: &V) -> ListLayout {
+        let mut expand = false;
+        let mut structs_only = true;
+        let elements = (0..value.list_len()).filter_map(|i| value.list_elem(i));
+        let tail = (!self.options.concrete_only && value.list_is_open())
+            .then(|| value.list_open_elem())
+            .flatten();
+        for elem in elements.chain(tail) {
+            if self.cli_layout {
+                if elem.kind() != ValueKind::Struct {
+                    structs_only = false;
+                    expand |= elem.as_str().is_some_and(can_use_cue_multiline);
+                } else {
+                    expand |= elem.struct_len() > 1 || elem.pattern_constraint_len() > 0;
+                }
+            } else if element_prefers_multiline(elem) {
+                return ListLayout::Multiline;
+            }
+        }
+        if !expand {
+            ListLayout::Inline
+        } else if structs_only {
+            ListLayout::Braced
+        } else {
+            ListLayout::Multiline
+        }
     }
 
     fn write_list<V, W>(
@@ -365,24 +514,8 @@ impl CueExporter {
             return w.write_str("[]");
         }
 
-        // Determine if multiline formatting is nicer (if any element is a struct or multiline list/string).
-        let mut multiline = false;
-        for i in 0..len {
-            if let Some(elem) = value.list_elem(i)
-                && element_prefers_multiline(elem)
-            {
-                multiline = true;
-                break;
-            }
-        }
-        if !multiline
-            && has_open_tail
-            && let Some(tail) = value.list_open_elem()
-            && element_prefers_multiline(tail)
-        {
-            multiline = true;
-        }
-
+        let layout = self.list_layout(value);
+        let multiline = layout == ListLayout::Multiline;
         w.write_byte(b'[')?;
         let inner_depth = depth + 1;
         let mut wrote_any = false;
@@ -408,6 +541,10 @@ impl CueExporter {
             }
 
             let elem_path = PathNode::index(path, i);
+            if layout == ListLayout::Braced {
+                self.write_struct(elem, w, depth, Some(&elem_path), false, false, false)?;
+                continue;
+            }
             self.write_value(
                 elem,
                 w,
@@ -525,16 +662,7 @@ impl CueExporter {
             if needs_parens {
                 w.write_byte(b'(')?;
             }
-            self.write_value(
-                branch,
-                w,
-                depth,
-                path,
-                false,
-                in_definition,
-                false,
-                false,
-            )?;
+            self.write_value(branch, w, depth, path, false, in_definition, false, false)?;
             if needs_parens {
                 w.write_byte(b')')?;
             }
@@ -611,14 +739,36 @@ impl Exporter for CueExporter {
     }
 }
 
+#[derive(PartialEq)]
+enum ListLayout {
+    Inline,
+    Braced,
+    Multiline,
+}
+
+#[derive(Default)]
+struct FieldLayout {
+    width: usize,
+    labels: usize,
+}
+
+// Adjacent fields align only when they have the same shorthand depth. Turn
+// widths into padding in place to avoid buffering encoded field values.
+fn align_fields(rows: &mut [FieldLayout]) {
+    for group in rows.chunk_by_mut(|a, b| a.labels == b.labels) {
+        let width = group.iter().map(|row| row.width).max().unwrap_or_default();
+        for row in group {
+            row.width = width - row.width;
+        }
+    }
+}
+
 fn element_prefers_multiline(v: &dyn ValueView) -> bool {
     match v.kind() {
         ValueKind::Struct => v.struct_len() > 0 || v.pattern_constraint_len() > 0,
         ValueKind::List => v.list_len() > 0,
         ValueKind::String => v.as_str().is_some_and(|s| s.contains('\n')),
-        ValueKind::Disjunction => v
-            .default_view()
-            .is_some_and(element_prefers_multiline),
+        ValueKind::Disjunction => v.default_view().is_some_and(element_prefers_multiline),
         _ => false,
     }
 }
@@ -626,7 +776,10 @@ fn element_prefers_multiline(v: &dyn ValueView) -> bool {
 fn collect_dedup_attrs(attrs: &[Attr]) -> Vec<&Attr> {
     let mut out: Vec<&Attr> = Vec::with_capacity(attrs.len());
     for attr in attrs {
-        if !out.iter().any(|existing| existing.dedup_key() == attr.dedup_key()) {
+        if !out
+            .iter()
+            .any(|existing| existing.dedup_key() == attr.dedup_key())
+        {
             out.push(attr);
         }
     }
@@ -907,7 +1060,10 @@ mod tests {
         assert!(is_valid_unquoted_label("#Def", LabelKind::Definition));
         assert!(is_valid_unquoted_label("_h1", LabelKind::Hidden));
         assert!(!is_valid_unquoted_label("__reserved", LabelKind::Hidden));
-        assert!(is_valid_unquoted_label("_#HDef", LabelKind::HiddenDefinition));
+        assert!(is_valid_unquoted_label(
+            "_#HDef",
+            LabelKind::HiddenDefinition
+        ));
 
         assert_eq!(required_hash_count("hello\nworld"), 0);
         assert_eq!(required_hash_count("a\n\"\"\"\nb"), 1);
@@ -924,6 +1080,9 @@ mod tests {
         assert_eq!(without_comment, "_|_");
 
         let empty_root = MaterializedValue::Struct(MaterializedStruct::new());
-        assert_eq!(CueExporter::eval().export_to_string(&empty_root).unwrap(), "{}\n");
+        assert_eq!(
+            CueExporter::eval().export_to_string(&empty_root).unwrap(),
+            "{}\n"
+        );
     }
 }

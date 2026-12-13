@@ -100,11 +100,10 @@ inc: int
     );
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let s = String::from_utf8_lossy(&out.stdout);
-    assert!(s.contains("env: \"prod\""), "stdout: {s}");
-    assert!(s.contains(&format!("os: \"{}\"", std::env::consts::OS)), "stdout: {s}");
-    assert!(s.contains("flagTag: true"), "stdout: {s}");
-    assert!(s.contains("#Def:"), "stdout: {s}");
-    assert!(s.contains("inc: int"), "stdout: {s}");
+    assert_eq!(s, format!(
+        "a:       1\nb:       \"hello\"\nenv:     \"prod\"\nos:      \"{}\"\nflagTag: true\n#Def: x: string\ninc: int\n",
+        std::env::consts::OS,
+    ));
     assert!(!s.contains("_hidden:"), "stdout: {s}");
     assert!(!s.contains("opt?:"), "stdout: {s}");
     assert!(!s.contains("@tag"), "stdout: {s}");
@@ -118,7 +117,7 @@ inc: int
     );
     assert!(out_all.status.success(), "stderr: {}", String::from_utf8_lossy(&out_all.stderr));
     let sa = String::from_utf8_lossy(&out_all.stdout);
-    assert!(sa.contains("_hidden: 99"), "stdout: {sa}");
+    assert!(sa.contains("_hidden:  99"), "stdout: {sa}");
     assert!(sa.contains("opt?:"), "stdout: {sa}");
     assert!(sa.contains("@tag(custom)"), "stdout: {sa}");
     assert!(sa.contains("fromTest: true"), "stdout: {sa}");
@@ -863,4 +862,33 @@ fn composite_validators_wait_for_data_and_recheck_every_merge() {
         let out = run_rscue(dir.path(), &["export", "schema.cue", "main.cue"]);
         assert!(!out.status.success(), "{input}");
     }
+}
+
+#[test]
+fn eval_aligns_adjacent_fields_and_compacts_nested_structs() {
+    let dir = FixtureDir::new("eval-layout");
+    dir.write("in.cue", r#"a: 1
+"á-á": *"x" | "y"
+x: {omit?: int, name: "one"}
+yy: n: "two"
+items: [{a:1}, {a:2, b:3}]
+nested: {a: 1, larger: 2}
+"#);
+    let out = run_rscue(dir.path(), &["eval", "in.cue"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), r#"a:     1
+"á-á": "x"
+x: name: "one"
+yy: n:   "two"
+items: [{
+    a: 1
+}, {
+    a: 2
+    b: 3
+}]
+nested: {
+    a:      1
+    larger: 2
+}
+"#);
 }
