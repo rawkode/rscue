@@ -378,13 +378,7 @@ impl CueEvaluator {
         for pkg in &loaded.packages {
             let allow_legacy = determine_allow_embedding_siblings(
                 pkg.module_root.as_deref(),
-                options.language_version_override.as_deref().or_else(|| {
-                    if pkg.module_root.is_none() {
-                        options.fallback_language_version.as_deref()
-                    } else {
-                        None
-                    }
-                }),
+                options,
                 fs,
                 &CueModFileParser,
                 &mut version_cache,
@@ -1043,17 +1037,22 @@ impl EvalSession {
 
 fn determine_allow_embedding_siblings<F: FileSystem>(
     module_root: Option<&Path>,
-    override_ver: Option<&str>,
+    options: &EvalOptions,
     fs: &F,
     parser: &CueModFileParser,
     cache: &mut FxHashMap<PathBuf, bool>,
 ) -> bool {
-    if let Some(v) = override_ver {
+    if let Some(v) = &options.language_version_override {
         return version_allows_embedding_siblings(v);
     }
+    let fallback = || {
+        options
+            .fallback_language_version
+            .as_deref()
+            .is_none_or(version_allows_embedding_siblings)
+    };
     let Some(root) = module_root else {
-        // Standalone CUE without cue.mod/module.cue: spec embedding bypass enabled.
-        return true;
+        return fallback();
     };
     if let Some(&cached) = cache.get(root) {
         return cached;
@@ -1067,6 +1066,9 @@ fn determine_allow_embedding_siblings<F: FileSystem>(
                 .is_none_or(|lang| version_allows_embedding_siblings(&lang.version)),
             Err(_) => true,
         },
+        // An empty cue.mod directory marks a package discovery boundary
+        // without declaring a module language version.
+        Err(e) if e.kind == rscue_core::VfsErrorKind::NotFound => fallback(),
         Err(_) => true,
     };
     cache.insert(root.to_path_buf(), allow);

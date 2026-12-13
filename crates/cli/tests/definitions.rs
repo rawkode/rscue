@@ -141,6 +141,8 @@ fn standalone_inputs_default_to_current_language_without_overriding_modules() {
     assert!(!run(cwd, &["export", "main.cue"]).status.success());
     success(run(cwd, &args));
     std::fs::create_dir(cwd.join("cue.mod")).unwrap();
+    assert!(!run(cwd, &["export", "main.cue"]).status.success());
+    success(run(cwd, &args));
     std::fs::write(
         cwd.join("cue.mod/module.cue"),
         "module: \"example.org/x\"\nlanguage: version: \"v0.18.0\"",
