@@ -5163,7 +5163,12 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                 vm.mat_flags = 0;
                 return;
             }
-            st.embedded_scalar = Some(Box::new(scalar_acc));
+            match scalar_acc {
+                VertexValue::Validator(vs) if st.fields.iter().any(|f| f.label.is_regular()) => {
+                    st.validators.extend(vs);
+                }
+                other => st.embedded_scalar = Some(Box::new(other)),
+            }
         }
         if st.embedded_scalar.is_some() && st.fields.iter().any(|f| f.label.is_regular()) {
             let vm = state.arena.vertex_mut(target_vid);
@@ -5276,6 +5281,17 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
             && !st.is_closed
         {
             state.arena.vertex_mut(target_vid).value = sc.clone();
+        } else if !st.validators.is_empty() {
+            // The recipe path merges fields directly, bypassing unify_structs.
+            // Recheck inherited validators against the completed structure.
+            let validators = VertexValue::Validator(std::mem::take(&mut st.validators).into_vec());
+            let data = VertexValue::struct_val(st);
+            state.arena.vertex_mut(target_vid).value = data.clone();
+            let checked = call_unifier(
+                &data, &validators, Some(target_vid), None, span, state, unifier,
+                bound_checker, closedness, cycle_detector, default_resolver,
+            );
+            state.arena.vertex_mut(target_vid).value = checked;
         } else {
             state.arena.vertex_mut(target_vid).value = VertexValue::struct_val(st);
         }

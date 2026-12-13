@@ -832,3 +832,35 @@ fn list_experiment_respects_definition_boundaries_and_typed_tails() {
     assert_eq!(serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
         serde_json::json!({"x": 1, "y": [2]}));
 }
+
+#[test]
+fn composite_validators_wait_for_data_and_recheck_every_merge() {
+    let dir = FixtureDir::new("deferred-validator");
+    dir.write("schema.cue", r#"
+        #S: matchIf({kind: "a", ...}, {x!: int, ...}, {x!: string, ...}) & {
+            kind!: string
+            x!: matchN(1, [int & >0, string])
+        }
+        #T: matchN(1, [{a!: int, ...}]) & {a?: int, ...}
+    "#);
+    for data in [r#"{"kind":"a","x":1}"#, r#"{"kind":"b","x":"ok"}"#] {
+        dir.write("data.json", data);
+        let out = run_rscue(dir.path(), &["vet", "-d", "#S", "schema.cue", "data.json"]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    dir.write("data.jsonl", "{\"a\":1}\n{}\n");
+    let out = run_rscue(dir.path(), &["vet", "-c", "-d", "#T", "schema.cue", "data.jsonl"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("0 matched"));
+    for input in [
+        r#"v: #S & {kind: "b", x: 1}"#,
+        "v: #T & {}",
+        "_x: matchN(2, [_x, _x])\nx: 3 & _x",
+        "_x: matchN(1, [_x])\nx: 3 & _x",
+        "import \"list\"\nx: [...int] & list.MinItems(2)",
+    ] {
+        dir.write("main.cue", input);
+        let out = run_rscue(dir.path(), &["export", "schema.cue", "main.cue"]);
+        assert!(!out.status.success(), "{input}");
+    }
+}

@@ -2836,33 +2836,41 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         }
 
         let mut incomplete = None;
+        let composite = matches!(val, VertexValue::Struct(_) | VertexValue::List(_));
+        let mut retained = SmallVec::<[Arc<dyn ValidatorConstraint>; 2]>::new();
         for v in vs {
-            let result = match v.evaluator_constraint()
-                .and_then(|c| c.downcast_ref::<crate::schema_match::SchemaValidator>())
-            {
+            use crate::schema_match::PendingValidator;
+            let v = v.evaluator_constraint()
+                .and_then(|a| a.downcast_ref::<PendingValidator>())
+                .map_or(v, |p| &p.constraint);
+            let matcher = v.evaluator_constraint()
+                .and_then(|c| c.downcast_ref::<crate::schema_match::SchemaValidator>());
+            let result = match matcher {
                 Some(matcher) => matcher.check(val, span, ctx),
                 None => v.validate(&ArenaView::from_value(val, ctx.arena(), ctx.interner())),
             };
-            if let Err(e) = result {
-                if !e.kind.is_incomplete() {
+            match result {
+                Err(e) if !e.kind.is_incomplete() => {
                     return VertexValue::bottom(e.kind, e.message, span);
                 }
-                incomplete = Some(e);
+                Err(e) if composite => retained.push(Arc::new(PendingValidator {
+                    constraint: Arc::clone(v),
+                    error: BottomPayload::new(e.kind, e.message, span),
+                })),
+                Err(e) => incomplete = Some(e),
+                Ok(()) if composite => retained.push(Arc::clone(v)),
+                Ok(()) => {}
             }
         }
         match val {
             VertexValue::List(list) => {
                 let mut out_l = (**list).clone();
-                for v in vs {
-                    out_l.validators.push(Arc::clone(v));
-                }
+                out_l.validators.extend(retained);
                 VertexValue::list_val(out_l)
             }
             VertexValue::Struct(st) => {
                 let mut out_s = (**st).clone();
-                for v in vs {
-                    out_s.validators.push(Arc::clone(v));
-                }
+                out_s.validators.extend(retained);
                 VertexValue::struct_val(out_s)
             }
             _ if let Some(e) = incomplete => VertexValue::bottom(e.kind, e.message, span),

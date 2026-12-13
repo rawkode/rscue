@@ -8,6 +8,7 @@ use rscue_hir::UniverseSymbol;
 use rscue_parser::FieldConstraint;
 use rustc_hash::FxHashSet;
 
+use crate::error::BottomPayload;
 use crate::graph::{EvalArena, VertexId, VertexValue};
 use crate::lattice::{extract_first_hard_bottom, vertex_values_structurally_equal};
 use crate::traits::UnifyHelper;
@@ -103,6 +104,47 @@ pub(crate) fn constraint(
     })])
 }
 
+/// Keep an incomplete composite validation on the result of this unification.
+/// Its constraint is probed again when another conjunct supplies more data.
+#[derive(Debug)]
+pub(crate) struct PendingValidator {
+    pub(crate) constraint: Arc<dyn ValidatorConstraint>,
+    pub(crate) error: BottomPayload,
+}
+
+impl ValidatorConstraint for PendingValidator {
+    fn evaluator_constraint(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+    fn name(&self) -> &str {
+        self.constraint.name()
+    }
+    fn expected_kind(&self) -> rscue_core::ValueKind {
+        self.constraint.expected_kind()
+    }
+    fn describe(&self) -> String {
+        self.constraint.describe()
+    }
+    fn validate(&self, value: &dyn ValueView) -> Result<(), ValidatorError> {
+        self.constraint.validate(value)
+    }
+}
+
+pub(crate) fn pending_error(value: &VertexValue) -> Option<&BottomPayload> {
+    let validators = match value {
+        VertexValue::List(list) => &list.validators,
+        VertexValue::Struct(st) => &st.validators,
+        _ => return None,
+    };
+    validators.iter().find_map(|v| {
+        Some(
+            &v.evaluator_constraint()?
+                .downcast_ref::<PendingValidator>()?
+                .error,
+        )
+    })
+}
+
 impl SchemaValidator {
     pub(crate) fn check(
         &self,
@@ -111,6 +153,7 @@ impl SchemaValidator {
         ctx: &mut dyn UnifyHelper,
     ) -> Result<(), ValidatorError> {
         let arena = ctx.arena();
+        let mut repeating = false;
         for &(rule, subject) in &arena.active_matches {
             if rule != self.rule {
                 continue;
@@ -125,18 +168,29 @@ impl SchemaValidator {
                 }
             };
             if same {
-                return match rule {
-                    Rule::Count { .. } => Ok(()),
-                    Rule::If { .. } => Err(ValidatorError::new(
+                // For matchN, one nested evaluation can still make progress
+                // through non-recursive alternatives. A second re-entry on
+                // the same subject cannot establish a match by itself.
+                if repeating || matches!(rule, Rule::If { .. }) {
+                    return Err(ValidatorError::new(
                         BottomKind::StructuralCycle,
-                        "structural cycle in matchIf",
-                    )),
-                };
+                        format!("structural cycle in {}", self.name()),
+                    ));
+                }
+                repeating = true;
             }
         }
         // The predicate and both alternatives must see the original subject.
         // A successful probe must never add fields or defaults to the output.
-        let subject = ctx.arena_mut().alloc_val(value.clone(), span);
+        let mut data = value.clone();
+        match &mut data {
+            VertexValue::Struct(s) if !s.validators.is_empty() => {
+                Arc::make_mut(s).validators.clear()
+            }
+            VertexValue::List(l) if !l.validators.is_empty() => Arc::make_mut(l).validators.clear(),
+            _ => {}
+        }
+        let subject = ctx.arena_mut().alloc_val(data, span);
         ctx.arena_mut().active_matches.push((self.rule, subject));
         let result = self.probe(subject, span, ctx);
         ctx.arena_mut().active_matches.pop();
@@ -161,10 +215,10 @@ impl SchemaValidator {
                     else_schema
                 };
                 compatible(subject, selected, span, ctx).map_err(|reason| {
-                    ValidatorError::conflict(format!(
-                        "does not satisfy {}: {reason}",
-                        self.description
-                    ))
+                    ValidatorError::new(
+                        reason.kind,
+                        format!("does not satisfy {}: {}", self.description, reason.message),
+                    )
                 })
             }
             Rule::Count { expected, schemas } => {
@@ -174,20 +228,32 @@ impl SchemaValidator {
                     ));
                 };
                 let list = Arc::clone(list);
-                let matched = list
-                    .elems
-                    .iter()
-                    .filter(|&&schema| compatible(subject, schema, span, ctx).is_ok())
-                    .count();
-                let actual = ctx
-                    .arena_mut()
-                    .alloc_val(VertexValue::int(CueInt::from(matched as u64)), span);
-                compatible(actual, expected, span, ctx).map_err(|_| {
-                    ValidatorError::conflict(format!(
-                        "does not satisfy {}: {matched} matched",
-                        self.description
-                    ))
-                })
+                let (mut matched, mut incomplete) = (0, 0);
+                for &schema in &list.elems {
+                    match compatible(subject, schema, span, ctx) {
+                        Ok(()) => matched += 1,
+                        Err(e) if e.kind.is_incomplete() => incomplete += 1,
+                        Err(_) => {}
+                    }
+                }
+                let mut accepts = |n: u64| {
+                    let actual = ctx
+                        .arena_mut()
+                        .alloc_val(VertexValue::int(CueInt::from(n)), span);
+                    compatible(actual, expected, span, ctx).is_ok()
+                };
+                if accepts(matched) {
+                    return Ok(());
+                }
+                let kind = if (matched + 1..=matched + incomplete).any(accepts) {
+                    BottomKind::Incomplete
+                } else {
+                    BottomKind::Conflict
+                };
+                Err(ValidatorError::new(
+                    kind,
+                    format!("does not satisfy {}: {matched} matched", self.description),
+                ))
             }
         }
     }
@@ -198,20 +264,23 @@ fn compatible(
     schema: VertexId,
     span: Span,
     ctx: &mut dyn UnifyHelper,
-) -> Result<(), String> {
+) -> Result<(), ValidatorError> {
     let result = ctx.unify_vertices(value, schema, span);
     ctx.eval_vertex_id(result);
     ctx.materialize_for_disjunction_check(result);
     let arena = ctx.arena();
     let val = &arena.vertex(result).value;
     if let VertexValue::Bottom(b) = val {
-        return Err(b.message.clone());
+        return Err(ValidatorError::new(b.kind, b.message.clone()));
     }
     if let Some(b) = extract_first_hard_bottom(val, arena) {
-        return Err(b.message);
+        return Err(ValidatorError::new(b.kind, b.message));
+    }
+    if let Some(b) = pending_error(val) {
+        return Err(ValidatorError::new(b.kind, b.message.clone()));
     }
     if has_required(val, arena, &mut FxHashSet::default()) {
-        return Err("required field not present".to_owned());
+        return Err(ValidatorError::incomplete("required field not present"));
     }
     Ok(())
 }

@@ -1118,6 +1118,9 @@ fn freeze_value_impl(
     memo: &mut FxHashMap<VertexId, Arc<EvalNode>>,
     export_only: bool,
 ) -> Arc<EvalNode> {
+    if let Some(error) = crate::schema_match::pending_error(val) {
+        return Arc::new(EvalNode::Bottom(error.to_bottom_data()));
+    }
     let node = match val {
         VertexValue::Top => EvalNode::Top,
         VertexValue::Bottom(b) => EvalNode::Bottom(b.to_bottom_data()),
