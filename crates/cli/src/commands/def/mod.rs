@@ -42,7 +42,7 @@ impl CliCommand for DefCommand {
             OutputMode::Def,
         )?;
         let outfile = target.path;
-        if target.graph {
+        if target.graph || matches!(target.encoding, OutputFormatArg::Protobuf { .. }) {
             // Graph output resolves references and omits definitions.
             // Share the concrete pipeline, including selection and placement.
             return ExportCommand::new(

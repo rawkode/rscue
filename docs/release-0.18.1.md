@@ -35,7 +35,10 @@ workspace crates at the same version when migrating. See the checklist below.
   Both `__reclose` and `__closeAll` require CUE v0.18 or the
   `@experiment(explicitopen)` directive in older modules.
 - Convert TOML and binary data, import JSON Schema, OpenAPI and Protobuf
-  definitions. [Generate JSON Schema and OpenAPI](cli.md#generate-json-schema-and-openapi)
+  definitions. Use [Protobuf JSON](cli.md#read-and-write-protobuf-json)
+  with `pb:` and `--out json+pb` to interpret typed data and emit
+  annotated 64-bit integers as strings.
+  [Generate JSON Schema and OpenAPI](cli.md#generate-json-schema-and-openapi)
   from CUE using `def`, `eval` and `export`. New library functionality includes
   HMAC, Ed25519 verification, tabwriter and additional math functions.
 - Start [a language server or workflow](cli.md). Run `cmd` only on trusted
@@ -71,10 +74,16 @@ overwrites. Use `-f` with `eval` or `export` when replacing existing output.
    Use `eval_loaded_with_fs` to retain the filesystem used for package
    loading and embeds. Populate `EvalOptions::input_forms` with normalized
    loaded paths and `rscue_parser::FileForm` to restrict CUE input syntax.
-   CLI users matching `OutputFormatArg` should handle `Qualified` and
-   `Schema` as well as the individual encodings.
+   CLI users matching `OutputFormatArg` should handle `Qualified`, `Protobuf`
+   and `Schema` as well as the individual encodings.
 3. For batches, use `CueEvaluator::compile_schema`, inspect diagnostics,
    then call `CompiledSchema::with_session` and `SchemaSession::validate`.
+   Use `CompiledSchema::session` to interleave work with an existing
+   iterator on the calling thread. For schema-directed decoding,
+   `SchemaSession::inspect` accepts a
+   partially specified input shape. Use `MaterializedValue::Top` to
+   leave scalars unconstrained. `SchemaInspection` retains referenced
+   integer symbols and lets you inspect non-default alternatives.
    [Session tests](../crates/cli/tests/session.rs) include examples.
    `EvalOutput::has_errors()` checks every root and the diagnostic list.
    Check concreteness separately. Use `EvaluatedValue::selection()` for
@@ -102,7 +111,8 @@ overwrites. Use `-f` with `eval` or `export` when replacing existing output.
    `open_by_default`. HIR references and universe symbols also cover
    `self`, `matchN`, `matchIf`, `__closeAll` and `__reclose`.
    `ValueView::struct_attrs` also exposes declaration attributes on
-   embedded scalars and lists. The parser re-exports the literal decoder
+   embedded scalars and lists. `EvalNode::Annotated` also carries
+   definitions on embedded values. The parser re-exports the literal decoder
    shared with `rscue-core` and the YAML encoder.
 6. Implement `ValueView::pending_fields` to return the diagnostic when a
    guard or a computed label is unresolved. The default implementation of

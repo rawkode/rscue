@@ -108,6 +108,37 @@ For CUE output, `def --out graph` resolves references and omits definitions.
 `eval` has its own output form. The encoding can also come from an output
 filename, as in `rscue export -o data:settings.json references.cue`.
 
+## Read and write Protobuf JSON
+
+Use `pb:` before a JSON or YAML file to interpret its values using the
+CUE schema. For a file with no extension or for standard input, use
+`json+pb:` or `yaml+pb:`. Select a definition with `-d` if needed.
+
+```sh
+cat >message.cue <<'CUE'
+#Message: {
+	id:    uint64 @protobuf(1,uint64)
+	body:  bytes  @protobuf(2,bytes)
+	count: int32  @protobuf(3,int32)
+}
+CUE
+printf '%s\n' '{"id":"9007199254740993","body":"_w","count":"4"}' >message.json
+rscue vet -d '#Message' message.cue pb: message.json
+rscue export -d '#Message' message.cue pb: message.json --out json+pb
+```
+
+The decoder checks `id` and `count` as integers and accepts URL-safe or
+standard base64 with or without padding for `body`. The output contains
+`"id": "9007199254740993"`, `"body": "/w=="` and `"count": 4`. The
+`@protobuf` annotation controls which integers are quoted for output.
+Omit `--out json+pb` to export plain JSON with a numeric ID.
+
+For record streams, use `jsonl+pb:` or multi-document YAML. With `--list`,
+provide a schema with an open list element such as `[...#Message]`.
+Without `pb:`, strings remain strings and ordinary CUE type checks apply.
+Raw binary Protobuf messages are unsupported. To convert `.proto` schema
+files, use `rscue import`.
+
 ## Inspect changes before writing
 
 ```sh

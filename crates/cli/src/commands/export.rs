@@ -45,6 +45,7 @@ impl CliCommand for ExportCommand {
             self.args.outfile.as_deref(),
             OutputMode::Export,
         )?;
+        let (encoding, protobuf) = encoding.data_encoding();
         let format = ExportFormat::from(encoding);
         let eval_options = EvalOptions {
             check_unused: true,
@@ -99,11 +100,12 @@ impl CliCommand for ExportCommand {
         let mut batch = evaluate_command(ctx, &request, &self.args.placement, None)?;
 
         let mut plan = BatchRenderPlan::new(encoding, true);
+        plan.protobuf = protobuf;
         match format {
             ExportFormat::Cue => {
                 plan.package_header = self.args.package.as_deref().filter(|pkg| !pkg.is_empty());
                 plan.exporter = AnyExporter::Cue(
-                    CueExporter::new(CueOptions::export().with_use_tabs(true))
+                    CueExporter::new(CueOptions::export().with_use_tabs(true).with_attributes(protobuf))
                         .with_cli_layout(true)
                         .with_documentation(encoding != OutputFormatArg::CueCompact),
                 );

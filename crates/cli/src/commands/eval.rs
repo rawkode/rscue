@@ -45,6 +45,7 @@ impl CliCommand for EvalCommand {
             self.args.outfile.as_deref(),
             OutputMode::Eval,
         )?;
+        let (encoding, protobuf) = encoding.data_encoding();
         let format = ExportFormat::from(encoding);
         let require_concrete = self.args.is_concrete() || format.requires_concrete();
 
@@ -93,6 +94,7 @@ impl CliCommand for EvalCommand {
 
         let mut plan = BatchRenderPlan::new(encoding, require_concrete);
         plan.evaluate_all = true;
+        plan.protobuf = protobuf && format != ExportFormat::Cue;
         if format == ExportFormat::Cue {
             let options = if self.args.is_concrete() {
                 CueOptions::export()

@@ -1,5 +1,6 @@
 mod cue;
 mod preview;
+mod protobuf;
 
 use std::path::Path;
 
@@ -131,6 +132,7 @@ pub(super) struct BatchRenderPlan<'a> {
     pub expression_headers: bool,
     /// Evaluation reports each independent record. Export stops at the first failing one.
     pub evaluate_all: bool,
+    pub protobuf: bool,
     require_concrete: bool,
     compact_cue: bool,
     separator: &'static [u8],
@@ -144,6 +146,7 @@ impl BatchRenderPlan<'_> {
             package_header: None,
             expression_headers: false,
             evaluate_all: false,
+            protobuf: false,
             require_concrete,
             separator: match ExportFormat::from(encoding) {
                 ExportFormat::Cue => b"// ---\n",
@@ -280,6 +283,12 @@ fn render_item(
     } else {
         collect_selection_diagnostics(value)
     };
+    let projected = if plan.protobuf {
+        protobuf::encode(value.root_node())
+    } else {
+        None
+    };
+    let output = projected.as_deref().unwrap_or_else(|| value.root_node());
     let exported = match &plan.exporter {
         AnyExporter::Cue(cue) => {
             let mut document = cue::Document::default();
@@ -288,12 +297,12 @@ fn render_item(
                 .filter(|_| cue.inline_errors())
                 .map_or("", |(path, _)| path);
             let conflict = value.shared_path().unwrap_or(prefix);
-            cue.export_at_paths(value, &mut document, prefix, conflict)
+            cue.export_at_paths(output, &mut document, prefix, conflict)
                 .map(|()| document.finish())
         }
         exporter => {
             let mut bytes = Vec::new();
-            exporter.export_to(value, &mut bytes).map(|()| bytes)
+            exporter.export_to(output, &mut bytes).map(|()| bytes)
         }
     };
     RenderedItem {

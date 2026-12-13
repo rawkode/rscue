@@ -45,6 +45,13 @@ pub enum OutputFormatArg {
     YamlUnindented,
     #[value(skip)]
     Schema(SchemaOutput),
+    /// Apply protobuf's wire representation to the requested data encoding.
+    #[value(skip)]
+    Protobuf {
+        encoding: ExportFormat,
+        compact: bool,
+        indent_sequences: bool,
+    },
     /// A form qualifier may leave the encoding to the output extension.
     #[value(skip)]
     Qualified {
@@ -60,10 +67,13 @@ impl OutputFormatArg {
         let mut encoding = None;
         let mut compact = None;
         let mut indent_sequences = None;
+        let mut protobuf = false;
         let mut dialect = None;
         let mut all_schemas = None;
         for part in value.split('+') {
-            if matches!(part, "jsonschema" | "openapi") {
+            if part == "pb" {
+                protobuf = true;
+            } else if matches!(part, "jsonschema" | "openapi") {
                 let schema = if part == "jsonschema" {
                     SchemaDialect::JsonSchema
                 } else {
@@ -118,6 +128,16 @@ impl OutputFormatArg {
                 return Err(format!("field {tag:?} not allowed for encoding {name:?}"));
             }
         }
+        if protobuf {
+            if dialect.is_some() || matches!(encoding, Some(Self::Text | Self::Binary)) {
+                return Err("invalid tag combination".into());
+            }
+            return Ok(Self::Protobuf {
+                encoding: encoding.ok_or(r#"unsupported encoding "binarypb""#)?.into(),
+                compact: compact.unwrap_or(false),
+                indent_sequences: indent_sequences.unwrap_or(true),
+            });
+        }
         if let Some(dialect) = dialect {
             if form == Some(FileForm::Data) || matches!(encoding, Some(Self::Text | Self::Binary)) {
                 return Err("invalid tag combination".into());
@@ -156,6 +176,29 @@ impl OutputFormatArg {
         }
         Ok(output)
     }
+
+    pub(crate) fn data_encoding(self) -> (Self, bool) {
+        let Self::Protobuf {
+            encoding,
+            compact,
+            indent_sequences,
+        } = self
+        else {
+            return (self, false);
+        };
+        let base = match encoding {
+            ExportFormat::Cue if compact => Self::CueCompact,
+            ExportFormat::Json if compact => Self::JsonCompact,
+            ExportFormat::Yaml if !indent_sequences => Self::YamlUnindented,
+            ExportFormat::Cue => Self::Cue,
+            ExportFormat::Json => Self::Json,
+            ExportFormat::Yaml => Self::Yaml,
+            ExportFormat::Toml => Self::Toml,
+            ExportFormat::Binary => Self::Binary,
+            ExportFormat::Text => Self::Text,
+        };
+        (base, true)
+    }
 }
 
 impl From<OutputFormatArg> for ExportFormat {
@@ -171,6 +214,7 @@ impl From<OutputFormatArg> for ExportFormat {
             OutputFormatArg::Text => ExportFormat::Text,
             OutputFormatArg::Binary => ExportFormat::Binary,
             OutputFormatArg::Schema(format) => format.encoding,
+            OutputFormatArg::Protobuf { encoding, .. } => encoding,
         }
     }
 }
