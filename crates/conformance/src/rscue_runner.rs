@@ -141,29 +141,23 @@ impl RscueEvalRunner {
         opts
     }
 
-    fn run_parse_only_dir(&self, work_dir: &Path, target: &str, opts: &EvalOptions) -> CaseOutcome {
-        let t0 = Instant::now();
-        let mut loader = DefaultCueLoader::default();
-        let mut source_map = InMemorySourceMap::new();
-        let mut diags = VecDiagnosticSink::new();
-        let targets = if target.is_empty() { vec!["."] } else { vec![target] };
-        let res = loader.load_args(work_dir, &targets, &opts.load_options, &mut source_map, &mut diags);
-        finish_parse_only(res, &source_map, diags, t0.elapsed().as_secs_f64() * 1000.0)
-    }
-
-    fn run_parse_only_fs(
+    fn run_parse_only(
         &self,
-        fs: MemoryFileSystem,
+        mut loader: impl PackageLoader,
         work_dir: &Path,
-        target: &str,
+        targets: &[&str],
         opts: &EvalOptions,
     ) -> CaseOutcome {
         let t0 = Instant::now();
-        let mut loader = CuePackageLoader::with_offline_fs(fs);
         let mut source_map = InMemorySourceMap::new();
         let mut diags = VecDiagnosticSink::new();
-        let targets = if target.is_empty() { vec!["."] } else { vec![target] };
-        let res = loader.load_args(work_dir, &targets, &opts.load_options, &mut source_map, &mut diags);
+        let res = loader.load_args(
+            work_dir,
+            targets,
+            &opts.load_options,
+            &mut source_map,
+            &mut diags,
+        );
         finish_parse_only(res, &source_map, diags, t0.elapsed().as_secs_f64() * 1000.0)
     }
 }
@@ -453,97 +447,71 @@ impl TestCaseRunner for RscueEvalRunner {
             return Ok(CaseOutcome::skipped("archive skipped or has no .cue files"));
         }
 
-        match &case.source {
+        let root = Path::new("/case");
+        let archive_targets;
+        let (work_dir, files, names) = match &case.source {
             CaseSource::DiskTarget { work_dir, target } => {
-                if case.command == CueCommand::Parse {
-                    return Ok(self.run_parse_only_dir(work_dir, target, &opts));
-                }
-                let mut targets: Vec<&str> = Vec::new();
-                if !target.is_empty() {
-                    targets.push(target.as_str());
-                }
-                for p in &extra.positional {
-                    targets.push(p.as_str());
-                }
-                let t0 = Instant::now();
-                let res = self.evaluator.eval_dir(work_dir, &targets, &opts);
-                let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-                Ok(match res {
-                    Ok(out) => format_eval_output(case.command, &extra, out, elapsed_ms),
-                    Err(e) => {
-                        let msg = e.to_string();
-                        CaseOutcome {
-                            passed: false,
-                            skipped: false,
-                            exit_code: 1,
-                            stdout: String::new(),
-                            stderr: msg.clone(),
-                            elapsed_ms,
-                            diagnostics: vec![e.to_diagnostic()],
-                            failure_reason: Some(msg),
-                        }
-                    }
-                })
+                (work_dir.as_path(), None, std::slice::from_ref(target))
             }
             CaseSource::Txtar { archive, .. } => {
                 let fs = MemoryFileSystem::new();
-                let root = Path::new("/case");
                 archive.materialize_into_vfs(root, &fs);
-                let target = archive.cli_target();
-                if case.command == CueCommand::Parse {
-                    return Ok(self.run_parse_only_fs(fs, root, &target, &opts));
-                }
-                let t0 = Instant::now();
-                let res = self.evaluator.eval_fs(fs, root, &[&target], &opts);
-                let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-                Ok(match res {
-                    Ok(out) => format_eval_output(case.command, &extra, out, elapsed_ms),
-                    Err(e) => {
-                        let msg = e.to_string();
-                        CaseOutcome {
-                            passed: false,
-                            skipped: false,
-                            exit_code: 1,
-                            stdout: String::new(),
-                            stderr: msg.clone(),
-                            elapsed_ms,
-                            diagnostics: vec![e.to_diagnostic()],
-                            failure_reason: Some(msg),
-                        }
-                    }
-                })
+                archive_targets = archive.cli_targets();
+                (root, Some(fs), archive_targets.as_slice())
             }
             CaseSource::InlineFiles { files, target, .. } => {
                 let fs = MemoryFileSystem::new();
-                let root = Path::new("/case");
                 fs.add_dir(root);
                 for (rel, body) in files {
                     fs.add_file(root.join(rel), body.as_bytes());
                 }
-                if case.command == CueCommand::Parse {
-                    return Ok(self.run_parse_only_fs(fs, root, target, &opts));
-                }
-                let t0 = Instant::now();
-                let res = self.evaluator.eval_fs(fs, root, &[target.as_str()], &opts);
-                let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-                Ok(match res {
-                    Ok(out) => format_eval_output(case.command, &extra, out, elapsed_ms),
-                    Err(e) => {
-                        let msg = e.to_string();
-                        CaseOutcome {
-                            passed: false,
-                            skipped: false,
-                            exit_code: 1,
-                            stdout: String::new(),
-                            stderr: msg.clone(),
-                            elapsed_ms,
-                            diagnostics: vec![e.to_diagnostic()],
-                            failure_reason: Some(msg),
-                        }
-                    }
-                })
+                (root, Some(fs), std::slice::from_ref(target))
             }
+        };
+        // Match the binary runner's positional order, including extra files.
+        let mut targets: Vec<_> = extra
+            .positional
+            .iter()
+            .chain(names)
+            .filter(|name| !name.is_empty())
+            .map(String::as_str)
+            .collect();
+        if targets.is_empty() {
+            targets.push(".");
         }
+        if case.command == CueCommand::Parse {
+            return Ok(match files {
+                Some(fs) => self.run_parse_only(
+                    CuePackageLoader::with_offline_fs(fs),
+                    work_dir,
+                    &targets,
+                    &opts,
+                ),
+                None => self.run_parse_only(DefaultCueLoader::default(), work_dir, &targets, &opts),
+            });
+        }
+        let t0 = Instant::now();
+        let res = match files {
+            Some(fs) => self.evaluator.eval_fs(fs, work_dir, &targets, &opts),
+            None => self.evaluator.eval_dir(work_dir, &targets, &opts),
+        };
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        Ok(match res {
+            Ok(out) => format_eval_output(case.command, &extra, out, elapsed_ms),
+            Err(e) => {
+                let msg = e.to_string();
+                CaseOutcome {
+                    passed: false,
+                    skipped: false,
+                    exit_code: 1,
+                    stdout: String::new(),
+                    stderr: msg.clone(),
+                    elapsed_ms,
+                    diagnostics: vec![e.to_diagnostic()],
+                    failure_reason: Some(msg),
+                }
+            }
+        })
     }
 }
 

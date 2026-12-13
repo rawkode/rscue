@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use rscue_core::vfs::MemoryFileSystem;
+use rscue_loader::{FastHeaderScanner, HeaderScanner};
 use thiserror::Error;
 
 /// Error returned while reading or parsing a `txtar` archive.
@@ -146,15 +147,28 @@ impl TxtarArchive {
             .filter(|f| !f.name.starts_with("out/") && f.name.ends_with(".cue"))
     }
 
-    /// Returns the CLI target for this archive's original file layout.
-    pub fn cli_target(&self) -> String {
-        let mut files = self.cue_files();
-        match (files.next(), files.next()) {
-            (Some(file), None) if self.file("cue.mod/module.cue").is_none() => {
-                format!("./{}", file.name)
-            }
-            _ => ".".to_string(),
+    /// Keep package and module discovery for directory fixtures. Anonymous
+    /// files do not belong to a package and must be named explicitly, or
+    /// both runners may report "no CUE files" without evaluating any input.
+    pub fn cli_targets(&self) -> Vec<String> {
+        let files: Vec<_> = self.cue_files().collect();
+        if self.file("cue.mod/module.cue").is_none()
+            && (files.len() == 1
+                || (!files.is_empty()
+                    && files.iter().all(|file| {
+                        let path = Path::new(&file.name);
+                        path.components().count() == 1
+                            && !FastHeaderScanner
+                                .scan_header(path, &file.data)
+                                .is_ok_and(|header| header.package.is_some())
+                    })))
+        {
+            return files
+                .iter()
+                .map(|file| format!("./{}", file.name))
+                .collect();
         }
+        vec![".".to_owned()]
     }
 
     /// Iterates over all input files (non-`out/*`, non-`stdin`/`stdout`/`stderr`).
@@ -281,6 +295,34 @@ fn parse_directives(comment: &str) -> TxtarDirectives {
 mod tests {
     use super::*;
     use rscue_core::vfs::FileSystem;
+
+    #[test]
+    fn arguments_distinguish_anonymous_files_and_directory_packages() {
+        let anon = TxtarArchive::parse("-- a.cue --\na: 1\n-- b.cue --\nb: 2\n-- out/c.cue --\n");
+        assert_eq!(anon.cli_targets(), ["./a.cue", "./b.cue"]);
+        let pkg =
+            TxtarArchive::parse("-- a.cue --\npackage p\na: 1\n-- b.cue --\npackage p\nb: 2\n");
+        assert_eq!(pkg.cli_targets(), ["."]);
+    }
+
+    #[test]
+    fn every_anonymous_file_contributes_to_the_same_value() {
+        use crate::{CueCommand, RscueEvalRunner, TestCaseInput, TestCaseRunner};
+
+        let runner = RscueEvalRunner::new();
+        for (b, success) in [("b: 2", true), ("a: 2", false)] {
+            let archive = TxtarArchive::parse(&format!("-- a.cue --\na: 1\n-- b.cue --\n{b}\n"));
+            let case = TestCaseInput::txtar("unnamed", archive, "out/json", CueCommand::ExportJson);
+            let result = runner.run_case(&case).unwrap();
+            assert_eq!(result.passed, success, "{result:?}");
+            if success {
+                let obj: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+                assert_eq!(obj, serde_json::json!({"a":1, "b":2}));
+            } else {
+                assert!(result.stderr.contains("conflicting"), "{result:?}");
+            }
+        }
+    }
 
     #[test]
     fn parse_txtar_sections_directives_and_vfs() {

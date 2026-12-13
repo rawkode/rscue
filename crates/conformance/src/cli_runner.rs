@@ -33,9 +33,11 @@ pub(crate) fn run_cli_case(
     timeout: Option<Duration>,
 ) -> Result<(CaseOutcome, bool), ConformanceError> {
     let fixture;
-    let archive_target;
-    let (work_dir, target) = match &case.source {
-        CaseSource::DiskTarget { work_dir, target } => (work_dir.as_path(), target.as_str()),
+    let archive_targets;
+    let (work_dir, targets) = match &case.source {
+        CaseSource::DiskTarget { work_dir, target } => {
+            (work_dir.as_path(), std::slice::from_ref(target))
+        }
         CaseSource::Txtar { archive, .. } => {
             fixture = stage_fixture(
                 "rscue-txtar-",
@@ -43,8 +45,8 @@ pub(crate) fn run_cli_case(
                     .input_files()
                     .map(|file| (file.name.as_str(), file.data.as_str())),
             )?;
-            archive_target = archive.cli_target();
-            (fixture.path(), archive_target.as_str())
+            archive_targets = archive.cli_targets();
+            (fixture.path(), archive_targets.as_slice())
         }
         CaseSource::InlineFiles { files, target, .. } => {
             fixture = stage_fixture(
@@ -53,14 +55,14 @@ pub(crate) fn run_cli_case(
                     .iter()
                     .map(|(name, data)| (name.as_str(), data.as_str())),
             )?;
-            (fixture.path(), target.as_str())
+            (fixture.path(), std::slice::from_ref(target))
         }
     };
     invoke_cli(
         bin,
         work_dir,
         case.command,
-        target,
+        targets,
         &case.extra_args,
         timeout,
     )
@@ -98,7 +100,7 @@ fn invoke_cli(
     bin: &Path,
     work_dir: &Path,
     command: CueCommand,
-    target: &str,
+    targets: &[String],
     extra_args: &[String],
     timeout: Option<Duration>,
 ) -> Result<(CaseOutcome, bool), ConformanceError> {
@@ -108,9 +110,7 @@ fn invoke_cli(
     for arg in extra_args {
         cmd.arg(arg);
     }
-    if !target.is_empty() {
-        cmd.arg(target);
-    }
+    cmd.args(targets.iter().filter(|target| !target.is_empty()));
 
     let exec = exec_command_with_timeout(&mut cmd, timeout)?;
     let mut diagnostics = Vec::new();
@@ -251,6 +251,15 @@ mod tests {
                     CueCommand::Eval,
                 ),
                 "eval\n./input.cue\nsingle: 3\n",
+            ),
+            (
+                TestCaseInput::txtar(
+                    "multiple anonymous files",
+                    TxtarArchive::parse("-- a.cue --\na: 1\n-- b.cue --\nb: 2\n"),
+                    "out/eval",
+                    CueCommand::Eval,
+                ),
+                "eval\n./a.cue\n./b.cue\na: 1\n",
             ),
             (
                 TestCaseInput::txtar(

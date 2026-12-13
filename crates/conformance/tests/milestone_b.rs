@@ -89,9 +89,9 @@ fn v090_compat_case(archive: &TxtarArchive) -> TestCaseInput {
         source: CaseSource::InlineFiles {
             name: "v0.9.0 compatibility".to_string(),
             files,
-            target: archive.cli_target(),
+            target: String::new(),
         },
-        extra_args: Vec::new(),
+        extra_args: archive.cli_targets(),
         include_tests: false,
     }
 }
