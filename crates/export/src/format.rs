@@ -8,6 +8,7 @@ use crate::error::ExportError;
 use crate::json::JsonExporter;
 use crate::options::{CueOptions, ExportFormat, ExportOptions, JsonOptions, TextOptions, YamlOptions};
 use crate::text::TextExporter;
+use crate::toml::TomlExporter;
 use crate::writer::FormatWriter;
 use crate::yaml::YamlExporter;
 
@@ -109,6 +110,7 @@ impl<E: Exporter> DynExporter for E {
 pub enum AnyExporter {
     Json(JsonExporter),
     Yaml(YamlExporter),
+    Toml(TomlExporter),
     Cue(CueExporter),
     Text(TextExporter),
     Binary(BinaryExporter),
@@ -122,6 +124,7 @@ impl AnyExporter {
             ExportFormat::Json => Self::Json(JsonExporter::new(JsonOptions::pretty())),
             ExportFormat::Yaml => Self::Yaml(YamlExporter::new(YamlOptions::new())),
             ExportFormat::Cue => Self::Cue(CueExporter::new(CueOptions::eval())),
+            ExportFormat::Toml => Self::Toml(TomlExporter),
             ExportFormat::Binary => Self::Binary(BinaryExporter),
             ExportFormat::Text => Self::Text(TextExporter::new(TextOptions::new())),
         }
@@ -133,6 +136,7 @@ impl AnyExporter {
         match self {
             Self::Json(_) => ExportFormat::Json,
             Self::Yaml(_) => ExportFormat::Yaml,
+            Self::Toml(_) => ExportFormat::Toml,
             Self::Cue(_) => ExportFormat::Cue,
             Self::Text(_) => ExportFormat::Text,
             Self::Binary(_) => ExportFormat::Binary,
@@ -149,6 +153,7 @@ impl AnyExporter {
         match self {
             Self::Json(e) => e.export_to(value, writer),
             Self::Yaml(e) => e.export_to(value, writer),
+            Self::Toml(e) => e.export_to(value, writer),
             Self::Cue(e) => e.export_to(value, writer),
             Self::Text(e) => e.export_to(value, writer),
             Self::Binary(e) => e.export_to(value, writer),
@@ -199,6 +204,12 @@ impl From<CueExporter> for AnyExporter {
     }
 }
 
+impl From<TomlExporter> for AnyExporter {
+    fn from(v: TomlExporter) -> Self {
+        Self::Toml(v)
+    }
+}
+
 impl From<TextExporter> for AnyExporter {
     #[inline]
     fn from(v: TextExporter) -> Self {
@@ -239,6 +250,7 @@ impl ExportFormat {
         match self {
             Self::Json => Box::new(JsonExporter::default()),
             Self::Yaml => Box::new(YamlExporter::default()),
+            Self::Toml => Box::new(TomlExporter),
             Self::Cue => Box::new(CueExporter::default()),
             Self::Text => Box::new(TextExporter::default()),
             Self::Binary => Box::new(BinaryExporter),

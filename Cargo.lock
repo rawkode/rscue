@@ -1446,7 +1446,6 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tiny_http",
- "toml",
  "unicode-width 0.2.3",
  "ureq",
  "zip",
@@ -1509,6 +1508,7 @@ version = "0.18.0"
 dependencies = [
  "base64 0.22.1",
  "indexmap",
+ "num-traits",
  "rscue-core",
  "serde",
  "serde_json",
@@ -1581,12 +1581,14 @@ dependencies = [
  "num-traits",
  "regex",
  "rscue-core",
+ "rscue-export",
  "rustc-hash",
  "serde",
  "serde_json",
  "sha1",
  "sha2",
  "thiserror",
+ "toml",
  "uuid",
 ]
 

@@ -161,6 +161,13 @@ fn convert(input: &Input, args: &ImportArgs, paths: &Placement) -> Result<Vec<St
         records.push((labels, value));
     }
     let yaml = input.is_yaml().then(|| source.text());
+    if input.mode == "toml" && !flags.list {
+        let mut tables = Vec::new();
+        for (mut labels, value) in records {
+            toml_tables(value, &mut labels, &mut tables);
+        }
+        return Ok(vec![render(&tables, flags, args.recursive, None)?]);
+    }
     if args.files {
         records
             .iter()
@@ -180,6 +187,32 @@ fn convert(input: &Input, args: &ImportArgs, paths: &Placement) -> Result<Vec<St
             args.recursive,
             yaml.as_deref(),
         )?])
+    }
+}
+
+/// A table header starts another declaration at its full path. Keep
+/// array-of-table elements together and preserve explicitly empty tables.
+fn toml_tables(value: Value, labels: &mut Vec<String>, tables: &mut Vec<(Vec<String>, Value)>) {
+    let Value::Struct(mut table) = value else {
+        tables.push((labels.clone(), value));
+        return;
+    };
+    let mut children = Vec::new();
+    let mut fields = rscue_core::MaterializedStruct::new();
+    for (key, (info, child)) in table.fields.drain(..) {
+        if matches!(child, Value::Struct(_)) {
+            children.push((key, child));
+        } else {
+            fields.fields.insert(key, (info, child));
+        }
+    }
+    if !fields.fields.is_empty() || children.is_empty() {
+        tables.push((labels.clone(), Value::Struct(fields)));
+    }
+    for (key, child) in children {
+        labels.push(schema::label(&key));
+        toml_tables(child, labels, tables);
+        labels.pop();
     }
 }
 

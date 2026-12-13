@@ -107,6 +107,7 @@ fn registry_and_traits_smoke() {
         "list",
         "struct",
         "encoding/json",
+        "encoding/toml",
         "encoding/yaml",
         "regexp",
         "strconv",

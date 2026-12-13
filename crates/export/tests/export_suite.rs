@@ -9,7 +9,7 @@ use rscue_core::{
 use rscue_export::{
     AnyExporter, CueExporter, CueOptions, DynExporter, ExportError, ExportFormat, ExportOptions,
     Exporter, FmtFormatWriter, FormatWriter, IoFormatWriter, JsonExporter, JsonOptions,
-    TextExporter, TextOptions, YamlExporter, YamlOptions, export_cue, export_cue_with, export_json,
+    TextExporter, TextOptions, TomlOptions, YamlExporter, YamlOptions, export_cue, export_cue_with, export_json,
     export_json_with, export_text, export_text_with, export_with_format, export_yaml,
     export_yaml_with,
 };
@@ -754,9 +754,15 @@ fn static_dispatch_writers_and_dyn_cli_dispatch() {
     assert_eq!(ExportFormat::from_str("yml").unwrap(), ExportFormat::Yaml);
     assert_eq!(ExportFormat::from_str("CUE").unwrap(), ExportFormat::Cue);
     assert_eq!(ExportFormat::from_str("txt").unwrap(), ExportFormat::Text);
-    assert!(ExportFormat::from_str("toml").is_err());
+    assert_eq!(ExportFormat::from_str("toml").unwrap(), ExportFormat::Toml);
+    assert!(ExportFormat::from_str("unknown").is_err());
 
-    for fmt in [ExportFormat::Json, ExportFormat::Yaml, ExportFormat::Cue] {
+    for fmt in [
+        ExportFormat::Json,
+        ExportFormat::Yaml,
+        ExportFormat::Toml,
+        ExportFormat::Cue,
+    ] {
         let boxed: Box<dyn DynExporter> = fmt.into_boxed_exporter();
         assert_eq!(boxed.format(), fmt);
         let dyn_str = boxed.export_dyn_to_string(&val).unwrap();
@@ -771,6 +777,7 @@ fn static_dispatch_writers_and_dyn_cli_dispatch() {
     // Options implement ExportOptions and serde round-trip cleanly
     assert_eq!(JsonOptions::default().format(), ExportFormat::Json);
     assert_eq!(YamlOptions::default().format(), ExportFormat::Yaml);
+    assert_eq!(TomlOptions.format(), ExportFormat::Toml);
     assert_eq!(CueOptions::default().format(), ExportFormat::Cue);
     assert_eq!(TextOptions::default().format(), ExportFormat::Text);
 

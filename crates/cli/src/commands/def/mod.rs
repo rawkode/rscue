@@ -183,6 +183,7 @@ fn encode(format: &str, value: &dyn ValueView) -> Result<String, CliError> {
         "cue" => return cue(value, false),
         "json" => ExportFormat::Json,
         "yml" | "yaml" => ExportFormat::Yaml,
+        "toml" => ExportFormat::Toml,
         "txt" | "text" => ExportFormat::Text,
         _ => return Err(plain(format!("unknown output format {format:?}"))),
     };

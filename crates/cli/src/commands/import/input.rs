@@ -40,8 +40,9 @@ impl Input {
             return Ok(vec![Value::string(text)]);
         }
         if self.mode == "toml" {
-            let value: toml::Table = toml::from_str(&text).map_err(|e| error(e.to_string()))?;
-            return Ok(vec![toml_value(toml::Value::Table(value))?]);
+            return rscue_stdlib::pkg::encoding_toml::unmarshal(text.as_bytes())
+                .map(|value| vec![value])
+                .map_err(|e| error(e.to_string()));
         }
         if self.is_yaml() {
             return parse_yaml_documents(text.as_bytes()).map_err(|e| error(e.to_string()));
@@ -58,32 +59,6 @@ impl Input {
             .map(|v| vec![v])
             .map_err(|e| error(e.to_string()))
     }
-}
-
-fn toml_value(v: toml::Value) -> Result<Value, CliError> {
-    Ok(match v {
-        toml::Value::Table(table) => {
-            let mut m = rscue_core::MaterializedStruct::new();
-            for (key, value) in table {
-                m = m.with_field(key, toml_value(value)?);
-            }
-            Value::Struct(m)
-        }
-        toml::Value::Array(array) => Value::List(rscue_core::MaterializedList::closed(
-            array
-                .into_iter()
-                .map(toml_value)
-                .collect::<Result<_, _>>()?,
-        )),
-        toml::Value::String(s) => Value::string(s),
-        toml::Value::Datetime(d) => Value::string(d.to_string()),
-        toml::Value::Integer(i) => Value::int(i),
-        toml::Value::Boolean(b) => Value::bool(b),
-        toml::Value::Float(f) if f.is_finite() => {
-            unmarshal_json(format!("{f:?}").as_bytes()).map_err(plain)?
-        }
-        toml::Value::Float(_) => return Err(plain("cannot import a non-finite TOML float")),
-    })
 }
 
 fn extension(path: &Path) -> &str {
@@ -109,11 +84,20 @@ fn recognized(mode: &str) -> bool {
     )
 }
 
+fn inferred_mode<'a>(mode: &'a str, path: &Path) -> &'a str {
+    match (mode, extension(path)) {
+        ("auto" | "data", "toml") => "toml",
+        ("auto", "proto") => "proto",
+        ("auto", "txt") => "text",
+        _ => mode,
+    }
+}
+
 fn matches_mode(mode: &str, ext: &str) -> bool {
     let json = matches!(ext, "json" | "jsonl" | "ndjson");
     let yaml = matches!(ext, "yml" | "yaml");
     match mode.split('+').next().unwrap_or(mode) {
-        "auto" | "data" => json || yaml,
+        "auto" | "data" => json || yaml || ext == "toml",
         "json" => json,
         "yaml" => yaml,
         "jsonl" => ext == "jsonl" || ext == "ndjson",
@@ -172,16 +156,7 @@ pub(super) fn discover(dir: &Path, args: &ImportArgs) -> Result<Vec<Input>, CliE
             clean_path(&dir.join(rawarg::path(base)))
         };
         if !path.is_dir() {
-            let mode = if mode == "auto" {
-                match extension(&path) {
-                    "proto" => "proto",
-                    "toml" => "toml",
-                    "txt" => "text",
-                    _ => mode,
-                }
-            } else {
-                mode
-            };
+            let mode = inferred_mode(mode, &path);
             files.insert(path, mode.to_owned());
             continue;
         }
@@ -216,6 +191,7 @@ pub(super) fn discover(dir: &Path, args: &ImportArgs) -> Result<Vec<Input>, CliE
                     matches_mode(mode, ext)
                 };
                 if selected {
+                    let mode = inferred_mode(mode, &path);
                     files.insert(path, mode.to_owned());
                 }
             }

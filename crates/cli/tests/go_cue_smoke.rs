@@ -36,6 +36,7 @@ fn go_cue_differential_smoke() {
         "match_if.cue",
         "equality_bounds.cue",
         "crypto.cue",
+        "data_packages.cue",
         "self_references.cue",
         "open_lists.cue",
     ] {

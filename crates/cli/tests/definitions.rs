@@ -439,3 +439,90 @@ fn errors_from_failed_alternatives_keep_their_relative_paths() {
         }
     }
 }
+
+#[test]
+fn toml_documents_are_interchangeable_between_the_cli_and_builtins() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path();
+    let source = r#"
+import "encoding/toml"
+data: {
+    message: "hello"
+    byteString: '\x00\xff'
+    servers: [{name: "alpha", ports:[80,443]}, {name:"beta"}]
+    ignored?: string
+    _internal: true
+    empty: null
+    "dotted.key": {value: "O'Reilly"}
+}
+encoded: toml.Marshal(data)
+decoded: toml.Unmarshal(encoded)
+"#;
+    std::fs::write(cwd.join("data.cue"), source).unwrap();
+    let bytes = success(run(
+        cwd,
+        &["export", "--out", "toml", "-e", "data", "data.cue"],
+    ));
+    assert_eq!(
+        bytes,
+        success(run(
+            cwd,
+            &["export", "--out", "binary", "-e", "encoded", "data.cue"]
+        ))
+    );
+    let decode = |args: &[&str]| -> serde_json::Value {
+        serde_json::from_slice(&success(run(cwd, args))).unwrap()
+    };
+    std::fs::write(cwd.join("config.toml"), &bytes).unwrap();
+    let expected = serde_json::json!({
+        "message":"hello","byteString":[0,255],
+        "servers":[{"name":"alpha","ports":[80,443]}, {"name":"beta"}],
+        "dotted.key":{"value":"O'Reilly"}
+    });
+    assert_eq!(decode(&["export", "config.toml"]), expected);
+    assert_eq!(decode(&["export", "data.cue", "-e", "decoded"]), expected);
+    std::fs::write(cwd.join("raw"), &bytes).unwrap();
+    assert_eq!(decode(&["export", "toml:", "raw"]), expected);
+    std::fs::write(
+        cwd.join("schema.cue"),
+        "message: string\nservers: [...{name: string}]",
+    )
+    .unwrap();
+    success(run(cwd, &["vet", "schema.cue", "config.toml"]));
+    std::fs::write(cwd.join("config.toml"), "message = 12\n").unwrap();
+    assert!(
+        !run(cwd, &["vet", "schema.cue", "config.toml"])
+            .status
+            .success()
+    );
+    for malformed in ["k = 1\nk = 2\n", "bad = [", "bad = nan"] {
+        std::fs::write(cwd.join("bad.toml"), malformed).unwrap();
+        assert!(!run(cwd, &["export", "bad.toml"]).status.success());
+    }
+    for unsupported in ["[1, 2]", "x: [null]", "x: int", "x!: string"] {
+        std::fs::write(cwd.join("invalid.cue"), unsupported).unwrap();
+        assert!(
+            !run(cwd, &["export", "invalid.cue", "--out", "toml"])
+                .status
+                .success(),
+            "{unsupported}"
+        );
+    }
+}
+
+#[test]
+fn auto_and_data_imports_discover_toml_tables_in_directories() {
+    for mode in ["auto", "data"] {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        std::fs::write(cwd.join("app.toml"), "[server]\nport = 8080\n").unwrap();
+        std::fs::write(cwd.join("skip.txt"), "hello").unwrap();
+        success(run(cwd, &["import", mode, "."]));
+        assert!(!cwd.join("skip.cue").exists());
+        let data = success(run(cwd, &["export", "app.cue"]));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&data).unwrap(),
+            serde_json::json!({"server":{"port":8080}})
+        );
+    }
+}

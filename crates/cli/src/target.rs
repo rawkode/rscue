@@ -28,6 +28,7 @@ use crate::traits::CliContext;
 pub enum DataFormat {
     Json,
     JsonLines,
+    Toml,
     Yaml,
 }
 
@@ -161,6 +162,7 @@ fn input_encoding(prefix: &str) -> Option<InputEncoding<'_>> {
         "json" => InputEncoding::Data(DataFormat::Json),
         "jsonl" | "ndjson" => InputEncoding::Data(DataFormat::JsonLines),
         "yaml" | "yml" => InputEncoding::Data(DataFormat::Yaml),
+        "toml" => InputEncoding::Data(DataFormat::Toml),
         _ if matches!(prefix.split('+').next(), Some("jsonschema" | "openapi")) => InputEncoding::Schema(prefix),
         _ => return None,
     })
@@ -199,6 +201,11 @@ fn detect_data_file<F: FileSystem>(
             path: p.to_path_buf(),
             format: DataFormat::JsonLines,
         })
+    } else if ext.eq_ignore_ascii_case("toml") {
+        Some(DataFileSpec {
+            path: p.to_path_buf(),
+            format: DataFormat::Toml,
+        })
     } else if ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml") {
         Some(DataFileSpec {
             path: p.to_path_buf(),
@@ -229,8 +236,13 @@ pub fn parse_data_file<F: FileSystem>(
 
 fn parse_data_bytes(spec: &DataFileSpec, bytes: &[u8]) -> Result<Vec<DataDocument>, CliError> {
     match spec.format {
-        DataFormat::Json => {
-            let val = unmarshal_json(bytes).map_err(|e| CliError::DataParse {
+        DataFormat::Json | DataFormat::Toml => {
+            let value = if spec.format == DataFormat::Toml {
+                rscue_stdlib::pkg::encoding_toml::unmarshal(bytes)
+            } else {
+                unmarshal_json(bytes)
+            };
+            let val = value.map_err(|e| CliError::DataParse {
                 path: spec.path.clone(),
                 message: e.to_string(),
             })?;

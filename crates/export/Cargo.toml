@@ -1,6 +1,6 @@
 [package]
 name = "rscue-export"
-description = "Streaming JSON, YAML 1.2, canonical CUE, and text exporters over ValueView for rscue"
+description = "Streaming JSON, TOML, YAML 1.2, canonical CUE, and text exporters over ValueView for rscue"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,6 +13,7 @@ categories.workspace = true
 [dependencies]
 base64.workspace = true
 indexmap.workspace = true
+num-traits.workspace = true
 rscue-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true

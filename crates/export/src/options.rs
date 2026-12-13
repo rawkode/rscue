@@ -15,6 +15,8 @@ pub enum ExportFormat {
     Json,
     /// YAML 1.2 (`--out yaml`).
     Yaml,
+    /// TOML tables (`--out toml`).
+    Toml,
     /// Canonical CUE (`cue eval` / `--out cue`).
     Cue,
     /// Plain concrete text (`--out text`).
@@ -30,6 +32,7 @@ impl ExportFormat {
         match self {
             Self::Json => "json",
             Self::Yaml => "yaml",
+            Self::Toml => "toml",
             Self::Cue => "cue",
             Self::Text => "text",
             Self::Binary => "binary",
@@ -39,7 +42,10 @@ impl ExportFormat {
     /// Returns `true` if this format requires concrete data values by default.
     #[inline]
     pub const fn requires_concrete(self) -> bool {
-        matches!(self, Self::Json | Self::Yaml | Self::Text | Self::Binary)
+        matches!(
+            self,
+            Self::Json | Self::Yaml | Self::Toml | Self::Text | Self::Binary
+        )
     }
 }
 
@@ -57,6 +63,8 @@ impl FromStr for ExportFormat {
             Ok(Self::Json)
         } else if s.eq_ignore_ascii_case("yaml") || s.eq_ignore_ascii_case("yml") {
             Ok(Self::Yaml)
+        } else if s.eq_ignore_ascii_case("toml") {
+            Ok(Self::Toml)
         } else if s.eq_ignore_ascii_case("cue") {
             Ok(Self::Cue)
         } else if s.eq_ignore_ascii_case("text") || s.eq_ignore_ascii_case("txt") {
@@ -501,5 +509,19 @@ impl ExportOptions for BinaryOptions {
 
     fn trailing_newline(&self) -> bool {
         false
+    }
+}
+
+/// TOML emits a newline for every key and table header.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TomlOptions;
+
+impl ExportOptions for TomlOptions {
+    fn format(&self) -> ExportFormat {
+        ExportFormat::Toml
+    }
+
+    fn trailing_newline(&self) -> bool {
+        true
     }
 }

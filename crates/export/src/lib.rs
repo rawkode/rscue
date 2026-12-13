@@ -4,6 +4,7 @@
 //! - [`JsonExporter`] (`--out json`): custom zero-tree byte-buffer JSON writer with
 //!   arbitrary-precision integers/floats, base64 `bytes`, disjunction default resolution,
 //!   and optional Go-style HTML escaping.
+//! - [`TomlExporter`] (`--out toml`): TOML tables and arrays of tables.
 //! - [`YamlExporter`] (`--out yaml`): native YAML 1.2 writer with literal block scalars,
 //!   ambiguous scalar/key quoting, and `!!binary` base64 `bytes`.
 //! - [`CueExporter`] (`cue eval` / `--out cue`): canonical CUE writer supporting both
@@ -24,6 +25,7 @@ pub mod format;
 pub mod json;
 pub mod options;
 pub mod text;
+pub mod toml;
 pub mod writer;
 pub mod yaml;
 
@@ -34,8 +36,12 @@ pub use cue::CueExporter;
 pub use error::ExportError;
 pub use format::{AnyExporter, DynExporter, Exporter};
 pub use json::JsonExporter;
-pub use options::{BinaryOptions, CueOptions, ExportFormat, ExportOptions, JsonOptions, TextOptions, YamlOptions};
+pub use options::{
+    BinaryOptions, CueOptions, ExportFormat, ExportOptions, JsonOptions, TextOptions, TomlOptions,
+    YamlOptions,
+};
 pub use text::TextExporter;
+pub use toml::TomlExporter;
 pub use writer::{FmtFormatWriter, FormatWriter, IoFormatWriter};
 pub use yaml::YamlExporter;
 
@@ -54,6 +60,11 @@ pub fn export_json_with<V: ValueView + ?Sized>(
     options: JsonOptions,
 ) -> Result<String, ExportError> {
     JsonExporter::new(options).export_to_string(value)
+}
+
+/// Exports concrete data as a TOML document.
+pub fn export_toml<V: ValueView + ?Sized>(value: &V) -> Result<String, ExportError> {
+    TomlExporter.export_to_string(value)
 }
 
 /// Exports `value` as YAML 1.2 (`cue export --out yaml` defaults).

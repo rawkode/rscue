@@ -37,7 +37,9 @@ pub(super) fn prepare<'a>(
     let mut feeds = Vec::new();
     let mut schemas = Vec::new();
     for (spec, mode) in files.iter().zip(modes) {
-        let Some(mode) = mode.filter(|_| spec.format != DataFormat::JsonLines) else {
+        let Some(mode) =
+            mode.filter(|_| matches!(spec.format, DataFormat::Json | DataFormat::Yaml))
+        else {
             feeds.push(Feed::File(spec));
             continue;
         };
