@@ -1383,3 +1383,36 @@ fn expressions_infer_unique_builtins_after_resolving_fields() {
     assert!(!bad.status.success(), "{bad:?}");
     assert!(String::from_utf8_lossy(&bad.stderr).contains("reference \"list\" not found"));
 }
+
+#[test]
+fn eval_retains_only_visible_validator_imports_in_use_order() {
+    let dir = FixtureDir::new("eval-imports");
+    dir.write(
+        "a.cue",
+        r#"import (
+    "encoding/json"
+    "list"
+    "struct"
+    "strings"
+)
+a: list.MinItems(1)
+b: strings.MinRunes(1)
+c: "struct.MaxFields(3)"
+d: json.Valid
+e: struct.MinFields(1) & {x: 1}
+f: list.MaxItems(5)
+"#,
+    );
+    let out = run_rscue(dir.path(), &["eval", "a.cue"]);
+    assert!(out.status.success(), "{out:?}");
+    let text = std::str::from_utf8(&out.stdout).unwrap();
+    assert!(
+        text.starts_with("import (\n    \"list\"\n    \"strings\"\n    \"encoding/json\"\n)\n\n"),
+        "{text}"
+    );
+    assert!(text.contains("d: json.Valid()"), "{text}");
+    dir.write("b.cue", text);
+    let again = run_rscue(dir.path(), &["eval", "b.cue"]);
+    assert!(again.status.success(), "{again:?}");
+    assert_eq!(out.stdout, again.stdout);
+}

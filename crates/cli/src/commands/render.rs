@@ -1,3 +1,5 @@
+mod cue;
+
 use std::path::Path;
 
 use rayon::prelude::*;
@@ -200,14 +202,21 @@ fn render_item(
     } else {
         collect_selection_diagnostics(value)
     };
-    let mut bytes = Vec::new();
-    let exported = match (&plan.exporter, value.selection()) {
-        (AnyExporter::Cue(cue), Some((prefix, _))) if cue.inline_errors() => {
-            cue.export_at_path(value, &mut bytes, prefix)
+    let exported = match &plan.exporter {
+        AnyExporter::Cue(cue) => {
+            let mut document = cue::Document::default();
+            let prefix = value
+                .selection()
+                .filter(|_| cue.inline_errors())
+                .map_or("", |(path, _)| path);
+            cue.export_at_path(value, &mut document, prefix)
+                .map(|()| document.finish())
         }
-        _ => plan.exporter.export_to(value, &mut bytes),
-    }
-    .map(|()| bytes);
+        exporter => {
+            let mut bytes = Vec::new();
+            exporter.export_to(value, &mut bytes).map(|()| bytes)
+        }
+    };
     RenderedItem {
         collected,
         exported,

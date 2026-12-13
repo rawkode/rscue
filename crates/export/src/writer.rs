@@ -14,6 +14,13 @@ pub trait FormatWriter {
     /// Writes a valid UTF-8 string slice.
     fn write_str(&mut self, s: &str) -> Result<(), ExportError>;
 
+    /// Write an already formatted CUE expression. Document writers may
+    /// use this hook to collect imports referenced by a validator.
+    #[inline]
+    fn write_cue_expression(&mut self, expression: &str) -> Result<(), ExportError> {
+        self.write_str(expression)
+    }
+
     /// Writes a single ASCII byte.
     #[inline]
     fn write_byte(&mut self, b: u8) -> Result<(), ExportError> {

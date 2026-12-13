@@ -210,7 +210,7 @@ impl CueExporter {
                 if self.options.concrete_only {
                     Err(incomplete_error(value, path))
                 } else if let Some(validator) = value.validator() {
-                    w.write_str(&validator.describe())
+                    w.write_cue_expression(&validator.describe())
                 } else {
                     w.write_str("_")
                 }
