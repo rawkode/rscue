@@ -1118,6 +1118,15 @@ impl<R: ScopeResolver> CueCompiler<R> {
                     _ => (pat_expr, None),
                 };
 
+                if let ast::Expr::Comprehension(comp) = ctx.ast.expr(inner_pat) {
+                    emit_error(
+                        diags,
+                        E_INVALID_BINDING,
+                        comp.span,
+                        "comprehension values not allowed in this position",
+                    );
+                    return;
+                }
                 // Lower the pattern expression in enclosing scope, guarding against same-struct refs.
                 let pat_ctx = LowerCtx {
                     in_pattern_label: self.config.check_pattern_self_refs,

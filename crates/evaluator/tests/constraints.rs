@@ -75,3 +75,58 @@ fn list_operations_preserve_validators_when_copying_elements() {
         assert!(result.has_errors(), "{invalid} should be rejected");
     }
 }
+
+#[test]
+fn separate_closed_definitions_intersect_pattern_domains() {
+    let defs = r#"#A: {[=~"^[a-s]*$"]: int}
+#B: {[=~"^[m-z]*$"]: int}"#;
+    for conjunction in ["#A & #B", "{#A, #B}", "#A\n#C: #B"] {
+        let source = format!("{defs}\n#C: {conjunction}");
+        for label in ["aaa", "zzz", "moo"] {
+            let value = format!("{{{label}:1}}");
+            for fields in [format!("c: #C & {value}"), format!("c: #C\nc: {value}")] {
+                let input = format!("{source}\n{fields}");
+                if label == "moo" {
+                    assert_eq!(export(&input), json!({"c":{"moo":1}}));
+                } else {
+                    assert!(evaluate(&input).has_errors(), "{input}");
+                }
+            }
+        }
+    }
+    assert_eq!(
+        export(
+            r#"#S: {[=~"^a"]: int}
+#S: {[=~"^z"]: int}
+s: #S
+s: {abc:1, zzz:2}"#
+        ),
+        json!({"s":{"abc":1,"zzz":2}})
+    );
+}
+
+#[test]
+fn invalid_pattern_labels_surface_even_without_matching_fields() {
+    for pattern in [r#"=~"BAD)""#, "1 & 2", "_|_"] {
+        for fields in ["", ", x: 2"] {
+            let source = format!("s: {{[{pattern}]: string{fields}}}");
+            assert!(evaluate(&source).has_errors(), "{source}");
+        }
+    }
+    assert!(evaluate("s: {[~(K, _)]: _, x: 1}").has_errors());
+    assert!(evaluate("s: {[for x in [1,2] {x}]: int}").has_errors());
+}
+
+#[test]
+fn pattern_labels_can_depend_on_the_final_field_set() {
+    let input = r#"
+cue: {[or(tags.modules)]: y: {}}
+tags: [_]: [...or([for command, _ in cue {command}])]
+tags: modules: ["login", "mod"]
+cue: close({login: _, mod: _, other: {}})
+"#;
+    assert_eq!(
+        export(input),
+        json!({"cue":{"login":{"y":{}}, "mod":{"y":{}}, "other":{}}, "tags":{"modules":["login", "mod"]}})
+    );
+}

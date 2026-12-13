@@ -4315,11 +4315,6 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
             &mut pending_embs,
             &mut pending_comps,
             state,
-            unifier,
-            bound_checker,
-            closedness,
-            cycle_detector,
-            default_resolver,
         );
         if let Some(ce) = caller_ce
             && let VertexValue::Struct(ref mut st_arc) = state.arena.vertex_mut(target_vid).value
@@ -4543,11 +4538,6 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                         &mut pending_embs,
                         &mut pending_comps,
                         state,
-                        unifier,
-                        bound_checker,
-                        closedness,
-                        cycle_detector,
-                        default_resolver,
                     );
                     comp_done.resize(pending_comps.len(), false);
                     if let VertexValue::Struct(ref mut s_arc) =
@@ -5311,10 +5301,33 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
     };
     if let VertexValue::Struct(st_arc) = taken_val {
         let mut st = VertexValue::into_struct_owned(st_arc);
-        let patterns = st.patterns.clone();
-        if !patterns.is_empty() {
+        if !st.patterns.is_empty() {
+            // A malformed label invalidates the struct, even if it has no
+            // fields to test. Deferred labels can still resolve on unification.
+            for pat in &st.patterns {
+                eval_vertex_with_policies(
+                    pat.pattern,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+                if let VertexValue::Bottom(err) = &state.arena.vertex(pat.pattern).value
+                    && err.is_hard_error()
+                    && !err.kind.is_cycle()
+                {
+                    let value = VertexValue::Bottom(err.clone());
+                    let target = state.arena.vertex_mut(target_vid);
+                    target.value = value;
+                    target.state = EvalState::Evaluated;
+                    target.mat_flags = 0;
+                    return;
+                }
+            }
             apply_patterns_with_policies(
-                &patterns,
+                &st.patterns,
                 &mut st.fields,
                 span,
                 state,
@@ -5409,36 +5422,9 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                 st.embedded_scalar = Some(Box::new(combined));
             }
         }
-        if !target_is_explicit
-            && target_ref_span.is_none()
-            && extra_struct_vals.is_empty()
-            && st.closed_sets.len() > 1
-            && st.closed_sets.iter().any(|cs| !cs.patterns.is_empty())
-        {
-            let mut merged: SmallVec<[ClosedSet; 1]> = SmallVec::new();
-            for cs in st.closed_sets.drain(..) {
-                if !cs.from_enclosing_def
-                    && !cs.is_open
-                    && let Some(first) = merged
-                        .iter_mut()
-                        .find(|m| !m.from_enclosing_def && !m.is_open)
-                {
-                    for &lbl in &cs.allowed_fields {
-                        if !first.allowed_fields.contains(&lbl) {
-                            first.allowed_fields.push(lbl);
-                        }
-                    }
-                    for &pv in &cs.patterns {
-                        if !first.patterns.contains(&pv) {
-                            first.patterns.push(pv);
-                        }
-                    }
-                } else {
-                    merged.push(cs);
-                }
-            }
-            st.closed_sets = merged;
-        }
+        // The closed sets of distinct definitions must all admit a field.
+        // Only coalesce declarations of the same definition below, even if
+        // the conjunction is written as two fields with the same label.
         check_struct_closedness_with_policies(
             &mut st,
             span,
@@ -5535,7 +5521,7 @@ struct FieldOrder {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn install_hir_struct<R, B, C, CD, DR>(
+fn install_hir_struct<R: StdlibRegistry>(
     target_vid: VertexId,
     sid: HirStructId,
     parent_env: EnvId,
@@ -5549,18 +5535,7 @@ fn install_hir_struct<R, B, C, CD, DR>(
     embs_out: &mut Vec<PendingEmb>,
     comps_out: &mut Vec<PendingComp>,
     state: &mut EngineState<'_, R>,
-    unifier: &dyn Unifier,
-    bound_checker: &B,
-    closedness: &C,
-    cycle_detector: &mut CD,
-    default_resolver: &DR,
-) where
-    R: StdlibRegistry,
-    B: BoundChecker,
-    C: ClosednessPolicy,
-    CD: CycleDetector,
-    DR: DefaultResolver,
-{
+) {
     let st_hir = state.hir.hir_struct(sid).clone();
     let eff_cg = override_closed_group.or_else(|| state.arena.env(parent_env).closed_group);
     let struct_env = if state.arena.env(parent_env).hir_struct == Some(sid)
@@ -5793,44 +5768,29 @@ fn install_hir_struct<R, B, C, CD, DR>(
         }
     }
 
-    // Patterns `[pat]: val`
+    // Register labels here, but evaluate them only after all the other
+    // conjuncts have installed their fields. A pattern may depend indirectly
+    // on the set of fields in the struct it constrains.
     let mut local_pat_vids: SmallVec<[VertexId; 2]> = SmallVec::new();
-    let pat_ids: SmallVec<[_; 4]> = state.hir.pattern_list(st_hir.patterns).iter().copied().collect();
-    if !pat_ids.is_empty() {
-        state.arena.vertex_mut(target_vid).value = VertexValue::struct_val(st_data);
-        for pid in pat_ids {
-            let hp = state.hir.pattern(pid).clone();
-            let pat_vid = eval_expr_with_policies(
-                hp.pattern,
-                struct_env,
-                CloseMode::Open,
-                state,
-                unifier,
-                bound_checker,
-                closedness,
-                cycle_detector,
-                default_resolver,
-            );
-            local_pat_vids.push(pat_vid);
-            if let VertexValue::Struct(ref mut s_arc) = state.arena.vertex_mut(target_vid).value {
-                Arc::make_mut(s_arc).patterns.push(PatternEntry {
-                    pattern: pat_vid,
-                    template_expr: hp.value,
-                    env: struct_env,
-                    key_alias: hp.key_alias.map(|b| (b.slot, b.label, b.span)),
-                    value_alias: hp.value_alias.map(|b| (b.slot, b.label, b.span)),
-                    close_mode: child_cm,
-                    span: hp.span,
-                });
-            }
-        }
-        st_data = match std::mem::replace(
-            &mut state.arena.vertex_mut(target_vid).value,
-            VertexValue::Top,
-        ) {
-            VertexValue::Struct(s) => VertexValue::into_struct_owned(s),
-            _ => StructData::default(),
-        };
+    for &pid in state.hir.pattern_list(st_hir.patterns) {
+        let hp = state.hir.pattern(pid);
+        let pat_vid = state.arena.alloc_conjunct(Conjunct {
+            env: struct_env,
+            source: ConjunctSource::Expr(hp.pattern),
+            close_mode: CloseMode::Open,
+            span: hp.span,
+            caller_env: None,
+        });
+        local_pat_vids.push(pat_vid);
+        st_data.patterns.push(PatternEntry {
+            pattern: pat_vid,
+            template_expr: hp.value,
+            env: struct_env,
+            key_alias: hp.key_alias.map(|b| (b.slot, b.label, b.span)),
+            value_alias: hp.value_alias.map(|b| (b.slot, b.label, b.span)),
+            close_mode: child_cm,
+            span: hp.span,
+        });
     }
 
     // Dynamic fields
@@ -6247,11 +6207,6 @@ fn absorb_comprehension_yields<R, B, C, CD, DR>(
                     pending_embs,
                     pending_comps,
                     state,
-                    unifier,
-                    bound_checker,
-                    closedness,
-                    cycle_detector,
-                    default_resolver,
                 );
                 if let VertexValue::Struct(ref mut s_arc) = state.arena.vertex_mut(target_vid).value {
                     let s = Arc::make_mut(s_arc);

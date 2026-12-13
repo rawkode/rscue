@@ -504,7 +504,7 @@ fn comprehensions_for_if_let_try_fallback_and_patterns() {
         }
         pat: {
             [=~"^num_"]: int
-            [~(K, _)]: _
+            [string]~(K, _): _
             num_a: 10
             num_b: 20
         }
