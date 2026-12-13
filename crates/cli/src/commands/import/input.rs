@@ -7,7 +7,7 @@ use regex::Regex;
 use rscue_core::{MaterializedValue as Value, rawarg};
 use rscue_loader::clean_path;
 use rscue_stdlib::{
-    json_fmt::{unmarshal_json, unmarshal_json_stream},
+    json_fmt::{parse_json, parse_json_stream},
     yaml::parse_yaml_documents,
 };
 
@@ -47,17 +47,13 @@ impl Input {
         if self.is_yaml() {
             return parse_yaml_documents(text.as_bytes()).map_err(|e| error(e.to_string()));
         }
-        if matches!(extension(&self.path), "jsonl" | "ndjson") || self.mode == "jsonl" {
-            let values =
-                unmarshal_json_stream(text.as_bytes()).map_err(|e| error(e.to_string()))?;
-            return Ok(match values {
-                Value::List(data) => data.elements,
-                other => vec![other],
-            });
+        let invalid = |e| crate::error::json_error(&self.path, &text, 0, e);
+        if self.mode == "jsonl"
+            || self.mode != "json" && matches!(extension(&self.path), "jsonl" | "ndjson")
+        {
+            return parse_json_stream(&text).map_err(invalid);
         }
-        unmarshal_json(text.as_bytes())
-            .map(|v| vec![v])
-            .map_err(|e| error(e.to_string()))
+        parse_json(&text).map(|v| vec![v]).map_err(invalid)
     }
 }
 

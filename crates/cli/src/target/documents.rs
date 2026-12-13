@@ -26,6 +26,7 @@ pub(super) fn read(dir: &Path, spec: &DataFileSpec, fs: &impl FileSystem) -> Doc
     let mut encoding = Encoding::Start;
     let mut values = Vec::new().into_iter();
     let mut doc_index = 0;
+    let mut lines = 0;
     Box::new(std::iter::from_fn(move || {
         loop {
             if let Some(value) = values.next() {
@@ -37,15 +38,10 @@ pub(super) fn read(dir: &Path, spec: &DataFileSpec, fs: &impl FileSystem) -> Doc
                 doc_index += 1;
                 return Some(Ok(doc));
             }
-            match read_group(&mut *reader, &mut buffer, &mut encoding) {
+            match read_group(&mut *reader, &mut buffer, &mut encoding, &path, &mut lines) {
                 Ok(None) => return None,
                 Ok(Some(rows)) => values = rows.into_iter(),
-                Err(message) => {
-                    return Some(Err(CliError::DataParse {
-                        path: path.clone(),
-                        message,
-                    }));
-                }
+                Err(e) => return Some(Err(e)),
             }
         }
     }))
@@ -108,14 +104,20 @@ fn read_group(
     reader: &mut dyn BufRead,
     buffer: &mut Vec<u8>,
     encoding: &mut Encoding,
-) -> Result<Option<Vec<MaterializedValue>>, String> {
+    path: &Path,
+    lines: &mut usize,
+) -> Result<Option<Vec<MaterializedValue>>, CliError> {
+    let preceding = *lines;
     buffer.clear();
     let mut depth = 0usize;
     loop {
         let start = buffer.len();
         if encoding
             .read_line(reader, buffer)
-            .map_err(|e| e.to_string())?
+            .map_err(|e| CliError::DataParse {
+                path: path.to_path_buf(),
+                message: e.to_string(),
+            })?
             == 0
         {
             if start == 0 {
@@ -123,6 +125,7 @@ fn read_group(
             }
             break;
         }
+        *lines += 1;
         let mut quoted = false;
         let mut escaped = false;
         for &byte in &buffer[start..] {
@@ -140,8 +143,7 @@ fn read_group(
         }
     }
     let source = String::from_utf8_lossy(buffer);
-    match rscue_stdlib::json_fmt::unmarshal_json_stream_str(&source).map_err(|e| e.to_string())? {
-        MaterializedValue::List(list) => Ok(Some(list.elements)),
-        _ => unreachable!("JSON stream always returns a list"),
-    }
+    parse_json_stream(&source)
+        .map(Some)
+        .map_err(|e| json_error(path, &source, preceding, e))
 }

@@ -80,17 +80,28 @@ pub fn unmarshal_json(src: &[u8]) -> Result<MaterializedValue, ValidatorError> {
     let s = std::str::from_utf8(src).map_err(|_| {
         ValidatorError::new(BottomKind::EvalError, "json: invalid UTF-8 input")
     })?;
-    let mut p = JsonParser::new(s);
+    parse_json(s).map_err(|e| e.error)
+}
+
+/// A failure while decoding text, with a zero-based byte offset into the input.
+#[derive(Debug, thiserror::Error)]
+#[error("{error} at byte {offset}")]
+pub struct JsonParseError {
+    pub offset: usize,
+    #[source]
+    pub error: ValidatorError,
+}
+
+/// Decode a single document and retain its input position on failure.
+pub fn parse_json(src: &str) -> Result<MaterializedValue, JsonParseError> {
+    let mut p = JsonParser::new(src);
     p.skip_ws();
-    let val = p.parse_value()?;
+    let value = p.parse_value().map_err(|err| p.locate(err))?;
     p.skip_ws();
     if p.pos != p.bytes.len() {
-        return Err(ValidatorError::new(
-            BottomKind::EvalError,
-            "json: unexpected trailing content after top-level value",
-        ));
+        return Err(p.locate(p.invalid("after top-level value")));
     }
-    Ok(val)
+    Ok(value)
 }
 
 /// Unmarshals a whitespace-separated stream of JSON values into [`MaterializedValue::List`].
@@ -103,16 +114,22 @@ pub fn unmarshal_json_stream(src: &[u8]) -> Result<MaterializedValue, ValidatorE
 
 /// Parse a stream whose text encoding was already checked by the source reader.
 pub fn unmarshal_json_stream_str(s: &str) -> Result<MaterializedValue, ValidatorError> {
-    let mut p = JsonParser::new(s);
+    let items = parse_json_stream(s).map_err(|e| e.error)?;
+    Ok(MaterializedValue::List(MaterializedList::closed(items)))
+}
+
+/// Decode zero or more values from a complete chunk of a JSON stream.
+pub fn parse_json_stream(src: &str) -> Result<Vec<MaterializedValue>, JsonParseError> {
+    let mut p = JsonParser::new(src);
     let mut items = Vec::new();
     loop {
         p.skip_ws();
         if p.pos >= p.bytes.len() {
             break;
         }
-        items.push(p.parse_value()?);
+        items.push(p.parse_value().map_err(|err| p.locate(err))?);
     }
-    Ok(MaterializedValue::List(MaterializedList::closed(items)))
+    Ok(items)
 }
 
 fn write_value_json(v: &dyn ValueView, out: &mut String) -> Result<(), ValidatorError> {
@@ -556,41 +573,54 @@ impl<'a> JsonParser<'a> {
         ValidatorError::new(BottomKind::EvalError, format!("json: {}", msg.into()))
     }
 
+    fn locate(&self, error: ValidatorError) -> JsonParseError {
+        // At EOF point at the final byte, including for a truncated literal.
+        JsonParseError {
+            offset: self.pos.min(self.bytes.len().saturating_sub(1)),
+            error,
+        }
+    }
+
+    fn invalid(&self, context: &str) -> ValidatorError {
+        match self.src[self.pos..].chars().next() {
+            Some(c) => self.err(format!("invalid character {c:?} {context}")),
+            None => self.err("unexpected end of JSON input"),
+        }
+    }
+
+    fn literal(
+        &mut self,
+        word: &str,
+        value: MaterializedValue,
+    ) -> Result<MaterializedValue, ValidatorError> {
+        if self.bytes[self.pos..].starts_with(word.as_bytes()) {
+            self.pos += word.len();
+            return Ok(value);
+        }
+        let matched = self.bytes[self.pos..]
+            .iter()
+            .zip(word.as_bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        self.pos += matched;
+        let expected = char::from(word.as_bytes()[matched]);
+        Err(self.invalid(&format!("in literal {word} (expecting {expected:?})")))
+    }
+
     fn parse_value(&mut self) -> Result<MaterializedValue, ValidatorError> {
         let &b = self
             .bytes
             .get(self.pos)
-            .ok_or_else(|| self.err("unexpected end of JSON"))?;
+            .ok_or_else(|| self.err("unexpected end of JSON input"))?;
         match b {
             b'{' => self.parse_object(),
             b'[' => self.parse_array(),
             b'"' => self.parse_string().map(MaterializedValue::string),
-            b't' => {
-                if self.bytes[self.pos..].starts_with(b"true") {
-                    self.pos += 4;
-                    Ok(MaterializedValue::bool(true))
-                } else {
-                    Err(self.err("invalid literal"))
-                }
-            }
-            b'f' => {
-                if self.bytes[self.pos..].starts_with(b"false") {
-                    self.pos += 5;
-                    Ok(MaterializedValue::bool(false))
-                } else {
-                    Err(self.err("invalid literal"))
-                }
-            }
-            b'n' => {
-                if self.bytes[self.pos..].starts_with(b"null") {
-                    self.pos += 4;
-                    Ok(MaterializedValue::Null)
-                } else {
-                    Err(self.err("invalid literal"))
-                }
-            }
+            b't' => self.literal("true", MaterializedValue::bool(true)),
+            b'f' => self.literal("false", MaterializedValue::bool(false)),
+            b'n' => self.literal("null", MaterializedValue::Null),
             b'-' | b'0'..=b'9' => self.parse_number(),
-            other => Err(self.err(format!("unexpected character '{}'", other as char))),
+            _ => Err(self.invalid("looking for beginning of value")),
         }
     }
 
@@ -600,7 +630,13 @@ impl<'a> JsonParser<'a> {
             bytes: self.bytes,
             pos: self.pos,
         };
-        scanner.scan_number().map_err(|()| self.err("invalid number"))?;
+        if scanner.scan_number().is_err() {
+            if scanner.pos == self.bytes.len() {
+                return Err(self.err("unexpected end of JSON input"));
+            }
+            self.pos = scanner.pos;
+            return Err(self.invalid("in numeric literal"));
+        }
         self.pos = scanner.pos;
         let num_str = &self.src[start..self.pos];
         if num_str.contains(['.', 'e', 'E']) {
@@ -618,7 +654,7 @@ impl<'a> JsonParser<'a> {
 
     fn parse_string(&mut self) -> Result<String, ValidatorError> {
         if self.bytes.get(self.pos) != Some(&b'"') {
-            return Err(self.err("expected string"));
+            return Err(self.invalid("looking for beginning of object key string"));
         }
         self.pos += 1;
         let mut out = String::new();
@@ -631,7 +667,7 @@ impl<'a> JsonParser<'a> {
                 return Ok(out);
             }
             if b < 0x20 {
-                return Err(self.err("unescaped control character in string"));
+                return Err(self.invalid("in string"));
             }
             if b == b'\\' {
                 out.push_str(&self.src[chunk_start..self.pos]);
@@ -639,7 +675,7 @@ impl<'a> JsonParser<'a> {
                 let &esc = self
                     .bytes
                     .get(self.pos)
-                    .ok_or_else(|| self.err("unterminated escape sequence"))?;
+                    .ok_or_else(|| self.err("unexpected end of JSON input"))?;
                 match esc {
                     b'"' => {
                         out.push('"');
@@ -698,14 +734,17 @@ impl<'a> JsonParser<'a> {
                             out.push(char::from_u32(code as u32).unwrap_or('\u{FFFD}'));
                         }
                     }
-                    _ => return Err(self.err("invalid escape sequence")),
+                    _ => {
+                        let c = self.src[self.pos..].chars().next().unwrap();
+                        return Err(self.err(format!("invalid escape sequence `\\{c}` in string")));
+                    }
                 }
                 chunk_start = self.pos;
             } else {
                 self.pos += 1;
             }
         }
-        Err(self.err("unterminated string"))
+        Err(self.err("unexpected end of JSON input"))
     }
 
     fn parse_hex4(&mut self) -> Result<u16, ValidatorError> {
@@ -737,7 +776,7 @@ impl<'a> JsonParser<'a> {
                     self.pos += 1;
                     return Ok(MaterializedValue::List(MaterializedList::closed(elems)));
                 }
-                _ => return Err(self.err("expected ',' or ']' in array")),
+                _ => return Err(self.invalid("after array element")),
             }
         }
     }
@@ -755,7 +794,7 @@ impl<'a> JsonParser<'a> {
             let key = self.parse_string()?;
             self.skip_ws();
             if self.bytes.get(self.pos) != Some(&b':') {
-                return Err(self.err("expected ':' after object key"));
+                return Err(self.invalid("after object key"));
             }
             self.pos += 1;
             self.skip_ws();
@@ -773,7 +812,7 @@ impl<'a> JsonParser<'a> {
                     self.pos += 1;
                     return Ok(MaterializedValue::Struct(st));
                 }
-                _ => return Err(self.err("expected ',' or '}' in object")),
+                _ => return Err(self.invalid("after object key:value pair")),
             }
         }
     }

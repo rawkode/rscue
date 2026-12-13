@@ -18,12 +18,12 @@ use rscue_loader::{
     CuePackageLoader, DefaultCueLoader, LoadResult, LoadedFile, LoadedPackage, PackageLoader,
     ScannedFileHeader,
 };
-use rscue_stdlib::json_fmt::{unmarshal_json, unmarshal_json_stream};
+use rscue_stdlib::json_fmt::{parse_json, parse_json_stream};
 use rscue_stdlib::yaml::parse_yaml_documents;
 
 use crate::args::PlacementArgs;
 use crate::commands::placement::Placement;
-use crate::error::CliError;
+use crate::error::{CliError, json_error};
 use crate::traits::CliContext;
 
 /// Non-CUE data file formats supported alongside CUE packages/files.
@@ -236,66 +236,30 @@ pub fn parse_data_file<F: FileSystem>(
         path: spec.path.clone(),
         message: e.to_string(),
     })?;
-    parse_data_bytes(spec, source.as_bytes())
+    parse_data_text(spec, &source)
 }
 
-fn parse_data_bytes(spec: &DataFileSpec, bytes: &[u8]) -> Result<Vec<DataDocument>, CliError> {
-    match spec.format {
-        DataFormat::Json | DataFormat::Toml => {
-            let value = if spec.format == DataFormat::Toml {
-                rscue_stdlib::pkg::encoding_toml::unmarshal(bytes)
-            } else {
-                unmarshal_json(bytes)
-            };
-            let val = value.map_err(|e| CliError::DataParse {
-                path: spec.path.clone(),
-                message: e.to_string(),
-            })?;
-            Ok(vec![DataDocument {
-                path: spec.path.clone(),
-                doc_index: 0,
-                value: val,
-            }])
-        }
-        DataFormat::JsonLines => {
-            let val = unmarshal_json_stream(bytes).map_err(|e| CliError::DataParse {
-                path: spec.path.clone(),
-                message: e.to_string(),
-            })?;
-            match val {
-                MaterializedValue::List(list) => Ok(list
-                    .elements
-                    .into_iter()
-                    .enumerate()
-                    .map(|(doc_index, value)| DataDocument {
-                        path: spec.path.clone(),
-                        doc_index,
-                        value,
-                        })
-                    .collect()),
-                other => Ok(vec![DataDocument {
-                    path: spec.path.clone(),
-                    doc_index: 0,
-                    value: other,
-                }]),
-            }
-        }
-        DataFormat::Yaml => {
-            let docs = parse_yaml_documents(bytes).map_err(|e| CliError::DataParse {
-                path: spec.path.clone(),
-                message: e.to_string(),
-            })?;
-            Ok(docs
-                .into_iter()
-                .enumerate()
-                .map(|(doc_index, value)| DataDocument {
-                    path: spec.path.clone(),
-                    doc_index,
-                    value,
-                })
-                .collect())
-        }
-    }
+fn parse_data_text(spec: &DataFileSpec, src: &str) -> Result<Vec<DataDocument>, CliError> {
+    let invalid = |e: rscue_core::ValidatorError| CliError::DataParse {
+        path: spec.path.clone(),
+        message: e.to_string(),
+    };
+    let invalid_json = |e| json_error(&spec.path, src, 0, e);
+    let values = match spec.format {
+        DataFormat::Json => vec![parse_json(src).map_err(invalid_json)?],
+        DataFormat::JsonLines => parse_json_stream(src).map_err(invalid_json)?,
+        DataFormat::Toml => vec![rscue_stdlib::pkg::encoding_toml::unmarshal(src.as_bytes()).map_err(invalid)?],
+        DataFormat::Yaml => parse_yaml_documents(src.as_bytes()).map_err(invalid)?,
+    };
+    Ok(values
+        .into_iter()
+        .enumerate()
+        .map(|(doc_index, value)| DataDocument {
+            path: spec.path.clone(),
+            doc_index,
+            value,
+        })
+        .collect())
 }
 
 /// Converts a [`MaterializedValue`] into a standalone CUE source file string.

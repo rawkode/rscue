@@ -69,7 +69,7 @@ pub(super) fn prepare<'a>(
             });
         } else {
             out.feeds
-                .push(Feed::Parsed(parse_data_bytes(spec, src.as_bytes())?));
+                .push(Feed::Parsed(parse_data_text(spec, &src)?));
             out.original_inputs
                 .insert(name.into_owned(), (spec.format, src));
         }

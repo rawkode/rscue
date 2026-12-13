@@ -1,5 +1,6 @@
 //! CLI error types for `rscue-cli`.
 
+use std::borrow::Cow;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -38,6 +39,34 @@ pub enum CliError {
     /// Diagnostics were already rendered to `stderr`; exit non-zero without duplicating output.
     #[error("command failed with {count} error(s)")]
     Reported { count: usize },
+}
+
+pub(crate) fn display_path(path: &Path) -> Cow<'_, str> {
+    let text = rawarg::decode(path.as_os_str());
+    if path == Path::new("-")
+        || path.is_absolute()
+        || path.starts_with("..")
+        || path.starts_with(".")
+    {
+        text
+    } else {
+        Cow::Owned(format!("./{text}"))
+    }
+}
+
+pub(crate) fn json_error(
+    path: &Path,
+    source: &str,
+    preceding_lines: usize,
+    failure: rscue_stdlib::json_fmt::JsonParseError,
+) -> CliError {
+    let (line, col) = rscue_loader::syntax::line_column(source, failure.offset);
+    let message = failure.error.message.trim_start_matches("json: ");
+    CliError::Plain(format!(
+        "invalid JSON: {message}:\n    {}:{}:{col}",
+        display_path(path),
+        preceding_lines + line,
+    ))
 }
 
 impl From<ModFileError> for CliError {

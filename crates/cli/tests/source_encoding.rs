@@ -214,3 +214,15 @@ fn jsonl_preserves_file_encoding_and_record_boundaries() {
     let dir = workspace(&[("d.jsonl", b"{\"s\":\"a\xffb\"}\n")]);
     assert_stdout(rscue(dir.path(), &["export", "d.jsonl"]), "{\n    \"s\": \"a�b\"\n}\n");
 }
+
+#[test]
+fn json_lines_report_the_position_in_the_decoded_file() {
+    let rows = "{\r\n\"s\": 1\r\n}\r\n\n{\"s\": 2} {\"s\": 3}\n{\"é\": ta}\n";
+    for encoded in [rows.as_bytes().to_vec(), utf16le(rows), utf16be(rows)] {
+        let dir = workspace(&[("schema.cue", b"[string]: int"), ("rows.jsonl", &encoded)]);
+        assert_failure_containing(
+            rscue(dir.path(), &["vet", "schema.cue", "rows.jsonl"]),
+            "invalid JSON: invalid character 'a' in literal true (expecting 'r'):\n    ./rows.jsonl:6:9",
+        );
+    }
+}
