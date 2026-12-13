@@ -3,6 +3,9 @@
 use std::fmt::Write as _;
 
 mod documents;
+mod inputs;
+pub(crate) use inputs::checked_inputs;
+pub use inputs::classify_inputs;
 mod interpret;
 mod origins;
 pub(crate) mod stdin;
@@ -13,7 +16,6 @@ use rscue_core::{
     SourceMap, VecDiagnosticSink, rawarg,
 };
 use rscue_evaluator::{CueEvaluator, EvalOptions, EvalOutput, EvaluatedValue};
-use rscue_loader::module::parse_import_path;
 use rscue_loader::{
     CuePackageLoader, DefaultCueLoader, LoadResult, LoadedFile, LoadedPackage, PackageLoader,
     ScannedFileHeader,
@@ -29,6 +31,8 @@ use crate::traits::CliContext;
 /// Non-CUE data file formats supported alongside CUE packages/files.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum DataFormat {
+    Binary,
+    Text,
     Json,
     JsonLines,
     Toml,
@@ -42,7 +46,7 @@ pub struct DataFileSpec {
     pub format: DataFormat,
 }
 
-/// Parsed single data document produced from a JSON, JSONL, or YAML input file.
+/// Single decoded data document with its original input path.
 #[derive(Clone, Debug)]
 pub struct DataDocument {
     pub path: PathBuf,
@@ -97,131 +101,7 @@ pub struct EvalRequest<'a> {
     pub require_schema_for_data: bool,
 }
 
-/// Classifies CLI positional args into CUE targets vs non-CUE JSON/YAML data files.
-///
-/// Defaults to `["."]` when `inputs` is empty.
-pub fn classify_inputs<F: FileSystem>(
-    work_dir: &Path,
-    inputs: &[String],
-    fs: &F,
-) -> ClassifiedInputs {
-    classify_with_modes(work_dir, inputs, fs).0
-}
-
-// The parallel mode list distinguishes auto-detected, explicitly encoded,
-// and schema inputs without changing the public DataFileSpec API.
-fn classify_with_modes<'a, F: FileSystem>(
-    work_dir: &Path,
-    inputs: &'a [String],
-    fs: &F,
-) -> (ClassifiedInputs, Vec<Option<&'a str>>) {
-    let mut out = ClassifiedInputs::default();
-    let mut modes = Vec::new();
-    if inputs.is_empty() {
-        out.cue_targets.push(".".to_string());
-    }
-    let mut format = None;
-    for raw in inputs {
-        if let Some(prefix) = raw.strip_suffix(':')
-            && let Some(encoding) = input_encoding(prefix)
-        {
-            format = Some(encoding);
-            continue;
-        }
-        let (format, path) = raw.split_once(':')
-            .and_then(|(prefix, rest)| input_encoding(prefix).map(|f| (Some(f), rest)))
-            .unwrap_or((format, raw));
-        let (spec, mode) = match format {
-            Some(InputEncoding::Data(format)) => (DataFileSpec {
-                path: rawarg::path(path).into_owned(), format
-            }, None),
-            Some(InputEncoding::Schema(mode)) => {
-                let path = rawarg::path(path).into_owned();
-                let yaml = path.extension().is_some_and(|ext| ext == "yaml" || ext == "yml");
-                let format = if yaml { DataFormat::Yaml } else { DataFormat::Json };
-                (DataFileSpec {path, format}, Some(mode))
-            }
-            None if let Some(spec) = detect_data_file(work_dir, path, fs) => (spec, Some("")),
-            _ => {
-                out.cue_targets.push(path.to_owned());
-                continue;
-            }
-        };
-        out.data_files.push(spec);
-        modes.push(mode);
-    }
-    (out, modes)
-}
-
-/// Separated qualifiers (`json: a b`) remain in effect until the next qualifier.
-#[derive(Clone, Copy)]
-enum InputEncoding<'a> {
-    Cue,
-    Data(DataFormat),
-    Schema(&'a str),
-}
-
-fn input_encoding(prefix: &str) -> Option<InputEncoding<'_>> {
-    Some(match prefix {
-        "cue" => InputEncoding::Cue,
-        "json" => InputEncoding::Data(DataFormat::Json),
-        "jsonl" | "ndjson" => InputEncoding::Data(DataFormat::JsonLines),
-        "yaml" | "yml" => InputEncoding::Data(DataFormat::Yaml),
-        "toml" => InputEncoding::Data(DataFormat::Toml),
-        _ if matches!(prefix.split('+').next(), Some("jsonschema" | "openapi")) => InputEncoding::Schema(prefix),
-        _ => return None,
-    })
-}
-
-fn detect_data_file<F: FileSystem>(
-    work_dir: &Path,
-    raw: &str,
-    fs: &F,
-) -> Option<DataFileSpec> {
-    if raw.contains("...") || raw.contains(':') || raw.ends_with('/') || raw.ends_with('\\') {
-        return None;
-    }
-    if parse_import_path(raw).has_target_version() {
-        return None;
-    }
-
-    let p = rawarg::path(raw);
-    let resolved = if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        work_dir.join(&p)
-    };
-    if fs.is_dir(&resolved) {
-        return None;
-    }
-
-    let ext = p.extension()?.to_str()?;
-    if ext.eq_ignore_ascii_case("json") {
-        Some(DataFileSpec {
-            path: p.to_path_buf(),
-            format: DataFormat::Json,
-        })
-    } else if ext.eq_ignore_ascii_case("jsonl") || ext.eq_ignore_ascii_case("ndjson") {
-        Some(DataFileSpec {
-            path: p.to_path_buf(),
-            format: DataFormat::JsonLines,
-        })
-    } else if ext.eq_ignore_ascii_case("toml") {
-        Some(DataFileSpec {
-            path: p.to_path_buf(),
-            format: DataFormat::Toml,
-        })
-    } else if ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml") {
-        Some(DataFileSpec {
-            path: p.to_path_buf(),
-            format: DataFormat::Yaml,
-        })
-    } else {
-        None
-    }
-}
-
-/// Parses a JSON, JSONL, or YAML data file into one or more [`DataDocument`] values.
+/// Parse a data file into documents. Binary inputs bypass Unicode decoding.
 pub fn parse_data_file<F: FileSystem>(
     work_dir: &Path,
     spec: &DataFileSpec,
@@ -232,11 +112,20 @@ pub fn parse_data_file<F: FileSystem>(
     } else {
         work_dir.join(&spec.path)
     };
-    let source = fs.read_source(&resolved).map_err(|e| CliError::DataParse {
+    let error = |e: rscue_core::VfsError| CliError::DataParse {
         path: spec.path.clone(),
         message: e.to_string(),
-    })?;
-    parse_data_text(spec, &source)
+    };
+    let value = match spec.format {
+        DataFormat::Binary => MaterializedValue::Bytes(Some(fs.read_bytes(&resolved).map_err(error)?)),
+        DataFormat::Text => MaterializedValue::string(fs.read_source(&resolved).map_err(error)?),
+        _ => return parse_data_text(spec, &fs.read_source(&resolved).map_err(error)?),
+    };
+    Ok(vec![DataDocument {
+        path: spec.path.clone(),
+        doc_index: 0,
+        value,
+    }])
 }
 
 fn parse_data_text(spec: &DataFileSpec, src: &str) -> Result<Vec<DataDocument>, CliError> {
@@ -246,6 +135,7 @@ fn parse_data_text(spec: &DataFileSpec, src: &str) -> Result<Vec<DataDocument>, 
     };
     let invalid_json = |e| json_error(&spec.path, src, 0, e);
     let values = match spec.format {
+        DataFormat::Text | DataFormat::Binary => unreachable!("handled before parsing structured data"),
         DataFormat::Json => vec![parse_json(src).map_err(invalid_json)?],
         DataFormat::JsonLines => parse_json_stream(src).map_err(invalid_json)?,
         DataFormat::Toml => vec![rscue_stdlib::pkg::encoding_toml::unmarshal(src.as_bytes()).map_err(invalid)?],
@@ -497,8 +387,7 @@ fn evaluate_os(
     visit: Option<&mut ValidationVisitor<'_>>,
 ) -> Result<EvalBatch, CliError> {
     let evaluator = CueEvaluator::new();
-    let uses_stdin = req.inputs.iter().any(|raw| raw == "-"
-        || raw.strip_suffix(":-").and_then(input_encoding).is_some());
+    let uses_stdin = req.inputs.iter().any(|raw| inputs::uses_stdin(raw));
     if !uses_stdin {
         return evaluate_inputs(
             ctx,
@@ -545,13 +434,14 @@ fn evaluate_inputs<F: FileSystem>(
             }
         }
     }
-    let (classified, modes) = classify_with_modes(&ctx.work_dir, req.inputs, fs);
+    let plan = inputs::Plan::read(&ctx.work_dir, req.inputs, fs).checked()?;
+    let classified = plan.files;
     let work_dir = ctx.work_dir.clone();
     let interpret::Prepared {
         schemas,
         feeds,
         original_inputs,
-    } = interpret::prepare(&work_dir, &classified.data_files, &modes, fs)?;
+    } = interpret::prepare(&work_dir, &classified.data_files, &plan.modes, fs)?;
     let mut input = feeds.into_iter().flat_map(|feed| feed.read(&work_dir, fs));
     let first = input.next().transpose()?;
     let has_data = first.is_some();

@@ -49,7 +49,7 @@ impl Input {
         }
         let invalid = |e| crate::error::json_error(&self.path, &text, 0, e);
         if self.mode == "jsonl"
-            || self.mode != "json" && matches!(extension(&self.path), "jsonl" | "ndjson")
+            || self.mode != "json" && matches!(extension(&self.path), "jsonl" | "ndjson" | "ldjson")
         {
             return parse_json_stream(&text).map_err(invalid);
         }
@@ -84,19 +84,20 @@ fn inferred_mode<'a>(mode: &'a str, path: &Path) -> &'a str {
     match (mode, extension(path)) {
         ("auto" | "data", "toml") => "toml",
         ("auto", "proto") => "proto",
-        ("auto", "txt") => "text",
+        ("auto" | "data", "txt") => "text",
+        ("auto" | "data", "wasm") => "binary",
         _ => mode,
     }
 }
 
 fn matches_mode(mode: &str, ext: &str) -> bool {
-    let json = matches!(ext, "json" | "jsonl" | "ndjson");
+    let json = matches!(ext, "json" | "jsonl" | "ndjson" | "ldjson");
     let yaml = matches!(ext, "yml" | "yaml");
     match mode.split('+').next().unwrap_or(mode) {
         "auto" | "data" => json || yaml || ext == "toml",
         "json" => json,
         "yaml" => yaml,
-        "jsonl" => ext == "jsonl" || ext == "ndjson",
+        "jsonl" => matches!(ext, "jsonl" | "ndjson" | "ldjson"),
         "toml" => ext == "toml",
         "text" => ext == "txt",
         "proto" => ext == "proto",

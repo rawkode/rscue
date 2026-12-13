@@ -33,13 +33,12 @@ impl CliCommand for TrimCommand {
             fallback_language_version: args.language_version.clone(),
             ..Default::default()
         };
-        let targets: Vec<_> = args
-            .inputs
-            .iter()
-            .filter(|s| *s != "cue:")
-            .cloned()
-            .collect();
-        let mut files = Sources::load(ctx, &targets, options)?;
+        let targets =
+            crate::target::checked_inputs(&ctx.work_dir, &args.inputs, &rscue_core::OsFileSystem)?;
+        if !targets.data_files.is_empty() {
+            return Err(plain("trim requires CUE source files"));
+        }
+        let mut files = Sources::load(ctx, &targets.cue_targets, options)?;
         let baseline = snapshot(&files.evaluate(ctx, &[])?)?;
         let mut edits = Changes::default();
         let mut visited = HashSet::new();

@@ -226,3 +226,40 @@ fn json_lines_report_the_position_in_the_decoded_file() {
         );
     }
 }
+
+#[test]
+fn explicit_scopes_override_extension_inference_but_leave_discovery_alone() {
+    let dir = workspace(&[
+        ("data.custom", b"package test\nbar: 2\n"),
+        ("main.cue", b"package test\nfoo: 1\n"),
+        ("raw.wasm", b"\xff\xfe\x00\x80'\"\\\n"),
+        ("greeting.txt", &utf16be("hello\n")),
+    ]);
+    let run = |args: &[&str]| rscue(dir.path(), args);
+    assert_stdout(run(&["export", "."]), "{\n    \"foo\": 1\n}\n");
+    assert_stdout(
+        run(&["export", "cue:", "data.custom"]),
+        "{\n    \"bar\": 2\n}\n",
+    );
+    assert_failure_containing(
+        run(&["eval", "data.custom"]),
+        "unknown file extension .custom",
+    );
+    assert_failure_containing(
+        run(&["eval", "missing.custom"]),
+        "unknown file extension .custom",
+    );
+    assert_failure_containing(
+        run(&["eval", "cue:"]),
+        "scoped qualifier \"cue:\" without file",
+    );
+    assert_stdout(run(&["export", "greeting.txt"]), "\"hello\\n\"\n");
+    for args in [
+        &["export", "--out", "binary", "raw.wasm"][..],
+        &["export", "--out", "binary", "binary:", "raw.wasm"],
+    ] {
+        let out = run(args);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, b"\xff\xfe\x00\x80'\"\\\n");
+    }
+}

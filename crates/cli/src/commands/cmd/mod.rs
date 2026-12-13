@@ -24,7 +24,7 @@ use super::sources::Sources;
 use crate::args::CmdArgs;
 use crate::diag::collect_value_diagnostics;
 use crate::error::CliError;
-use crate::target::classify_inputs;
+use crate::target::checked_inputs;
 use crate::traits::{CliCommand, CliContext};
 
 pub struct CmdCommand(pub CmdArgs);
@@ -45,7 +45,7 @@ impl CliCommand for CmdCommand {
                 "cannot disable stable experiment \"cmdreferencepkg\"",
             ));
         }
-        let classified = classify_inputs(&ctx.work_dir, &args.inputs, &OsFileSystem);
+        let classified = checked_inputs(&ctx.work_dir, &args.inputs, &OsFileSystem)?;
         let mut sources = Sources::load(
             ctx,
             &classified.cue_targets,

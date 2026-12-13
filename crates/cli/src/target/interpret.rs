@@ -39,7 +39,10 @@ pub(super) fn prepare<'a>(
 ) -> Result<Prepared<'a>, CliError> {
     let mut out = Prepared::default();
     for (spec, mode) in files.iter().zip(modes) {
-        if spec.format == DataFormat::JsonLines {
+        if matches!(
+            spec.format,
+            DataFormat::JsonLines | DataFormat::Binary | DataFormat::Text
+        ) {
             out.feeds.push(Feed::File(spec));
             continue;
         }

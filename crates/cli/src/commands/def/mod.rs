@@ -14,7 +14,7 @@ use super::sources::{Sources, write_output};
 use crate::args::{DefArgs, OutputFormatArg};
 use crate::diag::collect_value_diagnostics;
 use crate::error::CliError;
-use crate::target::{EvalRequest, classify_inputs, execute_eval_request};
+use crate::target::{EvalRequest, checked_inputs, execute_eval_request};
 use crate::traits::{CliCommand, CliContext};
 
 pub struct DefCommand(pub DefArgs);
@@ -73,7 +73,7 @@ impl CliCommand for DefCommand {
             write_output(ctx, outfile, data.force, prepare(result)?.as_bytes())?;
             return Ok(0);
         }
-        let classified = classify_inputs(&ctx.work_dir, &args.inputs, &OsFileSystem);
+        let classified = checked_inputs(&ctx.work_dir, &args.inputs, &OsFileSystem)?;
         let mut output = Vec::new();
         let place_data = !classified.data_files.is_empty()
             && (data.placement.list || !data.placement.paths.is_empty() || args.inline_imports);

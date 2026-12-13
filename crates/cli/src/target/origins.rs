@@ -104,7 +104,7 @@ fn load(
         DataFormat::Toml => {
             rscue_stdlib::pkg::encoding_toml::source_locations(&text).map(|table| vec![table])
         }
-        DataFormat::JsonLines => return,
+        DataFormat::JsonLines | DataFormat::Binary | DataFormat::Text => return,
     };
     // The source was already decoded by the selected format's parser.
     // Diagnostic lookup may fail independently, for example on a JSON

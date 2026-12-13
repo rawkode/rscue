@@ -2178,6 +2178,10 @@ where
         let mut file_targets: Vec<PathBuf> = Vec::new();
 
         for &arg in &effective_args {
+            if let Some(path) = arg.strip_prefix("cue:").filter(|path| !path.is_empty()) {
+                file_targets.push(rawarg::path(path).into_owned());
+                continue;
+            }
             let import = parse_import_path(arg);
             if !import.explicit_qualifier && import.version.contains('/') {
                 let name = arg.rsplit(std::path::is_separator).next().unwrap_or_default();
@@ -2194,7 +2198,9 @@ where
                 diagnostics.emit(error.to_diagnostic());
                 return Err(error);
             }
-            if is_file_arg(self.registry.fs(), working_dir, arg) {
+            if is_file_arg(self.registry.fs(), working_dir, arg)
+                .inspect_err(|error| diagnostics.emit(error.to_diagnostic()))?
+            {
                 file_targets.push(rawarg::path(arg).into_owned());
             } else {
                 pkg_targets.push(arg);
@@ -2703,18 +2709,41 @@ fn is_absolute_package(target: &str) -> bool {
     !version.is_empty() && semver::major(version) != version
 }
 
-fn is_file_arg<F: FileSystem>(fs: &F, working_dir: &Path, arg: &str) -> bool {
-    if arg.contains("...") || arg.contains(':') || arg.ends_with('/') || arg.ends_with('\\') {
-        return false;
+fn is_file_arg<F: FileSystem>(fs: &F, working_dir: &Path, arg: &str) -> Result<bool, LoaderError> {
+    if matches!(arg, "." | "..") {
+        return Ok(false);
     }
-    if parse_import_path(arg).has_target_version() {
-        return false;
+    if arg == "-" {
+        return Ok(true);
     }
-    let resolved = resolve_path(working_dir, &rawarg::path(arg));
-    if fs.is_dir(&resolved) {
-        return false;
+    if arg.contains("...")
+        || arg.contains(':')
+        || arg.ends_with(['/', '\\'])
+        || parse_import_path(arg).has_target_version()
+    {
+        return Ok(false);
     }
-    arg.ends_with(".cue") || fs.is_file(&resolved)
+    let path = rawarg::path(arg);
+    let Some(ext) = path.extension().filter(|ext| !ext.is_empty()) else {
+        if (path.is_absolute() || is_local_relative_path(arg))
+            && fs.is_file(&resolve_path(working_dir, &path))
+        {
+            return Err(LoaderError::PlainDiagnostic(format!(
+                "{arg} is a file and not a package directory"
+            )));
+        }
+        return Ok(false);
+    };
+    if fs.is_dir(&resolve_path(working_dir, &path)) {
+        return Ok(false);
+    }
+    if ext != "cue" {
+        return Err(LoaderError::PlainDiagnostic(format!(
+            "unknown file extension .{}",
+            rawarg::decode(ext)
+        )));
+    }
+    Ok(true)
 }
 
 fn compute_display_import_path(
