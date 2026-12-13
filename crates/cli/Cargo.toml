@@ -21,7 +21,7 @@ rayon.workspace = true
 regex.workspace = true
 rscue-core.workspace = true
 rscue-evaluator.workspace = true
-rscue-export.workspace = true
+rscue-export = { workspace = true, features = ["schema"] }
 rscue-loader = { workspace = true, features = ["memory-registry"] }
 rscue-parser.workspace = true
 serde.workspace = true

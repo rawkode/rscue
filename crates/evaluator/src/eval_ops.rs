@@ -2079,7 +2079,31 @@ where
                 );
             }
 
-            for &av in &arg_vids {
+            // A schema argument needs its declaration sites. Materializing it
+            // here would erase references, defaults, and recursive definitions.
+            let schema_sources = if qname == "encoding/openapi.MarshalSchema"
+                && builtin.mode() == BuiltinMode::Special
+                && let [_, schema] = arg_vids.as_slice()
+                && let Some(map) = state.sources
+                && let VertexValue::Struct(st) = &state.arena.vertex(*schema).value
+                && !st.origin_structs.is_empty()
+            {
+                st.origin_structs
+                    .iter()
+                    .map(|&id| {
+                        let span = state.hir.hir_struct(id).span;
+                        map.dyn_file(span.file).map(|file| (span, file.source()))
+                    })
+                    .collect::<Option<SmallVec<[_; 1]>>>()
+            } else {
+                None
+            };
+            let materialized = if schema_sources.is_some() {
+                &arg_vids[..1]
+            } else {
+                &arg_vids[..]
+            };
+            for &av in materialized {
                 materialize_vertex_with_policies(
                     av,
                     0,
@@ -2092,7 +2116,11 @@ where
                 );
             }
 
-            let call_res = {
+            let call_res = if let Some(sources) = schema_sources {
+                let config =
+                    ArenaView::from_vertex(arg_vids[0], &state.arena, state.hir.interner());
+                rscue_stdlib::pkg::encoding_openapi::marshal_source(&config, sources)
+            } else {
                 let views: SmallVec<[ArenaView<'_>; 4]> = arg_vids
                     .iter()
                     .map(|&av| ArenaView::from_vertex(av, &state.arena, state.hir.interner()))

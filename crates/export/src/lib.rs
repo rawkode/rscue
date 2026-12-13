@@ -24,6 +24,8 @@ pub mod error;
 pub mod format;
 pub mod json;
 pub mod options;
+#[cfg(feature = "schema")]
+pub mod schema;
 pub mod text;
 pub mod toml;
 pub mod writer;

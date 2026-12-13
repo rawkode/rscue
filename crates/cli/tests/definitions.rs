@@ -526,3 +526,53 @@ fn auto_and_data_imports_discover_toml_tables_in_directories() {
         );
     }
 }
+
+#[test]
+fn openapi_preserves_recursive_references_and_rejects_unbounded_expansion() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let source = r#"import "encoding/openapi"
+config: openapi.#Config & {version: "3.0.0"}
+schema: {
+    // A recursive tree.
+    #Node: {
+        value: int
+        children?: [...#Node]
+    }
+}
+result: openapi.MarshalSchema(config, schema)
+"#;
+    let file = cwd.join("schema.cue");
+    std::fs::write(&file, source).unwrap();
+    let args = ["export", "-e", "result", "schema.cue", "--out", "text"];
+    let data = success(run(cwd, &args));
+    let doc: serde_json::Value = serde_json::from_slice(&data).unwrap();
+    let schemas = &doc["components"]["schemas"];
+    assert_eq!(schemas["Node"]["description"], "A recursive tree.");
+    assert_eq!(schemas["Node"]["required"], serde_json::json!(["value"]));
+    assert_eq!(
+        schemas["Node"]["properties"]["children"]["items"]["$ref"],
+        "#/components/schemas/schema.Node"
+    );
+    assert_eq!(schemas["Node"], schemas["schema.Node"]);
+    std::fs::write(
+        &file,
+        source.replace("config, schema", "config & {expandReferences:true}, schema"),
+    )
+    .unwrap();
+    let output = run(cwd, &args);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("cyclic reference"),
+        "{output:?}"
+    );
+    for malformed in [
+        source.replace("3.0.0", "unsupported"),
+        source.replace("version: \"3.0.0\"", "version: \"3.0.0\", bad: true"),
+        source.replace("value: int", "value: #Missing"),
+        source.replace("value: int", "value: string & len(_) > 0"),
+    ] {
+        std::fs::write(&file, malformed).unwrap();
+        assert!(!run(cwd, &args).status.success());
+    }
+}

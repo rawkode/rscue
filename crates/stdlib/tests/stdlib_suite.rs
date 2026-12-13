@@ -107,6 +107,7 @@ fn registry_and_traits_smoke() {
         "list",
         "struct",
         "encoding/json",
+        "encoding/openapi",
         "encoding/toml",
         "encoding/yaml",
         "regexp",
@@ -1477,4 +1478,40 @@ fn special_functions_cover_tails_and_negative_orders() {
             BottomKind::EvalError
         );
     }
+}
+
+#[test]
+fn openapi_accepts_frozen_structs_without_an_evaluator() {
+    let registry = DefaultStdlibRegistry::new();
+    let config =
+        MaterializedValue::Struct(MaterializedStruct::new().with_field("version", str_v("3.0.0")));
+    let schema = MaterializedValue::Struct(
+        MaterializedStruct::new().with_field_info(
+            FieldInfo::definition("#Item"),
+            MaterializedValue::Struct(
+                MaterializedStruct::new()
+                    .with_field("name", MaterializedValue::String(None))
+                    .with_field_info(
+                        FieldInfo::regular("count").optional(true),
+                        MaterializedValue::Int(None),
+                    ),
+            ),
+        ),
+    );
+    let result = call_pkg(
+        &registry,
+        "encoding/openapi",
+        "MarshalSchema",
+        &[&config, &schema],
+    );
+    let doc: serde_json::Value = serde_json::from_str(result.as_str().unwrap()).unwrap();
+    let item = &doc["components"]["schemas"]["Item"];
+    assert_eq!(item["required"], serde_json::json!(["name"]));
+    assert_eq!(item["properties"]["count"]["type"], "integer");
+    call_pkg_err(
+        &registry,
+        "encoding/openapi",
+        "MarshalSchema",
+        &[&config, &str_v("bad")],
+    );
 }

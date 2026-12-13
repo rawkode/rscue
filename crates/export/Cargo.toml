@@ -10,7 +10,11 @@ readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+schema = ["dep:rscue-parser", "serde_json/preserve_order", "serde_json/arbitrary_precision"]
+
 [dependencies]
+rscue-parser = { workspace = true, optional = true }
 base64.workspace = true
 indexmap.workspace = true
 num-traits.workspace = true

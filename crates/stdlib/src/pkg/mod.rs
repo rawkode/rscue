@@ -5,6 +5,7 @@ pub mod encoding_base64;
 pub mod encoding_csv;
 pub mod encoding_hex;
 pub mod encoding_json;
+pub mod encoding_openapi;
 pub mod encoding_toml;
 pub mod encoding_yaml;
 pub mod html;
@@ -41,6 +42,7 @@ pub fn register_all_packages(registry: &mut DefaultStdlibRegistry) {
     register_lazy!(registry, "list", list::build_package);
     register_lazy!(registry, "struct", struct_pkg::build_package);
     register_lazy!(registry, "encoding/json", encoding_json::build_package);
+    register_lazy!(registry, "encoding/openapi", encoding_openapi::build_package);
     register_lazy!(registry, "encoding/toml", encoding_toml::build_package);
     register_lazy!(registry, "encoding/yaml", encoding_yaml::build_package);
     register_lazy!(registry, "regexp", regexp::build_package);
