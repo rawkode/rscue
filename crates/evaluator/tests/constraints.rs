@@ -1494,3 +1494,20 @@ fn list_element_order_uses_the_alias_site_for_nested_fields() {
         "steps:\n  - params:\n      first: A\n      second: B\n      third: C\n      fourth: D\n"
     );
 }
+
+#[test]
+fn referencing_an_explicit_conjunction_keeps_both_field_orders() {
+    // The two chains disagree, so the cycle is emitted in lexical order.
+    let data = export(
+        r#"
+        import "encoding/yaml"
+        #Fields: {z: string, a: string}
+        #Job: #Fields & {a: "foo", z: "bar"}
+        direct: yaml.Marshal(#Job)
+        job: #Job
+        alias: yaml.Marshal(job)
+        "#,
+    );
+    assert_eq!(data["direct"], "a: foo\nz: bar\n");
+    assert_eq!(data["alias"], data["direct"]);
+}

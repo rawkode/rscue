@@ -21,7 +21,7 @@ use rscue_stdlib::{BuiltinMode, StdlibMember, StdlibRegistry};
 use smallvec::SmallVec;
 
 use crate::engine::{
-    EngineState, call_unifier, compute_conjunct_key, compute_recipes_conjunct_key,
+    EngineState, StructRecipe, call_unifier, compute_conjunct_key, compute_recipes_conjunct_key,
     eval_struct_recipes_with_policies, eval_vertex_with_policies, try_fast_reuse_pure_def,
     try_unwrap_vertex_recipes, unify_vertices_with_policies,
 };
@@ -211,7 +211,7 @@ where
             });
             eval_struct_recipes_with_policies(
                 vid,
-                &[(struct_id, env, close_mode, span, false, false)],
+                &[StructRecipe::new(struct_id, env, close_mode, span)],
                 &[],
                 span,
                 state,
@@ -4412,7 +4412,7 @@ fn emit_comp_body<R, B, C, CD, DR>(
             let probe = state.arena.alloc_vertex(Vertex::new(span));
             eval_struct_recipes_with_policies(
                 probe,
-                &[(struct_id, env, close_mode, span, false, false)],
+                &[StructRecipe::new(struct_id, env, close_mode, span)],
                 &[],
                 span,
                 state,

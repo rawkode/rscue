@@ -1219,21 +1219,63 @@ pub(crate) fn compute_conjunct_key<R>(conjuncts: &[Conjunct], state: &EngineStat
     h.finish()
 }
 
+/// One struct literal to install, with its lexical bindings, closing
+/// rules and source location. A reference can move a literal to the
+/// caller's position in the exported field order.
+#[derive(Clone, Copy)]
+pub(crate) struct StructRecipe {
+    id: HirStructId,
+    env: EnvId,
+    mode: CloseMode,
+    span: Span,
+    force_ref: bool,
+    explicit: bool,
+}
+
+impl StructRecipe {
+    pub(crate) fn new(id: HirStructId, env: EnvId, mode: CloseMode, span: Span) -> Self {
+        Self {
+            id,
+            env,
+            mode,
+            span,
+            force_ref: false,
+            explicit: false,
+        }
+    }
+
+    fn conjunct(self, caller_env: Option<EnvId>) -> Conjunct {
+        Conjunct {
+            env: self.env,
+            source: ConjunctSource::Struct(self.id),
+            close_mode: self.mode,
+            span: self.span,
+            caller_env,
+        }
+    }
+
+    fn reference_site(self, literal: Span) -> Option<Span> {
+        (self.span != Span::dummy()
+            && (self.span.file != literal.file || (self.force_ref && self.span != literal)))
+            .then_some(self.span)
+    }
+}
+
 pub(crate) fn compute_recipes_conjunct_key<R>(
-    recipes: &[(HirStructId, EnvId, CloseMode, Span, bool, bool)],
+    recipes: &[StructRecipe],
     extra: &[VertexId],
     state: &EngineState<'_, R>,
 ) -> u64 {
     let mut h = FxHasher::default();
     (recipes.len() + extra.len()).hash(&mut h);
-    for &(sid, env, _, _, _, _) in recipes {
+    for &StructRecipe { id: sid, env, .. } in recipes {
         0u8.hash(&mut h);
         sid.raw().hash(&mut h);
         hash_env_lexical(env, state, &mut h);
     }
     let fallback_env = recipes
         .first()
-        .map(|r| r.1)
+        .map(|r| r.env)
         .unwrap_or_else(|| EnvId::from_raw(0));
     for &ev in extra {
         2u8.hash(&mut h);
@@ -2978,7 +3020,7 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                 ConjunctSource::Struct(sid) => {
                     eval_struct_recipes_with_policies(
                         id,
-                        &[(*sid, c.env, c.close_mode, c.span, false, false)],
+                        &[StructRecipe::new(*sid, c.env, c.close_mode, c.span)],
                         &[],
                         c.span,
                         state,
@@ -3060,7 +3102,10 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                         let force_ref = c.span != Span::dummy() && c.span != *st_span && !encloses;
                         eval_struct_recipes_with_policies(
                             id,
-                            &[(sid, c.env, c.close_mode, c.span, false, force_ref)],
+                            &[StructRecipe {
+                                force_ref,
+                                ..StructRecipe::new(sid, c.env, c.close_mode, c.span)
+                            }],
                             &[],
                             c.span,
                             state,
@@ -3274,7 +3319,7 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
         })
         && conjuncts.iter().any(|c| is_spread(c, state.hir));
     let tc_mark = state.transient_cycles.len();
-    let mut recipes: Vec<(HirStructId, EnvId, CloseMode, Span, bool, bool)> = Vec::new();
+    let mut recipes: Vec<StructRecipe> = Vec::new();
     let mut recipe_caller_envs: Vec<Option<EnvId>> = Vec::new();
     let mut extra_vals: Vec<VertexId> = Vec::new();
     let mut hard_err: Option<BottomPayload> = None;
@@ -3284,7 +3329,7 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
         let ce = c.caller_env.unwrap_or(c.env);
         match &c.source {
             ConjunctSource::Struct(sid) => {
-                recipes.push((*sid, c.env, c.close_mode, c.span, false, false));
+                recipes.push(StructRecipe::new(*sid, c.env, c.close_mode, c.span));
                 recipe_caller_envs.push(Some(ce));
             }
             ConjunctSource::Expr(eid) => {
@@ -3341,7 +3386,7 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                     );
                     if local_spread {
                         for r in &mut recipes[before_r..] {
-                            r.2 = CloseMode::DefinitionPart {
+                            r.mode = CloseMode::DefinitionPart {
                                 definition: id,
                                 inherited: true,
                                 allow_embedding_siblings: current_allow_siblings(ce, state),
@@ -3506,8 +3551,8 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
         && !unwrapped_evaluated
         // A bare disjunction may contribute its own defaults. Distributing
         // the other operand first would discard them before intersection.
-        && !recipes.iter().all(|&(sid, ..)| {
-            let st = state.hir.hir_struct(sid);
+        && !recipes.iter().all(|recipe| {
+            let st = state.hir.hir_struct(recipe.id);
             st.decls.len() == 1 && matches!(state.hir.expr_list(st.embeddings),[expr]
                 if matches!(state.hir.expr(*expr), HirExpr::Disjunction{..}))
         })
@@ -3534,16 +3579,13 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                 let cand = state.arena.alloc_vertex(Vertex::new(span));
                 state.arena.vertex_mut(cand).is_explicit_unify = is_exp;
                 state.arena.vertex_mut(cand).ref_span = ref_sp;
-                for (ri, &(sid, env, cm, rspan, is_emb, is_exp_r)) in recipes.iter().enumerate() {
-                    let _ = (is_emb, is_exp_r);
-                    let c_env = recipe_caller_envs.get(ri).copied().flatten();
-                    state.arena.vertex_mut(cand).conjuncts.push(Conjunct {
-                        env,
-                        source: ConjunctSource::Struct(sid),
-                        close_mode: cm,
-                        span: rspan,
-                        caller_env: c_env,
-                    });
+                for (ri, recipe) in recipes.iter().enumerate() {
+                    let caller = recipe_caller_envs.get(ri).copied().flatten();
+                    state
+                        .arena
+                        .vertex_mut(cand)
+                        .conjuncts
+                        .push(recipe.conjunct(caller));
                 }
                 for (ei, &ev) in extra_vals.iter().enumerate() {
                     // A repeated reference to the same evaluated choice is
@@ -3559,7 +3601,7 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                         .conjuncts
                         .first()
                         .map(|c| c.env)
-                        .unwrap_or_else(|| recipes[0].1);
+                        .unwrap_or_else(|| recipes[0].env);
                     state.arena.vertex_mut(cand).conjuncts.push(Conjunct {
                         env: ev_env,
                         source: ConjunctSource::Vertex(use_ev),
@@ -3869,7 +3911,7 @@ pub(crate) fn try_collect_struct_recipes<R, B, C, CD, DR>(
     expr_id: HirExprId,
     env: EnvId,
     close_mode: CloseMode,
-    recipes: &mut Vec<(HirStructId, EnvId, CloseMode, Span, bool, bool)>,
+    recipes: &mut Vec<StructRecipe>,
     extra_vals: &mut Vec<VertexId>,
     state: &mut EngineState<'_, R>,
     unifier: &dyn Unifier,
@@ -3888,7 +3930,7 @@ where
     let expr = state.hir.expr(expr_id).clone();
     match expr {
         HirExpr::Struct { struct_id, span } => {
-            recipes.push((struct_id, env, close_mode, span, false, false));
+            recipes.push(StructRecipe::new(struct_id, env, close_mode, span));
             true
         }
         HirExpr::Binary {
@@ -3965,7 +4007,7 @@ where
                 }
                 if refines_definition || recipes[before_r..]
                     .iter()
-                    .any(|recipe| state.hir.hir_struct(recipe.0).has_ellipsis)
+                    .any(|recipe| state.hir.hir_struct(recipe.id).has_ellipsis)
                     || extra_vals[before_e..].iter().any(|&vid| {
                         matches!(&state.arena.vertex(vid).value, VertexValue::Struct(st) if st.has_ellipsis)
                     })
@@ -3974,7 +4016,7 @@ where
                     // definition still enforces its independent closed set. A
                     // local ellipsis also opens this level without opening children.
                     for index in local_literals {
-                        recipes[index].2 = CloseMode::InheritedChildren { allow_embedding_siblings };
+                        recipes[index].mode = CloseMode::InheritedChildren { allow_embedding_siblings };
                     }
                 }
                 return true;
@@ -4092,19 +4134,19 @@ where
                 && recipes.len() > start
             {
                 let parts = &mut recipes[start..];
-                if parts.iter().all(|r| matches!(r.2, CloseMode::Open)) {
+                if parts.iter().all(|r| matches!(r.mode, CloseMode::Open)) {
                     let mode = if parts.len() == 1 {
                         CloseMode::ShallowClosed
                     } else {
                         CloseMode::CloseCall { call: expr_id, env }
                     };
                     for part in parts {
-                        part.2 = mode;
+                        part.mode = mode;
                     }
                     return true;
                 }
                 // Nested close calls are idempotent.
-                if parts.iter().all(|r| r.2.is_closed()) {
+                if parts.iter().all(|r| r.mode.is_closed()) {
                     return true;
                 }
             }
@@ -4146,13 +4188,11 @@ where
                     CloseStrength::Open => recipe.mode,
                 };
             }
-            recipes.push((
+            recipes.push(StructRecipe::new(
                 recipe.struct_id,
                 env,
                 recipe.mode,
                 recipe.span,
-                false,
-                false,
             ));
             true
         }
@@ -4299,7 +4339,7 @@ fn try_collect_recipes_from_ref<R, B, C, CD, DR>(
     env: EnvId,
     close_mode: CloseMode,
     span: Span,
-    recipes: &mut Vec<(HirStructId, EnvId, CloseMode, Span, bool, bool)>,
+    recipes: &mut Vec<StructRecipe>,
     extra_vals: &mut Vec<VertexId>,
     state: &mut EngineState<'_, R>,
     unifier: &dyn Unifier,
@@ -4441,9 +4481,9 @@ where
             ) {
                 for r in &mut recipes[before_r..] {
                     if span != Span::dummy() {
-                        r.3 = span;
+                        r.span = span;
                     }
-                    r.5 = true;
+                    r.force_ref = true;
                 }
                 true
             } else {
@@ -4504,16 +4544,12 @@ fn is_spread(c: &Conjunct, hir: &HirArena) -> bool {
 /// A conjunct inherited from an alias can carry the location of its
 /// reference. Keep that site for field ordering even when the conjunct
 /// comes through a vertex link. A local field still uses its own literal.
-fn apply_reference_span(
-    site: Span,
-    expr: Span,
-    recipes: &mut [(HirStructId, EnvId, CloseMode, Span, bool, bool)],
-) {
+fn apply_reference_span(site: Span, expr: Span, recipes: &mut [StructRecipe]) {
     let encloses = site.file == expr.file && site.start <= expr.start && site.end >= expr.end;
     if site != Span::dummy() && !encloses {
-        for (_, _, _, span, _, force_ref) in recipes {
-            *span = site;
-            *force_ref = true;
+        for recipe in recipes {
+            recipe.span = site;
+            recipe.force_ref = true;
         }
     }
 }
@@ -4523,7 +4559,7 @@ pub(crate) fn try_unwrap_vertex_recipes<R, B, C, CD, DR>(
     vid: VertexId,
     close_mode: CloseMode,
     span: Span,
-    recipes: &mut Vec<(HirStructId, EnvId, CloseMode, Span, bool, bool)>,
+    recipes: &mut Vec<StructRecipe>,
     extra_vals: &mut Vec<VertexId>,
     state: &mut EngineState<'_, R>,
     unifier: &dyn Unifier,
@@ -4635,7 +4671,7 @@ where
                 } else {
                     c.span
                 };
-                recipes.push((*sid, c.env, eff_cm, use_span, false, false));
+                recipes.push(StructRecipe::new(*sid, c.env, eff_cm, use_span));
             }
             ConjunctSource::Expr(eid) => {
                 if conjuncts.len() > 1 && is_top(c, state.hir) {
@@ -4675,7 +4711,23 @@ where
                     && matches!(state.hir.expr(*eid), HirExpr::PostfixOpen { .. })
                 {
                     for recipe in &mut recipes[before_r2..] {
-                        recipe.2 = eff_cm;
+                        recipe.mode = eff_cm;
+                    }
+                }
+                // Replaying a referenced conjunction must keep its operands
+                // as peers. Treating them as separate declarations discards
+                // ordering edges when both mention the same fields.
+                if recipes.len() > before_r2 + 1
+                    && matches!(
+                        state.hir.expr(root_expr),
+                        HirExpr::Binary {
+                            op: HirBinaryOp::And,
+                            ..
+                        }
+                    )
+                {
+                    for recipe in &mut recipes[before_r2..] {
+                        recipe.explicit = true;
                     }
                 }
                 apply_reference_span(
@@ -4685,8 +4737,8 @@ where
                 );
                 if span != Span::dummy() {
                     for r in &mut recipes[before_r2..] {
-                        if r.3.file != span.file {
-                            r.3 = span;
+                        if r.span.file != span.file {
+                            r.span = span;
                         }
                     }
                 }
@@ -4828,7 +4880,7 @@ mod dynamic;
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn eval_struct_recipes_with_policies<R, B, C, CD, DR>(
     target_vid: VertexId,
-    recipes: &[(HirStructId, EnvId, CloseMode, Span, bool, bool)],
+    recipes: &[StructRecipe],
     extra_struct_vals: &[VertexId],
     span: Span,
     state: &mut EngineState<'_, R>,
@@ -4862,7 +4914,7 @@ pub(crate) fn eval_struct_recipes_with_policies<R, B, C, CD, DR>(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn eval_struct_recipes_with_caller_env<R, B, C, CD, DR>(
     target_vid: VertexId,
-    recipes: &[(HirStructId, EnvId, CloseMode, Span, bool, bool)],
+    recipes: &[StructRecipe],
     extra_struct_vals: &[VertexId],
     caller_env: Option<EnvId>,
     span: Span,
@@ -4901,7 +4953,7 @@ pub(crate) fn eval_struct_recipes_with_caller_env<R, B, C, CD, DR>(
 #[allow(clippy::too_many_arguments)]
 fn expand_struct<R, B, C, CD, DR>(
     target_vid: VertexId,
-    recipes: &[(HirStructId, EnvId, CloseMode, Span, bool, bool)],
+    recipes: &[StructRecipe],
     extra_struct_vals: &[VertexId],
     caller_envs: &[Option<EnvId>],
     selections: &[(usize, VertexId)],
@@ -4927,14 +4979,8 @@ fn expand_struct<R, B, C, CD, DR>(
     }
     if state.arena.vertex(target_vid).conjuncts.is_empty() && !recipes.is_empty() {
         let mut init_conjs = SmallVec::with_capacity(recipes.len() + extra_struct_vals.len());
-        for (idx, &(sid, r_env, r_cm, r_span, _, _)) in recipes.iter().enumerate() {
-            init_conjs.push(Conjunct {
-                env: r_env,
-                source: ConjunctSource::Struct(sid),
-                close_mode: r_cm,
-                span: r_span,
-                caller_env: caller_envs.get(idx).copied().flatten(),
-            });
+        for (idx, recipe) in recipes.iter().enumerate() {
+            init_conjs.push(recipe.conjunct(caller_envs.get(idx).copied().flatten()));
         }
         for &ev_id in extra_struct_vals {
             let ev_span = state.arena.vertex(ev_id).span;
@@ -4944,7 +4990,7 @@ fn expand_struct<R, B, C, CD, DR>(
                 .conjuncts
                 .first()
                 .map(|c| c.env)
-                .unwrap_or(recipes[0].1);
+                .unwrap_or(recipes[0].env);
             init_conjs.push(Conjunct {
                 env: ev_env,
                 source: ConjunctSource::Vertex(ev_id),
@@ -4957,7 +5003,7 @@ fn expand_struct<R, B, C, CD, DR>(
     }
 
     let mut origin_ids: SmallVec<[HirStructId; 2]> = SmallVec::new();
-    for &(sid, _, _, _, _, _) in recipes {
+    for &StructRecipe { id: sid, .. } in recipes {
         if !origin_ids.contains(&sid) {
             origin_ids.push(sid);
         }
@@ -4972,7 +5018,13 @@ fn expand_struct<R, B, C, CD, DR>(
 
     let target_ref_span = state.arena.vertex(target_vid).ref_span;
     let target_is_explicit = state.arena.vertex(target_vid).is_explicit_unify;
-    for (idx, &(sid, parent_env, cm, r_span, is_emb, force_ref)) in recipes.iter().enumerate() {
+    for (idx, recipe) in recipes.iter().enumerate() {
+        let StructRecipe {
+            id: sid,
+            env: parent_env,
+            mode: cm,
+            ..
+        } = *recipe;
         let prev_cs = match &state.arena.vertex(target_vid).value {
             VertexValue::Struct(s) => s.closed_sets.len(),
             _ => 0,
@@ -4983,24 +5035,18 @@ fn expand_struct<R, B, C, CD, DR>(
             .or_else(|| state.arena.env(parent_env).closed_group);
         let embedding_host = caller_ce.and_then(|ce| state.embedding_hosts.get(&ce).copied());
         let st_span = state.hir.hir_struct(sid).span;
-        let eff_ref_span = if r_span != Span::dummy()
-            && (r_span.file != st_span.file || (force_ref && r_span != st_span))
-        {
-            Some(r_span)
-        } else {
-            None
-        };
+        let eff_ref_span = recipe.reference_site(st_span);
         install_hir_struct(
             target_vid,
             sid,
             parent_env,
             cm,
-            is_emb,
+            false,
             None,
             cg,
             embedding_host,
             FieldOrder {
-                explicit: target_is_explicit && !is_emb,
+                explicit: target_is_explicit || recipe.explicit,
                 comprehension: false,
                 // Only the order between competing struct literals is
                 // determined at the reference. Keep an isolated literal in
@@ -5084,8 +5130,8 @@ fn expand_struct<R, B, C, CD, DR>(
     let mut cs_parent: Vec<Option<usize>> = vec![None; init_cs_len];
 
     let mut installed_sids: SmallVec<[(HirStructId, EnvId, Option<usize>); 8]> = SmallVec::new();
-    for &(sid, penv, ..) in recipes {
-        installed_sids.push((sid, penv, None));
+    for recipe in recipes {
+        installed_sids.push((recipe.id, recipe.env, None));
     }
     type SeenEmb = (HirExprId, Option<EnvId>, Option<usize>);
     let mut seen_embs: SmallVec<[SeenEmb; 8]> = SmallVec::new();
@@ -5183,7 +5229,7 @@ fn expand_struct<R, B, C, CD, DR>(
                 )
             {
                 let skip = if let Some(entry) = retry {
-                    entry.record(sub_recipes.iter().map(|r| r.0))
+                    entry.record(sub_recipes.iter().map(|r| r.id))
                 } else {
                     if sub_extra.is_empty()
                         && let Some(source) = emb.local_source(target_vid, state)
@@ -5192,7 +5238,7 @@ fn expand_struct<R, B, C, CD, DR>(
                             index,
                             source,
                             installed: state.arena.vertex(source).conjuncts.len(),
-                            literals: sub_recipes.iter().map(|r| r.0).collect(),
+                            literals: sub_recipes.iter().map(|r| r.id).collect(),
                         });
                     }
                     0
@@ -5203,8 +5249,13 @@ fn expand_struct<R, B, C, CD, DR>(
                     } => allow_embedding_siblings,
                     _ => current_allow_siblings(emb.env, state),
                 };
-                for (sid, s_env, s_cm, sr_span, _, force_ref) in sub_recipes.into_iter().skip(skip)
-                {
+                for recipe in sub_recipes.into_iter().skip(skip) {
+                    let StructRecipe {
+                        id: sid,
+                        env: s_env,
+                        mode: s_cm,
+                        ..
+                    } = recipe;
                     if installed_sids.contains(&(sid, s_env, emb.owner_cs)) {
                         continue;
                     }
@@ -5278,11 +5329,7 @@ fn expand_struct<R, B, C, CD, DR>(
                         _ => (s_cm, None),
                     };
                     let st_span = state.hir.hir_struct(sid).span;
-                    let eff_ref_span = target_ref_span.or_else(|| {
-                        (sr_span != Span::dummy()
-                            && (sr_span.file != st_span.file || (force_ref && sr_span != st_span)))
-                        .then_some(sr_span)
-                    });
+                    let eff_ref_span = target_ref_span.or_else(|| recipe.reference_site(st_span));
                     install_hir_struct(
                         target_vid,
                         sid,
@@ -5293,7 +5340,7 @@ fn expand_struct<R, B, C, CD, DR>(
                         emb_cg,
                         Some(emb.env),
                         FieldOrder {
-                            explicit: emb_is_and,
+                            explicit: emb_is_and || recipe.explicit,
                             comprehension: false,
                             reference: eff_ref_span,
                         },
