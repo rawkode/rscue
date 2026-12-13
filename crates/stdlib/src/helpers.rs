@@ -34,6 +34,40 @@ pub fn check_not_bottom(v: &dyn ValueView) -> Result<(), ValidatorError> {
     Ok(())
 }
 
+/// Concrete encodings must account for fields a comprehension could still add.
+pub(crate) fn check_encodable(v: &dyn ValueView) -> Result<(), ValidatorError> {
+    check_not_bottom(v)?;
+    if let Some(reason) = v.pending_fields() {
+        return Err(ValidatorError::new(
+            reason.kind,
+            reason.message.into_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Keep non-concrete primitive arguments deferred until they have a value.
+/// A struct already has a known incompatible shape, even with incomplete fields.
+pub(crate) fn stream_list<'a>(
+    v: &'a dyn ValueView,
+    name: &str,
+) -> Result<&'a dyn ValueView, ValidatorError> {
+    let v = unwrap_default(v);
+    check_not_bottom(v)?;
+    if v.kind() == ValueKind::List {
+        return Ok(v);
+    }
+    if v.kind() != ValueKind::Struct && !v.is_concrete() {
+        return Err(ValidatorError::incomplete(format!(
+            "non-concrete argument 0 in {name}"
+        )));
+    }
+    Err(ValidatorError::new(
+        BottomKind::EvalError,
+        format!("{name} requires a list, got {:?}", v.kind()),
+    ))
+}
+
 /// Returns `true` if `kind` represents an unresolved/incomplete lattice value rather than a type mismatch.
 #[inline]
 pub fn is_incomplete_kind(kind: ValueKind) -> bool {

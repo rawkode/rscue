@@ -19,7 +19,7 @@ use rscue_core::value::{
     ValueView, ValueViewExt,
 };
 
-use crate::helpers::{check_not_bottom, is_incomplete_kind, unify_values, unwrap_default};
+use crate::helpers::{check_encodable, stream_list, unify_values, unwrap_default};
 
 /// Returns `true` if `src` is valid YAML (single document or stream).
 pub fn is_valid_yaml(src: &[u8]) -> bool {
@@ -38,17 +38,7 @@ pub fn marshal_yaml(v: &dyn ValueView) -> Result<String, ValidatorError> {
 
 /// Marshals a list of concrete [`ValueView`]s into a multi-document YAML stream (`---\n`).
 pub fn marshal_yaml_stream(v: &dyn ValueView) -> Result<String, ValidatorError> {
-    let v = unwrap_default(v);
-    check_not_bottom(v)?;
-    if v.kind() != ValueKind::List {
-        if is_incomplete_kind(v.kind()) {
-            return Err(ValidatorError::incomplete("incomplete list in yaml.MarshalStream"));
-        }
-        return Err(ValidatorError::new(
-            BottomKind::EvalError,
-            format!("yaml.MarshalStream requires a list, got {:?}", v.kind()),
-        ));
-    }
+    let v = stream_list(v, "yaml.MarshalStream")?;
     let mut out = String::new();
     for (idx, elem) in v.iter_list().enumerate() {
         if idx > 0 {
@@ -106,7 +96,7 @@ fn emit_yaml_value(
     out: &mut String,
 ) -> Result<(), ValidatorError> {
     let v = unwrap_default(v);
-    check_not_bottom(v)?;
+    check_encodable(v)?;
 
     match v.kind() {
         ValueKind::Null => out.push_str("null"),
@@ -153,28 +143,7 @@ fn emit_yaml_value(
                     push_spaces(out, indent);
                 }
                 out.push_str("- ");
-                let elem_u = unwrap_default(elem);
-                match elem_u.kind() {
-                    ValueKind::Struct => {
-                        let has_fields = elem_u
-                            .iter_fields()
-                            .any(|(i, _)| i.is_exported_data());
-                        if !has_fields {
-                            out.push_str("{}");
-                        } else {
-                            emit_yaml_value(elem_u, indent + 2, false, out)?;
-                        }
-                    }
-                    ValueKind::List if elem_u.list_len() == 0 => {
-                        out.push_str("[]");
-                    }
-                    ValueKind::List => {
-                        emit_yaml_value(elem_u, indent + 2, false, out)?;
-                    }
-                    _ => {
-                        emit_yaml_value(elem_u, indent + 2, false, out)?;
-                    }
-                }
+                emit_yaml_value(elem, indent + 2, false, out)?;
             }
         }
         ValueKind::Struct => {
@@ -203,7 +172,7 @@ fn emit_yaml_value(
                 }
                 emit_yaml_key(&info.label, out);
                 let fv = unwrap_default(field_val);
-                check_not_bottom(fv)?;
+                check_encodable(fv)?;
                 match fv.kind() {
                     ValueKind::Struct => {
                         let child_has_fields = fv

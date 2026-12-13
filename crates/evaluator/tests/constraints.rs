@@ -787,3 +787,27 @@ fn embedded_selectors_observe_new_declarations_in_the_base() {
     assert_eq!(v["v"], 1);
     assert_eq!(v["w"], 2);
 }
+
+#[test]
+fn stream_marshaling_defers_non_concrete_arguments() {
+    for pkg in ["json", "yaml"] {
+        for arg in ["bool", "int", "float", "number", "bytes", "string"] {
+            let src = format!("import \"encoding/{pkg}\"\nx: {pkg}.MarshalStream({arg})");
+            let out = evaluate(&src);
+            assert!(!out.has_errors(), "{src}");
+            assert!(export_json(&out.value).is_err(), "{src}");
+        }
+        for arg in ["1", "false", r#""bad""#, "{x: int}"] {
+            let src = format!("import \"encoding/{pkg}\"\nx: {pkg}.MarshalStream({arg})");
+            assert!(evaluate(&src).has_errors(), "{src}");
+        }
+        for arg in ["_s", "[_s]", "{child: _s}"] {
+            let src = format!(
+                "import \"encoding/{pkg}\"\n_b: bool, _s: {{if _b {{x:1}}}}, out: {pkg}.Marshal({arg})"
+            );
+            let out = evaluate(&src);
+            assert!(!out.has_errors(), "{src}");
+            assert!(export_json(&out.value).is_err(), "{src}");
+        }
+    }
+}

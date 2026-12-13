@@ -12,7 +12,7 @@ use rscue_core::value::{
     ValueView, ValueViewExt,
 };
 
-use crate::helpers::{check_not_bottom, is_incomplete_kind, unwrap_default};
+use crate::helpers::{check_encodable, stream_list, unwrap_default};
 
 /// Returns `true` if `src` is a single valid RFC 8259 JSON value (with optional whitespace).
 pub fn is_valid_json(src: &[u8]) -> bool {
@@ -65,17 +65,7 @@ pub fn marshal_json(v: &dyn ValueView) -> Result<String, ValidatorError> {
 
 /// Marshals a list of values as newline-delimited JSON objects (`encoding/json.MarshalStream`).
 pub fn marshal_json_stream(v: &dyn ValueView) -> Result<String, ValidatorError> {
-    let v = unwrap_default(v);
-    check_not_bottom(v)?;
-    if v.kind() != ValueKind::List {
-        if is_incomplete_kind(v.kind()) {
-            return Err(ValidatorError::incomplete("incomplete list in MarshalStream"));
-        }
-        return Err(ValidatorError::new(
-            BottomKind::EvalError,
-            format!("json.MarshalStream requires a list, got {:?}", v.kind()),
-        ));
-    }
+    let v = stream_list(v, "json.MarshalStream")?;
     let mut out = String::new();
     for elem in v.iter_list() {
         write_value_json(elem, &mut out)?;
@@ -127,7 +117,7 @@ pub fn unmarshal_json_stream_str(s: &str) -> Result<MaterializedValue, Validator
 
 fn write_value_json(v: &dyn ValueView, out: &mut String) -> Result<(), ValidatorError> {
     let v = unwrap_default(v);
-    check_not_bottom(v)?;
+    check_encodable(v)?;
     match v.kind() {
         ValueKind::Null => out.push_str("null"),
         ValueKind::Bool => {
