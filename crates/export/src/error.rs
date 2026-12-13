@@ -118,6 +118,7 @@ fn fmt_path_prefix(path: &str) -> String {
 /// Stack-allocated path segment used to build error paths without heap allocations on the hot path.
 #[derive(Copy, Clone)]
 pub(crate) enum PathSegment<'a> {
+    Prefix(&'a str),
     Field(&'a str),
     Index(usize),
 }
@@ -130,6 +131,13 @@ pub(crate) struct PathNode<'a> {
 }
 
 impl<'a> PathNode<'a> {
+    pub(crate) const fn root(prefix: &'a str) -> Self {
+        Self {
+            parent: None,
+            segment: PathSegment::Prefix(prefix),
+        }
+    }
+
     #[inline]
     pub(crate) const fn field(parent: Option<&'a PathNode<'a>>, name: &'a str) -> Self {
         Self {
@@ -169,6 +177,7 @@ pub(crate) fn format_path_indices(node: Option<&PathNode<'_>>, dotted: bool) -> 
     let mut out = String::new();
     for seg in segments {
         match seg {
+            PathSegment::Prefix(prefix) => out.push_str(prefix),
             PathSegment::Field(name) => rscue_core::diag::push_field(&mut out, name),
             PathSegment::Index(idx) if dotted => {
                 if !out.is_empty() {

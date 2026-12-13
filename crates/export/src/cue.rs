@@ -805,7 +805,25 @@ impl Exporter for CueExporter {
         V: ValueView + ?Sized,
         W: FormatWriter + ?Sized,
     {
-        self.write_value(value, writer, 0, None, true, false, true, true)?;
+        self.export_at_path(value, writer, "")
+    }
+}
+
+impl CueExporter {
+    /// Write a selected value while retaining its full path in inline errors.
+    /// The prefix is a formatted CUE path and does not wrap the rendered value.
+    pub fn export_at_path<V, W>(
+        &self,
+        value: &V,
+        writer: &mut W,
+        prefix: &str,
+    ) -> Result<(), ExportError>
+    where
+        V: ValueView + ?Sized,
+        W: FormatWriter + ?Sized,
+    {
+        let path = (!prefix.is_empty()).then(|| PathNode::root(prefix));
+        self.write_value(value, writer, 0, path.as_ref(), true, false, true, true)?;
         if self.options.trailing_newline {
             writer.write_byte(b'\n')?;
         }

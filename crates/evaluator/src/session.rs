@@ -640,9 +640,20 @@ impl CueEvaluator {
                             &mut memo,
                             false,
                         );
+                        let selection = if found {
+                            selection::origin(
+                                &engine.state.arena,
+                                engine.state.hir,
+                                engine.state.packages[idx].root_vertex,
+                                vertex,
+                            )
+                        } else {
+                            None
+                        };
                         roots.push((
                             loaded.packages[idx].import_path.clone(),
-                            EvaluatedValue::with_diagnostics(node, Arc::clone(&shared)),
+                            EvaluatedValue::with_diagnostics(node, Arc::clone(&shared))
+                                .with_selection(selection),
                         ));
                     }
                 }
@@ -821,6 +832,7 @@ impl CueEvaluator {
 }
 
 mod schema;
+mod selection;
 mod tags;
 mod builtins;
 pub use schema::{CompiledSchema, SchemaSession};

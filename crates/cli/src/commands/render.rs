@@ -11,7 +11,7 @@ use rscue_export::{
 use super::mod_common::plain;
 use super::sources::{OutputKind, write_output_with};
 use crate::args::OutputFormatArg;
-use crate::diag::{CollectedValidation, collect_value_diagnostics, export_error_to_diagnostic};
+use crate::diag::{CollectedValidation, collect_selection_diagnostics, export_error_to_diagnostic};
 use crate::error::CliError;
 use crate::target::EvalBatch;
 use crate::traits::CliContext;
@@ -198,10 +198,16 @@ fn render_item(
         // Parsing, loading and compilation errors remain in batch.diagnostics.
         CollectedValidation::default()
     } else {
-        collect_value_diagnostics(value, true)
+        collect_selection_diagnostics(value)
     };
     let mut bytes = Vec::new();
-    let exported = plan.exporter.export_to(value, &mut bytes).map(|()| bytes);
+    let exported = match (&plan.exporter, value.selection()) {
+        (AnyExporter::Cue(cue), Some((prefix, _))) if cue.inline_errors() => {
+            cue.export_at_path(value, &mut bytes, prefix)
+        }
+        _ => plan.exporter.export_to(value, &mut bytes),
+    }
+    .map(|()| bytes);
     RenderedItem {
         collected,
         exported,

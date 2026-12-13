@@ -500,7 +500,7 @@ fn eval_and_export_render_multiple_expressions_as_a_batch() {
     for (args, error) in [
         (
             &["-e", "a", "-e", "bad", "main.cue"][..],
-            "error: incomplete value string\n",
+            "bad: incomplete value string:\n    ./main.cue:3:6\n",
         ),
         (
             &["--out", "text", "-e", "ok", "-e", "wrong", "text.cue"],
@@ -1314,4 +1314,35 @@ x: _|_ // x: conflicting values 2 and 1 (and 1 more errors)
 y: _|_ // y: 2 errors in empty disjunction: (and 2 more errors)
 "
     );
+}
+
+#[test]
+fn selected_fields_and_indices_keep_their_path_and_declaration() {
+    let dir = FixtureDir::new("selection-path");
+    dir.write(
+        "paths.cue",
+        "m: { x: { y: 1 & 2 } }\ns: [0, 2 & 3]\na: string\n",
+    );
+    for (selection, message) in [
+        (
+            "m.x",
+            "m.x.y: conflicting values 2 and 1:\n    ./paths.cue:1:14\n    ./paths.cue:1:18\n",
+        ),
+        (
+            "m[\"x\"]",
+            "m.x.y: conflicting values 2 and 1:\n    ./paths.cue:1:14\n    ./paths.cue:1:18\n",
+        ),
+        (
+            "s[1]",
+            "s.1: conflicting values 3 and 2:\n    ./paths.cue:2:8\n    ./paths.cue:2:12\n",
+        ),
+        ("a", "a: incomplete value string:\n    ./paths.cue:3:4\n"),
+    ] {
+        let out = run_rscue(dir.path(), &["export", "-e", selection, "paths.cue"]);
+        assert!(!out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stderr), message, "{selection}");
+    }
+    let out = run_rscue(dir.path(), &["eval", "-i", "-e", "s[1]", "paths.cue"]);
+    assert!(out.status.success());
+    assert_eq!(out.stdout, b"_|_ // s.1: conflicting values 3 and 2\n");
 }

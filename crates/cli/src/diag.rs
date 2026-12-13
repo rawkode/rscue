@@ -333,10 +333,34 @@ pub fn collect_value_diagnostics(
     root: &dyn ValueView,
     all_errors: bool,
 ) -> CollectedValidation {
+    collect_at(root, all_errors, None)
+}
+
+pub(crate) fn collect_selection_diagnostics(
+    value: &rscue_evaluator::EvaluatedValue,
+) -> CollectedValidation {
+    collect_at(value, true, value.selection())
+}
+
+fn collect_at(
+    root: &dyn ValueView,
+    all_errors: bool,
+    selection: Option<(&str, Span)>,
+) -> CollectedValidation {
     let mut out = CollectedValidation::default();
     let mut path = Vec::new();
+    if let Some((prefix, _)) = selection {
+        path.push(PathSeg::Prefix(prefix));
+    }
     let mut visited = std::collections::HashSet::new();
     collect_rec(root, true, all_errors, &mut path, &mut visited, &mut out);
+    if let Some((_, span)) = selection {
+        for issue in &mut out.incomplete_errors {
+            if issue.span.is_dummy() {
+                issue.span = span;
+            }
+        }
+    }
     out
 }
 
@@ -516,6 +540,7 @@ fn push_incomplete_scalar(
 }
 
 enum PathSeg<'a> {
+    Prefix(&'a str),
     Field(std::borrow::Cow<'a, str>),
     Index(usize),
 }
@@ -524,6 +549,7 @@ fn format_segments(segs: &[PathSeg]) -> String {
     let mut out = String::new();
     for seg in segs {
         match seg {
+            PathSeg::Prefix(path) => out.push_str(path),
             PathSeg::Field(name) => rscue_core::diag::push_field(&mut out, name),
             PathSeg::Index(idx) => {
                 use std::fmt::Write;

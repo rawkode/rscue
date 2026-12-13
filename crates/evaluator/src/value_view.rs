@@ -912,6 +912,7 @@ impl ValueView for EvalValueView<'_> {
 pub struct EvaluatedValue {
     root: Arc<EvalNode>,
     diagnostics: Arc<[Diagnostic]>,
+    selection: Option<Arc<(String, Span)>>,
 }
 
 impl EvaluatedValue {
@@ -920,7 +921,24 @@ impl EvaluatedValue {
     }
 
     pub(crate) fn with_diagnostics(root: Arc<EvalNode>, diagnostics: Arc<[Diagnostic]>) -> Self {
-        Self { root, diagnostics }
+        Self {
+            root,
+            diagnostics,
+            selection: None,
+        }
+    }
+
+    pub(crate) fn with_selection(mut self, selection: Option<(String, Span)>) -> Self {
+        self.selection = selection.map(Arc::new);
+        self
+    }
+
+    /// Original path and source location for a value selected by a field or
+    /// constant index expression. Computed expressions have no unique origin.
+    pub fn selection(&self) -> Option<(&str, Span)> {
+        self.selection
+            .as_deref()
+            .map(|(path, span)| (path.as_str(), *span))
     }
 
     /// Place this value under one field without copying or re-evaluating it.
