@@ -1004,3 +1004,22 @@ fn explicit_anonymous_package_is_valid() {
     assert!(!diagnostics.has_errors(), "{:?}",diagnostics.diagnostics());
     assert_eq!(arena.str(file.package.unwrap().name.name), "_");
 }
+
+#[test]
+fn underscore_followed_by_a_pipe_only_forms_bottom_with_a_second_underscore() {
+    let (tokens, diags) = lex_no_commas("_|1 _|_ _| x");
+    assert!(!diags.has_errors(), "{:?}", diags.diagnostics());
+    assert_eq!(
+        tokens,
+        [
+            (TokenKind::Ident, "_".into()),
+            (TokenKind::Pipe, "|".into()),
+            (TokenKind::Int, "1".into()),
+            (TokenKind::Bottom, "_|_".into()),
+            (TokenKind::Ident, "_".into()),
+            (TokenKind::Pipe, "|".into()),
+            (TokenKind::Ident, "x".into()),
+            (TokenKind::Eof, "".into()),
+        ]
+    );
+}

@@ -293,22 +293,12 @@ impl<'src> CueLexer<'src> {
     }
 
     fn scan_underscore<D: DiagnosticSink>(&mut self, start: usize, diags: &mut D) -> Token<'src> {
-        // Check bottom `_|_`
+        // Only the full bottom token takes precedence over the identifier
+        // followed by a pipe. Whitespace around the operator is optional.
         if self.bytes.get(start + 1) == Some(&b'|') && self.bytes.get(start + 2) == Some(&b'_') {
             self.pos = start + 3;
             return self.emit_token(TokenKind::Bottom, start, self.pos, TokenFlags::NONE);
         }
-        if self.bytes.get(start + 1) == Some(&b'|') {
-            self.pos = start + 2;
-            diags.error(self.span(start, self.pos), "illegal token '_|'; expected '_'");
-            return Token::new(
-                TokenKind::Illegal,
-                &self.src[start..self.pos],
-                self.span(start, self.pos),
-                TokenFlags::NONE,
-            );
-        }
-
         self.pos = start + 1;
         let has_second_underscore = self.bytes.get(self.pos) == Some(&b'_');
         if self.bytes.get(self.pos) == Some(&b'#') {
