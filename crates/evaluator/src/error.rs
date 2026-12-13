@@ -1,6 +1,6 @@
 //! Error and bottom (`_|_`) diagnostic types for `rscue-evaluator`.
 
-use rscue_core::{BottomContext, BottomData, BottomKind, Diagnostic, Span};
+use rscue_core::{BottomContext, BottomData, BottomGroup, BottomKind, Diagnostic, Span};
 use rscue_loader::LoaderError;
 use std::sync::Arc;
 use thiserror::Error;
@@ -112,6 +112,20 @@ impl BottomPayload {
 
     pub(crate) fn relative_path(&self) -> Option<&str> {
         self.context.as_ref()?.relative_path.as_deref()
+    }
+
+    pub(crate) fn group(&self) -> Option<&BottomGroup> {
+        self.context.as_ref()?.group.as_deref()
+    }
+
+    pub(crate) fn with_causes(&mut self, disjunction: bool, causes: Vec<BottomData>) {
+        if causes.len() > 1 {
+            self.context_mut().group = Some(Box::new(BottomGroup {
+                path: String::new(),
+                disjunction,
+                causes: causes.into(),
+            }));
+        }
     }
 
     pub(crate) fn related(&self) -> &[Span] {

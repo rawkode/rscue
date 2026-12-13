@@ -89,6 +89,20 @@ pub(super) fn write_bottom_comment<W: FormatWriter + ?Sized>(
     } else {
         format_path_indices(path, true)
     };
+    if let Some(group) = error.group {
+        rscue_core::diag::push_relative_path(&mut full, &group.path);
+        let n = group.causes.len();
+        let message = if group.disjunction {
+            format!("{n} errors in empty disjunction: (and {n} more errors)")
+        } else {
+            format!(
+                "{} (and {} more errors)",
+                error.message,
+                n.saturating_sub(1)
+            )
+        };
+        return comment(w, &full, &message);
+    }
     if let Some(relative) = error.relative_path {
         rscue_core::diag::push_relative_path(&mut full, relative);
     }

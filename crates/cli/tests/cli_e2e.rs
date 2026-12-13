@@ -1278,3 +1278,40 @@ fn conflicts_retain_relevant_declarations_and_reference_sites() {
         assert_eq!(String::from_utf8(out.stderr).unwrap(), expected, "{input}");
     }
 }
+
+#[test]
+fn independent_conflicts_and_choice_failures_keep_their_sources() {
+    let dir = FixtureDir::new("choice-errors");
+    dir.write("grp.cue", "x:1\nx:2\nx:3\ny:(1|2)&3\n");
+    let output = run_rscue(dir.path(), &["eval", "grp.cue"]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "\
+x: conflicting values 2 and 1:
+    ./grp.cue:1:3
+    ./grp.cue:2:3
+x: conflicting values 3 and 1:
+    ./grp.cue:1:3
+    ./grp.cue:3:3
+y: 2 errors in empty disjunction:
+y: conflicting values 1 and 3:
+    ./grp.cue:4:4
+    ./grp.cue:4:9
+y: conflicting values 2 and 3:
+    ./grp.cue:4:6
+    ./grp.cue:4:9
+"
+    );
+    let output = run_rscue(dir.path(), &["eval", "-i", "grp.cue"]);
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "\
+x: _|_ // x: conflicting values 2 and 1 (and 1 more errors)
+y: _|_ // y: 2 errors in empty disjunction: (and 2 more errors)
+"
+    );
+}

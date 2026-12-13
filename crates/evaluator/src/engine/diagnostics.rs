@@ -64,6 +64,12 @@ pub(super) fn conflict<R>(
                     .and_then(|c| state.arena.env(c.env).vertex)
                 && parent != id
             {
+                let parent = state
+                    .eval_delegations
+                    .iter()
+                    .rev()
+                    .find_map(|&(child, owner)| (child == parent).then_some(owner))
+                    .unwrap_or(parent);
                 visit_conjuncts(parent, state, |e| {
                     if is_reference(e) {
                         reference_sites.push(e.span());
@@ -203,4 +209,41 @@ fn visit_conjuncts<R>(id: VertexId, state: &EngineState<'_, R>, mut visit: impl 
             }
         }
     }
+}
+
+/// Keep the first conflict as the main cause while recording other concrete
+/// declarations that independently disagree with the same fixed scalar.
+/// Do not force lazy declarations or invoke validators just for diagnostics.
+#[cold]
+pub(super) fn additional_conflicts<R>(
+    first: &mut BottomPayload,
+    fixed: (&VertexValue, Option<VertexId>),
+    remaining: &[VertexId],
+    state: &EngineState<'_, R>,
+) {
+    let mut causes = Vec::new();
+    for &id in remaining {
+        let other = &state.arena.vertex(id).value;
+        if !other.is_concrete_scalar()
+            || kind_label(fixed.0) != kind_label(other)
+            || !crate::lattice::quick_branches_disjoint(fixed.0, other, &state.arena)
+        {
+            continue;
+        }
+        let mut extra = BottomPayload::new(
+            rscue_core::BottomKind::Conflict,
+            format!(
+                "conflicting values {} and {}",
+                diagnostic_value(other),
+                diagnostic_value(fixed.0)
+            ),
+            first.span,
+        );
+        conflict(&mut extra, fixed, (other, Some(id)), state);
+        if causes.is_empty() {
+            causes.push(first.to_bottom_data());
+        }
+        causes.push(extra.to_bottom_data());
+    }
+    first.with_causes(false, causes);
 }

@@ -76,6 +76,8 @@ pub struct BottomInfo<'a> {
     pub relative_path: Option<&'a str>,
     /// Other declarations or references that contributed to this error.
     pub related: &'a [Span],
+    /// All causes when incompatible declarations or alternatives failed.
+    pub group: Option<&'a BottomGroup>,
     pub message: Cow<'a, str>,
     pub span: Span,
     pub code: Option<Cow<'a, str>>,
@@ -87,15 +89,28 @@ pub struct BottomInfo<'a> {
 pub struct BottomContext {
     pub relative_path: Option<String>,
     pub related: Vec<Span>,
+    pub group: Option<Box<BottomGroup>>,
+}
+
+/// A failed disjunction, or several independent conflicts on one value.
+/// The main bottom retains its most specific cause for single-error consumers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BottomGroup {
+    /// Path to the failed choice relative to its enclosing field.
+    pub path: String,
+    pub disjunction: bool,
+    /// Causes in source order. Each path is relative to the failed choice.
+    pub causes: Arc<[BottomData]>,
 }
 
 impl BottomInfo<'_> {
     /// Materialize the diagnostic independently of its source value.
     pub fn into_owned(self) -> BottomData {
-        let context = (self.relative_path.is_some() || !self.related.is_empty()).then(|| {
+        let context = (self.relative_path.is_some() || !self.related.is_empty() || self.group.is_some()).then(|| {
             Arc::new(BottomContext {
                 relative_path: self.relative_path.map(str::to_owned),
                 related: self.related.to_vec(),
+                group: self.group.map(|g| Box::new(g.clone())),
             })
         });
         BottomData {
@@ -155,6 +170,7 @@ impl BottomData {
                 .context
                 .as_ref()
                 .map_or(&[], |ctx| ctx.related.as_slice()),
+            group: self.context.as_ref().and_then(|ctx| ctx.group.as_deref()),
             message: Cow::Borrowed(&self.message),
             span: self.span,
             code: self.code.as_deref().map(Cow::Borrowed),

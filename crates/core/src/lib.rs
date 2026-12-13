@@ -30,7 +30,7 @@ pub use span::{
     Span, Spanned,
 };
 pub use value::{
-    Attr, AttrTarget, BottomContext, BottomData, BottomInfo, BottomKind, BoundOp, DisjunctionVariant, FieldInfo,
+    Attr, AttrTarget, BottomContext, BottomData, BottomGroup, BottomInfo, BottomKind, BoundOp, DisjunctionVariant, FieldInfo,
     FieldPresence, MaterializedList, MaterializedStruct, MaterializedValue, ValidatorConstraint,
     ValidatorError, ValidatorFn, ValueKind, ValueView, ValueViewExt,
 };

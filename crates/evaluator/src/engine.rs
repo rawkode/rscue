@@ -1071,6 +1071,7 @@ where
         && !rhs.is_bottom()
         && err.related().is_empty()
         && err.relative_path().is_none()
+        && err.group().is_none()
     {
         diagnostics::conflict(err, (lhs, lhs_vid), (rhs, rhs_vid), state);
     }
@@ -3505,7 +3506,7 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
     let mut has_acc = false;
     let mut deferred_cyclic: SmallVec<[VertexId; 4]> = SmallVec::new();
 
-    for &ev in &extra_vals {
+    for (index, &ev) in extra_vals.iter().enumerate() {
         state.eval_delegations.push((ev, id));
         eval_vertex_with_policies(
             ev,
@@ -3550,7 +3551,7 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                 acc_vid = Some(reused);
                 continue;
             }
-            acc = call_unifier(
+            let mut merged = call_unifier(
                 &acc,
                 &ev_val,
                 acc_vid,
@@ -3563,6 +3564,21 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                 cycle_detector,
                 default_resolver,
             );
+            if let VertexValue::Bottom(error) = &mut merged
+                && error.kind == BottomKind::Conflict
+                && index + 1 < extra_vals.len()
+                && acc.is_concrete_scalar()
+                && ev_val.is_concrete_scalar()
+                && error.group().is_none()
+            {
+                diagnostics::additional_conflicts(
+                    error,
+                    (&acc, acc_vid),
+                    &extra_vals[index + 1..],
+                    state,
+                );
+            }
+            acc = merged;
             acc_vid = None;
         }
         if acc.is_bottom() {
@@ -5659,28 +5675,14 @@ fn expand_struct<R, B, C, CD, DR>(
                 }
             }
             if next_branches.is_empty() {
-                let mut best_bot: Option<(usize, BottomPayload)> = None;
-                for &fvid in &split_failed {
-                    let fval = &state.arena.vertex(fvid).value;
-                    if let Some((depth, err)) = crate::lattice::extract_deepest_hard_bottom(
-                        fval,
-                        &state.arena,
-                        Some(state.hir.interner()),
-                    ) && best_bot.as_ref().is_none_or(|(bd, _)| depth > *bd)
-                    {
-                        best_bot = Some((depth, err));
-                    }
-                }
-                let vm = state.arena.vertex_mut(target_vid);
-                vm.value = VertexValue::Bottom(
-                    best_bot.map(|(_, b)| b).unwrap_or_else(|| {
-                        BottomPayload::new(
-                            BottomKind::Conflict,
-                            "empty disjunction (all branches failed)",
-                            span,
-                        )
-                    }),
+                let failure = crate::lattice::failed_disjunction(
+                    &split_failed,
+                    &state.arena,
+                    Some(state.hir.interner()),
+                    span,
                 );
+                let vm = state.arena.vertex_mut(target_vid);
+                vm.value = failure;
                 vm.state = EvalState::Evaluated;
                 vm.mat_flags = 0;
                 return;

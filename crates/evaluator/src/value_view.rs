@@ -1604,6 +1604,7 @@ pub enum ArenaView<'a> {
         message: &'a str,
         relative_path: Option<&'a str>,
         related: &'a [Span],
+        group: Option<&'a rscue_core::BottomGroup>,
         span: Span,
     },
     Null,
@@ -1652,6 +1653,7 @@ impl<'a> ArenaView<'a> {
                 message: &b.message,
                 relative_path: b.relative_path(),
                 related: b.related(),
+                group: b.group(),
                 span: b.span,
             },
             VertexValue::Null => Self::Null,
@@ -1821,6 +1823,7 @@ impl<'a> ArenaView<'a> {
                         message: "uncalled builtin function",
                         relative_path: None,
                         related: &[],
+                        group: None,
                         span: Span::dummy(),
                     }
                 }
@@ -1830,6 +1833,7 @@ impl<'a> ArenaView<'a> {
                 message: "uncalled builtin reference",
                 relative_path: None,
                 related: &[],
+                group: None,
                 span: Span::dummy(),
             },
         }
@@ -1965,11 +1969,13 @@ impl ValueView for ArenaView<'_> {
                 message,
                 relative_path,
                 related,
+                group,
                 span,
             } => Some(BottomInfo {
                 kind: *kind,
                 relative_path: *relative_path,
                 related,
+                group: *group,
                 message: std::borrow::Cow::Borrowed(message),
                 span: *span,
                 code: None,

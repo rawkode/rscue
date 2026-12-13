@@ -1415,38 +1415,7 @@ impl CueDefaultResolver {
         }
 
         if variants.is_empty() {
-            let mut best_bottom: Option<(usize, BottomPayload)> = None;
-            let mut consider_bottom = |depth: usize, cand: BottomPayload| {
-                let replace = match &best_bottom {
-                    None => true,
-                    Some((best_depth, best_bot)) => {
-                        depth > *best_depth
-                            || (depth == *best_depth
-                                && cand.is_hard_error()
-                                && !best_bot.is_hard_error())
-                    }
-                };
-                if replace {
-                    best_bottom = Some((depth, cand));
-                }
-            };
-            for bid in failed_branches {
-                let bval = &arena.vertex(bid).value;
-                if let VertexValue::Bottom(b) = bval {
-                    consider_bottom(0, b.clone());
-                } else if let Some((depth, bot)) =
-                    extract_deepest_hard_bottom(bval, arena, interner)
-                {
-                    consider_bottom(depth, bot);
-                }
-            }
-            return VertexValue::Bottom(best_bottom.map(|(_, b)| b).unwrap_or_else(|| {
-                BottomPayload::new(
-                    BottomKind::Conflict,
-                    "empty disjunction (all branches failed)",
-                    span,
-                )
-            }));
+            return failed_disjunction(&failed_branches, arena, interner, span);
         }
 
         if variants.len() == 1 {
@@ -2195,9 +2164,11 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         };
         let marked = left_marked || right_marked;
 
-        let total_pairs = lhs_variants.len() * rhs_variants.len();
-        let mut unified_branches = Vec::with_capacity(total_pairs);
+        let total_pairs = lhs_variants.len().saturating_mul(rhs_variants.len());
+        let mut unified_branches =
+            Vec::with_capacity(total_pairs.min(lhs_variants.len() + rhs_variants.len()));
         let can_preprune = total_pairs > 1;
+        let mut pruned = false;
         for lv in lhs_variants {
             for rv in rhs_variants {
                 if can_preprune {
@@ -2208,6 +2179,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                         && rv_node.state == crate::graph::EvalState::Evaluated
                         && quick_branches_disjoint(&lv_node.value, &rv_node.value, arena)
                     {
+                        pruned = true;
                         continue;
                     }
                 }
@@ -2219,6 +2191,41 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                 let is_default =
                     marked && (!left_marked || lv.is_default) && (!right_marked || rv.is_default);
                 unified_branches.push((is_default, eval_uid));
+            }
+        }
+        // Pruning keeps large enums cheap on success. If no branch
+        // survived, recover diagnostics for the discarded alternatives.
+        // A product of two disjunctions needs just one witness per arm.
+        if pruned
+            && unified_branches.iter().all(|&(_, id)| {
+                let v = &ctx.arena().vertex(id).value;
+                v.is_hard_bottom() || has_hard_bottom_recursive(v, ctx.arena())
+            })
+        {
+            let (fixed, alternatives) = if rhs_variants.len() == 1 {
+                (rhs_variants[0].vertex, lhs_variants)
+            } else {
+                (lhs_variants[lhs_variants.len() - 1].vertex, rhs_variants)
+            };
+            for choice in alternatives {
+                let arena = ctx.arena();
+                let a = arena.vertex(fixed);
+                let b = arena.vertex(choice.vertex);
+                if a.state != crate::graph::EvalState::Evaluated
+                    || b.state != crate::graph::EvalState::Evaluated
+                    || !quick_branches_disjoint(&a.value, &b.value, arena)
+                {
+                    continue;
+                }
+                let id = ctx.unify_vertices(fixed, choice.vertex, span);
+                let id = ctx.eval_vertex_id(id);
+                if !ctx.arena().vertex(id).value.is_hard_bottom() {
+                    ctx.materialize_for_disjunction_check(id);
+                }
+                let value = &ctx.arena().vertex(id).value;
+                if value.is_hard_bottom() || has_hard_bottom_recursive(value, ctx.arena()) {
+                    unified_branches.push((false, id));
+                }
             }
         }
         if unified_branches.is_empty() && !lhs_variants.is_empty() && !rhs_variants.is_empty() {
@@ -3558,6 +3565,40 @@ fn format_hard_bottom_path(segments: &[HardBottomSegment], interner: &FxInterner
     out
 }
 
+/// Preserve the most specific cause as the primary error. Diagnostic
+/// consumers can expand the full set without evaluating the alternatives again.
+#[cold]
+pub(crate) fn failed_disjunction(
+    failed: &[VertexId],
+    arena: &EvalArena,
+    interner: Option<&FxInterner>,
+    span: Span,
+) -> VertexValue {
+    let mut best: Option<(usize, BottomPayload)> = None;
+    let mut causes = Vec::new();
+    for &id in failed {
+        let value = &arena.vertex(id).value;
+        let (depth, err) = match value {
+            VertexValue::Bottom(b) => (0, b.clone()),
+            _ => match extract_deepest_hard_bottom(value, arena, interner) {
+                Some(bottom) => bottom,
+                None => continue,
+            },
+        };
+        if failed.len() > 1 && !err.kind.is_unresolved() {
+            causes.push(err.to_bottom_data());
+        }
+        if best.as_ref().is_none_or(|(n, b)| depth > *n || (depth == *n && err.is_hard_error() && !b.is_hard_error())) {
+            best = Some((depth, err));
+        }
+    }
+    let mut err = best.map(|(_,e)|e).unwrap_or_else(||BottomPayload::new(
+        BottomKind::Conflict, "empty disjunction (all branches failed)", span
+    ));
+    err.with_causes(true, causes);
+    VertexValue::Bottom(err)
+}
+
 pub(crate) fn extract_deepest_hard_bottom(
     val: &VertexValue,
     arena: &EvalArena,
@@ -3573,6 +3614,13 @@ pub(crate) fn extract_deepest_hard_bottom(
             && let Some(interner) = interner
         {
             let mut path = format_hard_bottom_path(&segs, interner);
+            if bot.group().is_some()
+                && let Some(group) = bot.context_mut().group.as_mut()
+            {
+                let mut prefix = path.clone();
+                rscue_core::diag::push_relative_path(&mut prefix, &group.path);
+                group.path = prefix;
+            }
             if let Some(relative) = bot.relative_path() {
                 rscue_core::diag::push_relative_path(&mut path, relative);
             }

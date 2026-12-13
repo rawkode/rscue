@@ -251,6 +251,30 @@ pub fn bottom_info_to_diagnostic(path: &str, info: &BottomInfo<'_>) -> Diagnosti
     diag
 }
 
+/// An empty choice has no single primary location. Its branches carry the
+/// actual source spans. Keep the header separate from the field diagnostics.
+const CHOICE_HEADER: &str = "EVAL_EMPTY_DISJUNCTION";
+
+fn collect_failure(path: &str, info: &BottomInfo<'_>, errors: &mut Vec<Diagnostic>) {
+    let Some(group) = info.group else {
+        errors.push(bottom_info_to_diagnostic(path, info));
+        return;
+    };
+    let mut scope = path.to_owned();
+    rscue_core::diag::push_relative_path(&mut scope, &group.path);
+    if group.disjunction {
+        let heading = format!("{} errors in empty disjunction", group.causes.len());
+        errors.push(
+            Diagnostic::error(Span::dummy(), format_path_message(&scope, &heading))
+                .with_code(CHOICE_HEADER)
+                .with_value_path(&scope),
+        );
+    }
+    for cause in &group.causes[..] {
+        collect_failure(&scope, &cause.as_info(), errors);
+    }
+}
+
 fn format_path_message(path: &str, message: &str) -> String {
     if path.is_empty() {
         message.to_string()
@@ -275,7 +299,15 @@ impl CollectedValidation {
         }
         let mut errors = self.hard_errors;
         if errors.len() > 1 {
-            errors.sort_by(|a, b| a.value_path.cmp(&b.value_path));
+            errors.sort_by(|a, b| {
+                a.value_path
+                    .cmp(&b.value_path)
+                    .then_with(|| {
+                        (a.code.as_deref() != Some(CHOICE_HEADER))
+                            .cmp(&(b.code.as_deref() != Some(CHOICE_HEADER)))
+                    })
+                    .then_with(|| a.message.cmp(&b.message))
+            });
             if !all {
                 errors.dedup();
             }
@@ -331,7 +363,11 @@ fn collect_rec<'a>(
                     }
                 } else {
                     let p = format_segments(path);
-                    out.hard_errors.push(bottom_info_to_diagnostic(&p, &info));
+                    if all_errors {
+                        collect_failure(&p, &info, &mut out.hard_errors);
+                    } else {
+                        out.hard_errors.push(bottom_info_to_diagnostic(&p, &info));
+                    }
                 }
             } else {
                 let p = format_segments(path);

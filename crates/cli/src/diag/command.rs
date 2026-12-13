@@ -66,6 +66,9 @@ impl DiagnosticRenderer for CommandRenderer<'_> {
         source_map: &dyn DynSourceMap,
         out: &mut dyn fmt::Write,
     ) -> fmt::Result {
+        if diag.code.as_deref() == Some(super::CHOICE_HEADER) {
+            return writeln!(out, "{}:", diag.message);
+        }
         let Some((span, file)) = diag
             .primary_span()
             .and_then(|s| source_map.dyn_file(s.file).map(|f| (s, f)))
