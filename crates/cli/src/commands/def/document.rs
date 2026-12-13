@@ -441,11 +441,21 @@ fn inline(sources: &Sources, part: &Part<'_>, text: &str) -> Result<String, CliE
     let mut edits = vec![];
     for (span, root, path) in visitor.references {
         let parts = Part::load(sources, root);
-        let Some((p, f)) = parts.iter().find_map(|p| p.field(&path[0]).map(|f| (p, f))) else {
+        let Some((p, f, count)) = parts.iter().find_map(|p| {
+            p.decls().iter().find_map(|&d| {
+                let Decl::Field(f) = p.arena.decl(d) else {
+                    return None;
+                };
+                let labels = p.arena.field_labels(p.arena.field(*f).labels);
+                (labels.len()<=path.len() && labels.iter().zip(&path).all(|(l,key)|
+                    matches!(l.kind,FieldLabelKind::Ident(name) if p.arena.str(name.name)==key)
+                )).then_some((p,*f,labels.len()))
+            })
+        }) else {
             return Err(plain(format!("cannot inline imported field {:?}", path[0])));
         };
         let mut expr = p.arena.field(f).value;
-        let mut pending = &path[1..];
+        let mut pending = &path[count..];
         while let Some((next, tail)) = pending.split_first() {
             let Expr::Struct(st) = p.arena.expr(expr) else {
                 break;

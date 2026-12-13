@@ -100,8 +100,13 @@ pub(crate) fn write_cue_float<W: FormatWriter + ?Sized>(
     ensure_decimal: bool,
 ) -> Result<(), ExportError> {
     let mut buf = FloatBuf::new();
-    fmt::Write::write_fmt(&mut buf, format_args!("{}", val.as_bigdecimal()))
-        .map_err(|e| ExportError::Io(e.to_string()))?;
+    let decimal = val.as_bigdecimal();
+    if decimal.fractional_digit_count() < 0 {
+        fmt::Write::write_fmt(&mut buf, format_args!("{decimal:E}"))
+    } else {
+        fmt::Write::write_fmt(&mut buf, format_args!("{decimal}"))
+    }
+    .map_err(|e| ExportError::Io(e.to_string()))?;
     let bytes = buf.as_bytes();
     w.write_bytes_raw(bytes)?;
     if ensure_decimal && !bytes.iter().any(|&b| b == b'.' || b == b'e' || b == b'E') {
@@ -310,6 +315,8 @@ mod tests {
             ("0.0", "0.0"),
             ("1.500", "1.500"),
             ("1e-5", "0.00001"),
+            ("123456e1", "1.23456E+6"),
+            ("1.0e4", "1.0E+4"),
             ("1.234567890123456789012345678901234567890", "1.234567890123456789012345678901234567890"),
         ];
         for (input, expected) in cases {

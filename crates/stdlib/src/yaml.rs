@@ -1554,10 +1554,9 @@ fn apply_tag(
             _ => Err(parser.err("invalid !!int value")),
         },
         "!!float" | "tag:yaml.org,2002:float" => match val {
-            MaterializedValue::Float(_) => Ok(val),
-            MaterializedValue::Int(Some(i)) => {
-                Ok(MaterializedValue::Float(Some(rscue_core::num::CueFloat::from_cue_int(&i))))
-            }
+            // CUE decodes !!float on an integer literal as "number & n".
+            // This preserves its integer spelling and type, including YAML octals.
+            MaterializedValue::Float(_) | MaterializedValue::Int(Some(_)) => Ok(val),
             MaterializedValue::String(Some(ref s)) => parse_yaml_float(s)
                 .map(|f| MaterializedValue::Float(Some(f)))
                 .ok_or_else(|| parser.err(format!("invalid !!float value {s:?}"))),

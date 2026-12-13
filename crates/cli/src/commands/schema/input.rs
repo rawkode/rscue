@@ -131,9 +131,27 @@ pub(crate) fn convert(
     args: &ConversionArgs,
     explicit: bool,
 ) -> Result<String, CliError> {
+    render(schemas, args, explicit, false)
+}
+
+pub(in crate::commands) fn import(
+    schemas: &[(Value, bool)],
+    args: &ConversionArgs,
+    explicit: bool,
+) -> Result<String, CliError> {
+    render(schemas, args, explicit, true)
+}
+
+fn render(
+    schemas: &[(Value, bool)],
+    args: &ConversionArgs,
+    explicit: bool,
+    importing: bool,
+) -> Result<String, CliError> {
     let mut context = Context {
         imports: BTreeSet::new(),
         explicit,
+        importing,
     };
     let mut sections = Vec::new();
     let mut titles = vec![];
@@ -141,7 +159,7 @@ pub(crate) fn convert(
     for (schema, openapi) in schemas {
         if *openapi {
             if let Some(title) = schema.pointer("/info/title").and_then(Value::as_str)
-                && args.package.is_some()
+                && (args.package.is_some() || importing)
             {
                 titles.push(comment(title));
             }
@@ -152,7 +170,9 @@ pub(crate) fn convert(
                 .pointer("/components/schemas")
                 .and_then(Value::as_object)
             {
-                for (name, def) in defs {
+                let mut entries: Vec<_> = defs.iter().collect();
+                entries.sort_by_key(|entry| entry.0);
+                for (name, def) in entries {
                     sections.push(format!(
                         "{}: {}",
                         definition(name),
@@ -220,7 +240,9 @@ pub(crate) fn convert(
     let mut text = titles.join("\n//\n");
     if !text.is_empty() {
         text.push('\n');
-        if args.package.is_some() && !schemas[0].1 {
+        if args.package.is_some() && !schemas[0].1
+            || importing && schemas[0].1 && args.package.is_none()
+        {
             text.push('\n');
         }
     }
@@ -233,7 +255,7 @@ pub(crate) fn convert(
         }
         text.push('\n');
     }
-    text.push_str(&sections.join("\n"));
+    text.push_str(&sections.join(if importing { "\n\n" } else { "\n" }));
     format(&text)
 }
 
@@ -262,6 +284,7 @@ fn description(schema: &Value) -> String {
 struct Context {
     imports: BTreeSet<&'static str>,
     explicit: bool,
+    importing: bool,
 }
 impl Context {
     fn expression(&mut self, schema: &Value, definition_context: bool) -> Result<String, CliError> {
@@ -317,6 +340,29 @@ impl Context {
                     terms.push(format!("matchN(1, [{}])", values.join(", ")));
                 } else if !values.is_empty() {
                     terms.push(values.join(op));
+                }
+            }
+        }
+        for key in ["dependentRequired", "dependentSchemas", "dependencies"] {
+            if let Some(deps) = schema.get(key).and_then(Value::as_object) {
+                for (trigger, rule) in deps {
+                    let then = if let Some(required) = rule.as_array() {
+                        let mut fields = Vec::new();
+                        for name in required {
+                            let name = name
+                                .as_str()
+                                .ok_or_else(|| plain("expected a dependent property name"))?;
+                            fields.push(format!("{}!: _", label(name)));
+                        }
+                        fields.push("...".into());
+                        format!("{{{}}}", fields.join(", "))
+                    } else {
+                        self.expression(rule, definition_context)?
+                    };
+                    terms.push(format!(
+                        "matchIf({{{}!: _, ...}}, {then}, _)",
+                        label(trigger)
+                    ));
                 }
             }
         }
@@ -383,7 +429,7 @@ impl Context {
                 array
             }
             Some("integer" | "number") => {
-                let mut expr = numeric(schema, ty == Some("integer"));
+                let mut expr = numeric(schema, ty == Some("integer"), self.importing);
                 if let Some(multiple) = schema.get("multipleOf") {
                     if !multiple.as_f64().is_some_and(|v| v > 0.) {
                         return Err(plain("multipleOf must be a positive number"));
@@ -413,21 +459,75 @@ impl Context {
                 }
             }
             Some(other) => return Err(plain(format!("unknown JSON Schema type {other:?}"))),
-            None if schema.get("properties").is_some()
-                || schema.get("required").is_some()
-                || schema.get("patternProperties").is_some()
-                || schema.get("additionalProperties").is_some() =>
-            {
-                format!(
-                    "null | bool | number | string | [...] | {}",
-                    self.object(schema, definition_context)?
-                )
+            // Type-specific keywords only constrain instances of that
+            // type. For example minLength alone must accept numbers.
+            None => {
+                let mut union = vec!["null".to_owned(), "bool".to_owned()];
+                let mut constrained = false;
+                for (ty, base, keys) in [
+                    (
+                        "number",
+                        "number",
+                        &[
+                            "minimum",
+                            "maximum",
+                            "exclusiveMinimum",
+                            "exclusiveMaximum",
+                            "multipleOf",
+                        ][..],
+                    ),
+                    (
+                        "string",
+                        "string",
+                        &["minLength", "maxLength", "pattern"][..],
+                    ),
+                    (
+                        "array",
+                        "[...]",
+                        &[
+                            "items",
+                            "prefixItems",
+                            "minItems",
+                            "maxItems",
+                            "uniqueItems",
+                        ][..],
+                    ),
+                    (
+                        "object",
+                        "{...}",
+                        &[
+                            "properties",
+                            "required",
+                            "patternProperties",
+                            "additionalProperties",
+                            "minProperties",
+                            "maxProperties",
+                        ][..],
+                    ),
+                ] {
+                    let mut sub = serde_json::json!({"type":ty});
+                    let mut found = false;
+                    for &key in keys {
+                        if let Some(value) = schema.get(key) {
+                            sub[key] = value.clone();
+                            found = true;
+                        }
+                    }
+                    constrained |= found;
+                    union.push(if found {
+                        self.expression(&sub, definition_context)?
+                    } else {
+                        base.to_owned()
+                    });
+                }
+                if constrained {
+                    union.join(" | ")
+                } else {
+                    String::new()
+                }
             }
-            None => String::new(),
         };
-        if !shape.is_empty()
-            && (terms.is_empty() || schema.get("enum").is_none() && schema.get("const").is_none())
-        {
+        if !shape.is_empty() {
             terms.push(shape);
         }
         let mut value = match terms.len() {
@@ -455,7 +555,20 @@ impl Context {
         let mut lines = vec![];
         for (key, name) in [("$schema", "schema"), ("$id", "id")] {
             if let Some(v) = schema.get(key).and_then(Value::as_str) {
-                lines.push(format!("@jsonschema({name}={})", quoted(v)));
+                let suffix = if key == "$schema"
+                    && !v.ends_with('#')
+                    && ["draft-04", "draft-06", "draft-07"]
+                        .iter()
+                        .any(|draft| v.contains(draft))
+                {
+                    "#"
+                } else {
+                    ""
+                };
+                lines.push(format!(
+                    "@jsonschema({name}={})",
+                    quoted(&format!("{v}{suffix}"))
+                ));
             }
         }
         let required = schema.get("required").and_then(Value::as_array);
@@ -545,8 +658,9 @@ impl Context {
     }
 }
 
-fn numeric(schema: &Value, integer: bool) -> String {
-    let unsigned = integer
+fn numeric(schema: &Value, integer: bool, importing: bool) -> String {
+    let unsigned = !importing
+        && integer
         && schema.get("minimum").is_some_and(|v| v == 0)
         && schema["exclusiveMinimum"] != true;
     let mut terms = vec![
@@ -572,6 +686,9 @@ fn numeric(schema: &Value, integer: bool) -> String {
             let eq = if schema[exclusive] == true { "" } else { "=" };
             terms.push(format!("{sign}{eq}{limit}"));
         }
+    }
+    if importing {
+        terms[1..].reverse();
     }
     terms.join(" & ")
 }
@@ -601,7 +718,8 @@ impl Strict {
             };
             for (key, v) in obj {
                 let error = match key.as_str() {
-                    "properties" | "patternProperties" | "$defs" | "definitions" => {
+                    "properties" | "patternProperties" | "$defs" | "definitions"
+                    | "dependencies" | "dependentSchemas" => {
                         if let Some(map) = v.as_object() {
                             queue.extend(map.values());
                         }
@@ -628,7 +746,8 @@ impl Strict {
                     | "const" | "enum" | "format" | "pattern" | "minLength" | "maxLength"
                     | "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum"
                     | "minItems" | "maxItems" | "uniqueItems" | "$schema" | "$id" | "$ref"
-                    | "multipleOf" | "minProperties" | "maxProperties" | "$comment" => continue,
+                    | "dependentRequired" | "multipleOf" | "minProperties" | "maxProperties"
+                    | "$comment" => continue,
                     "xml"
                     | "$dynamicAnchor"
                     | "$dynamicRef"
@@ -636,8 +755,6 @@ impl Strict {
                     | "contains"
                     | "unevaluatedProperties"
                     | "unevaluatedItems"
-                    | "dependentSchemas"
-                    | "dependentRequired"
                     | "discriminator"
                     | "contentEncoding"
                     | "contentMediaType"
@@ -656,8 +773,6 @@ impl Strict {
                     | "contains"
                     | "unevaluatedProperties"
                     | "unevaluatedItems"
-                    | "dependentSchemas"
-                    | "dependentRequired"
                     | "discriminator"
                     | "contentEncoding"
                     | "contentMediaType"

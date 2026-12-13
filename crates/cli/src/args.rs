@@ -58,6 +58,8 @@ pub struct Cli {
 /// Supported CLI subcommands.
 #[derive(Clone, Debug, Subcommand, PartialEq, Eq)]
 pub enum Command {
+    /// Convert external files and schemas into CUE.
+    Import(ImportArgs),
     /// Print consolidated configuration and schemas.
     Def(DefArgs),
     /// Remove redundant fields while preserving the evaluated output.
@@ -207,6 +209,30 @@ pub struct DefArgs {
     #[arg(long)]
     pub out: Option<String>,
     /// Package patterns, paths, or - for stdin.
+    pub inputs: Vec<String>,
+}
+
+/// Arguments for `rscue import`.
+#[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
+pub struct ImportArgs {
+    #[command(flatten)]
+    pub data: ConversionArgs,
+    /// Show the files that would be created.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Select directory inputs by extension.
+    #[arg(long="ext")]
+    pub extensions: Vec<String>,
+    /// Write separate files for individual records.
+    #[arg(long)]
+    pub files: bool,
+    /// Match directory entries by regular expression.
+    #[arg(short = 'n', long)]
+    pub name: Option<String>,
+    /// Lift embedded data strings into structured expressions.
+    #[arg(short = 'R', long)]
+    pub recursive: bool,
+    /// Optional format followed by filenames, directories, ./... or -.
     pub inputs: Vec<String>,
 }
 

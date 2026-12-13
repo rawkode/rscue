@@ -3,7 +3,7 @@ mod document;
 
 use std::path::Path;
 
-use rscue_core::{OsFileSystem, Severity, ValueView};
+use rscue_core::{OsFileSystem, Severity, SourceMap, ValueView};
 use rscue_evaluator::{EvalOptions, TagBinding};
 use rscue_export::{AnyExporter, CueExporter, CueOptions, ExportFormat, Exporter};
 use rscue_parser::format::{Options, format_source};
@@ -53,12 +53,41 @@ impl CliCommand for DefCommand {
         }
         let classified = classify_inputs(&ctx.work_dir, &args.inputs, &OsFileSystem);
         let mut output = Vec::new();
-        if classified.data_files.is_empty() {
+        let place_data = !classified.data_files.is_empty()
+            && (data.list || !data.paths.is_empty() || args.inline_imports);
+        if classified.data_files.is_empty() || place_data {
             if !data.schemas.is_empty() {
                 return Err(plain("-d/--schema flag requires non-CUE input files"));
             }
-            let sources = Sources::load(ctx, &classified.cue_targets, opts)?;
+            let mut sources = if classified.cue_targets.is_empty() {
+                Sources {
+                    graph: crate::target::make_empty_loaded_result(None),
+                    map: Default::default(),
+                    options: opts,
+                }
+            } else {
+                Sources::load(ctx, &classified.cue_targets, opts)?
+            };
+            if place_data {
+                let records = placed(ctx, data, &classified.data_files)?;
+                let &[root] = sources.graph.roots.as_slice() else {
+                    return Err(plain("cannot combine data files with multiple packages"));
+                };
+                let file_id = sources.map.add_file("<placed data>", records);
+                sources.graph.packages[root]
+                    .files
+                    .push(rscue_loader::LoadedFile {
+                        file_id,
+                        path: ctx.work_dir.join("~placed.cue"),
+                        header: Default::default(),
+                    });
+            }
             let checked = sources.evaluate(ctx, &args.expressions)?;
+            if place_data {
+                for &root in &sources.graph.roots {
+                    sources.graph.packages[root].package_name = None;
+                }
+            }
             let width = args.expressions.len().max(1);
             for (i, (_, value)) in checked.roots.iter().enumerate() {
                 let root = sources.graph.roots[i / width];
@@ -152,4 +181,31 @@ fn encode(format: &str, value: &dyn ValueView) -> Result<String, CliError> {
         _ => return Err(plain(format!("unknown output format {format:?}"))),
     };
     Ok(AnyExporter::from_format(output).export_to_string(value)?)
+}
+
+fn placed(
+    ctx: &CliContext<'_>,
+    args: &crate::args::ConversionArgs,
+    files: &[crate::target::DataFileSpec],
+) -> Result<String, CliError> {
+    let paths = super::placement::Placement::new(args)?;
+    let mut records = vec![];
+    let fs = crate::target::stdin::WithStdin::new(&ctx.work_dir);
+    for file in files {
+        let docs = crate::target::parse_data_file(&ctx.work_dir, file, &fs)?;
+        let count = docs.len();
+        for doc in docs {
+            let labels = paths.labels(
+                &ctx.work_dir.join(&doc.path),
+                doc.doc_index,
+                count,
+                &doc.value,
+                None,
+            )?;
+            records.push((labels, doc.value));
+        }
+    }
+    let mut bare = args.clone();
+    bare.package = None;
+    super::import::render(&records, &bare, false, None)
 }

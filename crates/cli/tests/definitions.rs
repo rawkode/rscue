@@ -154,3 +154,71 @@ fn standalone_inputs_default_to_current_language_without_overriding_modules() {
     .unwrap();
     success(run(cwd, &["export", "main.cue"]));
 }
+
+#[test]
+fn toml_and_binary_imports_round_trip_and_avoid_overwriting() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    std::fs::write(
+        cwd.join("example.toml"),
+        "title = 'sample'\n[app]\nports = [80, 443]\n",
+    )
+    .unwrap();
+    success(run(cwd, &["import", "toml", "--dry-run", "example.toml"]));
+    assert!(!cwd.join("example.cue").exists());
+    success(run(cwd, &["import", "toml", "example.toml"]));
+    let actual: serde_json::Value =
+        serde_json::from_slice(&success(run(cwd, &["export", "example.cue"]))).unwrap();
+    assert_eq!(
+        actual,
+        serde_json::json!({"title":"sample","app":{"ports":[80,443]}})
+    );
+    let data = [0, 255, 0x7f, b'\n', b'\\', b'\''];
+    std::fs::write(cwd.join("bytes.bin"), data).unwrap();
+    std::fs::write(cwd.join("bytes.cue"), "preserve: true").unwrap();
+    success(run(cwd, &["import", "binary", "bytes.bin"]));
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("bytes.cue")).unwrap(),
+        "preserve: true"
+    );
+    success(run(cwd, &["import", "binary", "-f", "bytes.bin"]));
+    assert_eq!(
+        success(run(cwd, &["export", "--out", "binary", "bytes.cue"])),
+        data
+    );
+}
+
+#[test]
+fn selectors_forced_by_a_root_validator_still_consume_each_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    std::fs::write(
+        cwd.join("main.cue"),
+        r#"
+        #S
+        #S: matchIf({name!: _, ...}, {nested!: _, ...}, _) & {
+            name?: string
+            nested?: close({id?: string})
+            ...
+        }
+    "#,
+    )
+    .unwrap();
+    for (data, expected) in [
+        (r#"{}"#, None),
+        (r#"{"name":"ok","nested":{"id":"abc"}}"#, None),
+        (r#"{"name":"bad"}"#, Some("nested")),
+        (
+            r#"{"name":"bad","nested":{"extra":false}}"#,
+            Some("field not allowed"),
+        ),
+    ] {
+        std::fs::write(cwd.join("data.jsonl"), format!("{{}}\n{data}\n")).unwrap();
+        let out = run(cwd, &["vet", "-d", "#S", "main.cue", "data.jsonl"]);
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.success(), expected.is_none(), "{data} {error}");
+        if let Some(needle) = expected {
+            assert!(error.contains(needle), "{data} {error}");
+        }
+    }
+}

@@ -115,13 +115,16 @@ pub(super) fn format(src: &str, raw: &[Token<'_>], layout: &Layout, options: Opt
         if !line.text.is_empty() && prev.is_some_and(|p| space(p, token, group, layout)) {
             if let Some(&count) = layout.values.get(&start)
                 && line.value.is_none()
+                && !line.text.starts_with("let ")
                 && !multiline
                 && !token.slice.contains('\n')
                 && (options.align || !matches!(kind, K::LBracket | K::LBrace))
             {
                 line.value = Some((line.text.len(), count));
             }
-            if matches!(kind, K::Comment | K::Attr) && line.comment.is_none() {
+            if matches!(kind, K::Comment | K::Attr) && line.comment.is_none()
+                && !line.text.ends_with(':')
+            {
                 line.comment = Some(line.text.len());
             }
             line.text.push(' ');

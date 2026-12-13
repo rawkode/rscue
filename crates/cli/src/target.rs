@@ -323,10 +323,11 @@ fn write_cue_expr(val: &MaterializedValue, indent: usize, out: &mut String) {
             let _ = write!(out, "{i}");
         }
         MaterializedValue::Float(Some(f)) => {
-            let s = f.as_bigdecimal().to_string();
-            out.push_str(&s);
-            if !s.contains(['.', 'e', 'E']) {
-                out.push_str(".0");
+            let decimal = f.as_bigdecimal();
+            match decimal.fractional_digit_count().cmp(&0) {
+                std::cmp::Ordering::Less => { let _ = write!(out, "{decimal:E}"); }
+                std::cmp::Ordering::Equal => { let _ = write!(out, "{decimal}e0"); }
+                std::cmp::Ordering::Greater => { let _ = write!(out, "{decimal}"); }
             }
         }
         MaterializedValue::String(Some(s)) => write_cue_quoted_string(s, out),
@@ -753,7 +754,7 @@ fn evaluate_inputs<F: FileSystem>(
     Ok(batch)
 }
 
-fn make_empty_loaded_result(package_name: Option<String>) -> LoadResult {
+pub(crate) fn make_empty_loaded_result(package_name: Option<String>) -> LoadResult {
     let mut by_key = std::collections::BTreeMap::new();
     let key = "command-line-arguments".to_string();
     by_key.insert(key.clone(), 0);
