@@ -18,6 +18,29 @@ struct Document {
 }
 
 impl EvalBatch {
+    /// A selected schema unifies each row independently. Its rejected fields
+    /// remain as bottom values in that row, including their paths. Reuse the
+    /// same diagnostic mapping as streaming validation without retaining a
+    /// second copy of every decoded document.
+    pub(crate) fn locate_row(
+        &self,
+        index: usize,
+        collected: &mut crate::diag::CollectedValidation,
+    ) {
+        if collected.is_clean() || self.source_map.file_by_path("<schema-expr>").is_none() {
+            return;
+        }
+        let (name, data) = &self.items[index];
+        if let Some(file) = self.source_map.file_by_path(name) {
+            ValidationInput {
+                span: Span::new(file, 0, 0),
+                sources: &self.source_map,
+                data,
+            }
+            .locate(collected);
+        }
+    }
+
     pub(crate) fn locate_errors(&mut self, errors: &mut [Diagnostic]) {
         if self.original_inputs.is_empty() {
             return;
@@ -139,7 +162,7 @@ fn load(
 pub(crate) struct ValidationInput<'a> {
     pub span: Span,
     pub sources: &'a InMemorySourceMap,
-    pub data: &'a rscue_core::MaterializedValue,
+    pub data: &'a dyn rscue_core::ValueView,
 }
 
 impl ValidationInput<'_> {
@@ -147,7 +170,7 @@ impl ValidationInput<'_> {
         let synthetic = |span: Span| {
             self.sources
                 .get_file(span.file)
-                .is_some_and(|f| f.path() == "<eval-expr>")
+                .is_some_and(|f| matches!(f.path(), "<eval-expr>" | "<schema-expr>"))
         };
         for issue in &mut collected.hard_errors {
             if issue.message.ends_with("field not allowed")

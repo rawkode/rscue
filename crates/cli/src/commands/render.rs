@@ -128,7 +128,8 @@ pub(super) fn render_batch(
     // atomically and are never opened if any input was invalid.
     let bad_inputs = !errors.is_empty();
     let mut buffers = Vec::with_capacity(rendered.len());
-    for (index, item) in rendered.into_iter().enumerate() {
+    for (index, mut item) in rendered.into_iter().enumerate() {
+        batch.locate_row(index, &mut item.collected);
         let issues = item
             .collected
             .into_errors(plan.require_concrete, all_errors);

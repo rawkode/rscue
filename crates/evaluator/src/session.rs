@@ -473,7 +473,7 @@ impl CueEvaluator {
                 } else {
                     let mut ids = Vec::with_capacity(expressions.len());
                     for (expression, label) in expressions.iter().zip(&selectors) {
-                        let id = source_map.add_file("<eval-expr>", expression.clone());
+                        let id = source_map.add_file(request.source_name, expression.clone());
                         let parsed = request.parse(id, expression, label, config, diags)?;
                         builtins::infer(&mut compiler, &parsed.1, &mut schemas);
                         parsed_files_by_id.insert(id, parsed);

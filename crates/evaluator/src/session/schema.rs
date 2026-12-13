@@ -38,7 +38,7 @@ impl CueEvaluator {
             &mut diagnostics,
             fs,
             &options,
-            selection::Request::single(&options, &loaded.roots),
+            selection::Request::schema(&options, &loaded.roots),
         )?;
         let targets = build_import_targets(self.stdlib, &loaded, &program.packages);
         Ok(CompiledSchema {

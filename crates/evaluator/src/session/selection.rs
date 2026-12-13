@@ -94,6 +94,7 @@ pub(super) struct Request<'a> {
     pub expressions: &'a [String],
     pub roots: &'a [usize],
     report_syntax: bool,
+    pub source_name: &'static str,
     pub embeds: Option<&'a mut crate::embed::EmbeddedValues>,
 }
 
@@ -103,6 +104,7 @@ impl<'a> Request<'a> {
             expressions: options.expression.as_slice(),
             roots,
             embeds: None,
+            source_name: "<eval-expr>",
             report_syntax: false,
         }
     }
@@ -112,7 +114,15 @@ impl<'a> Request<'a> {
             expressions,
             roots,
             embeds: None,
+            source_name: "<eval-expr>",
             report_syntax: true,
+        }
+    }
+
+    pub fn schema(options: &'a super::EvalOptions, roots: &'a [usize]) -> Self {
+        Self {
+            source_name: "<schema-expr>",
+            ..Self::single(options, roots)
         }
     }
 

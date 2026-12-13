@@ -466,8 +466,13 @@ fn evaluate_inputs<F: FileSystem>(
     let documents = first.into_iter().map(Ok).chain(input);
 
     if !req.schemas.is_empty() && !has_data {
-        return Err(CliError::Usage(
+        return Err(CliError::Plain(
             "-d/--schema flag requires non-CUE input files".to_string(),
+        ));
+    }
+    if !req.schemas.is_empty() && classified.cue_targets.is_empty() && schemas.is_empty() {
+        return Err(CliError::Plain(
+            "-d/--schema flag specified without a schema".into(),
         ));
     }
     if req.require_schema_for_data
@@ -606,38 +611,50 @@ fn evaluate_inputs<F: FileSystem>(
     // A schema referring to a field introduced by the data may require joint
     // lowering. Keep the source-based path for those unresolved references.
     options.skip_teardown = false;
-    if let Some(consume) = visit.as_deref_mut() {
+    let selected = !req.schemas.is_empty() && req.expressions.is_empty();
+    if visit.is_some() || selected {
         let mut schema_options = options.clone();
         if !req.schemas.is_empty() {
             schema_options.expression = Some(schema_expression(req.schemas));
         }
         let schema =
             evaluator.compile_schema(&base_loaded, &mut source_map, fs, &schema_options)?;
-        if !has_diagnostic_errors(schema.diagnostics()) {
+        let invalid = has_diagnostic_errors(schema.diagnostics());
+        // An explicit selector is resolved in the package's own scope.
+        // Adding a document cannot repair a missing reference in it.
+        if !invalid || selected {
             let mut diagnostics = Diagnostics::new(loader_diags.into_diagnostics());
             diagnostics.extend(schema.diagnostics().to_vec());
-            schema.with_session(|session| -> Result<(), CliError> {
-                for entry in documents {
-                    let doc = entry?;
-                    let id = source_map.next_file_id();
-                    let span = rscue_core::Span::new(id, 0, 0);
-                    let value = session.validate(&doc.value, span);
-                    let input = ValidationInput {
-                        span,
-                        sources: &source_map,
-                        data: &doc.value,
-                    };
-                    if consume(&value, Some(input)) == ValidationAction::Retain {
+            let mut items = Vec::new();
+            if !invalid {
+                schema.with_session(|session| -> Result<(), CliError> {
+                    for entry in documents {
+                        let doc = entry?;
+                        let id = source_map.next_file_id();
+                        let span = rscue_core::Span::new(id, 0, 0);
+                        let value = session.validate(&doc.value, span);
+                        if let Some(consume) = visit.as_deref_mut() {
+                            let input = ValidationInput {
+                                span,
+                                sources: &source_map,
+                                data: &doc.value,
+                            };
+                            if consume(&value, Some(input)) == ValidationAction::Discard {
+                                continue;
+                            }
+                        } else {
+                            items.push((doc.display_name(), value));
+                        }
                         let actual = source_map
                             .add_file(doc.display_name(), materialized_to_cue_expr(&doc.value));
                         debug_assert_eq!(id, actual);
                     }
-                }
-                Ok(())
-            })??;
+                    Ok(())
+                })??;
+            }
             return Ok(EvalBatch {
                 original_inputs,
-                items: Vec::new(),
+                items,
                 diagnostics: diagnostics.items,
                 source_map,
             });
@@ -861,6 +878,9 @@ fn eval_loaded_cue_only(
 }
 
 fn schema_expression(schemas: &[String]) -> String {
+    if let [only] = schemas {
+        return only.clone();
+    }
     schemas
         .iter()
         .map(|s| format!("({s})"))

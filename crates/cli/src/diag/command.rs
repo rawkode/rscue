@@ -16,6 +16,7 @@ impl CommandRenderer<'_> {
         let pos = file.byte_line_col(span.start);
         let name = match file.path() {
             "<eval-expr>" => Cow::Borrowed("--expression"),
+            "<schema-expr>" => Cow::Borrowed("--schema"),
             "-" | "<stdin>" => Cow::Borrowed("-"),
             name if name.starts_with('<') => Cow::Borrowed(name),
             name => {
@@ -56,7 +57,9 @@ impl DiagnosticRenderer for CommandRenderer<'_> {
         else {
             return self.rich.render(diag, source_map, out);
         };
-        if diag.severity != Severity::Error || self.terminal && file.path() != "<eval-expr>" {
+        if diag.severity != Severity::Error
+            || self.terminal && !matches!(file.path(), "<eval-expr>" | "<schema-expr>")
+        {
             return self.rich.render(diag, source_map, out);
         }
         writeln!(out, "{}:", self.message(diag))?;

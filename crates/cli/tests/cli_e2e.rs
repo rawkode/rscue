@@ -1667,3 +1667,32 @@ fn yaml_input_preserves_missing_documents_nulls_and_their_indexes() {
     let missing = run_rscue(dir.path(), &["export", "-l", "typo", "input.yaml"]);
     assert!(!missing.status.success());
 }
+
+#[test]
+fn selected_schema_keeps_records_independent_and_reports_the_input_key() {
+    let dir = FixtureDir::new("selected-rows");
+    dir.write("schema.cue", "package example\n#Row: {x: int, y: x + 1}\n");
+    dir.write("rows.jsonl", "{\"x\":1}\n{\"x\":3}\n");
+    dir.write("bad.json", "{\"x\":3,\"w\":7}\n");
+    let run = |cmd, path| run_rscue(dir.path(), &[cmd, "schema.cue", "-d", "#Row", path]);
+    let eval = run("eval", "rows.jsonl");
+    assert!(eval.status.success());
+    assert_eq!(eval.stdout, b"x: 1\ny: 2\n// ---\nx: 3\ny: 4\n");
+    let export = run("export", "rows.jsonl");
+    assert!(export.status.success());
+    assert_eq!(
+        export.stdout,
+        b"{\n    \"x\": 1,\n    \"y\": 2\n}\n{\n    \"x\": 3,\n    \"y\": 4\n}\n"
+    );
+    for cmd in ["eval", "export", "vet"] {
+        let bad = run(cmd, "bad.json");
+        assert!(!bad.status.success());
+        assert_eq!(bad.stderr, b"w: field not allowed:\n    ./bad.json:1:9\n");
+        let no_data = run_rscue(dir.path(), &[cmd, "schema.cue", "-d", "#Row"]);
+        assert!(!no_data.status.success());
+        assert_eq!(
+            no_data.stderr,
+            b"-d/--schema flag requires non-CUE input files\n"
+        );
+    }
+}
