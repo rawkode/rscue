@@ -15,9 +15,9 @@ use rscue_parser::ast::{
 use rscue_parser::{AstVisitor, visit};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use rscue_core::attributes::{split_attribute_arguments, unquote_attribute_value};
 use crate::graph::VertexValue;
 use crate::{EvalError, TagBinding};
+use rscue_core::attributes::{split_attribute_arguments, unquote_attribute_value};
 use smallvec::SmallVec;
 
 type Injections = SmallVec<[Arc<VertexValue>; 1]>;

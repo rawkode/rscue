@@ -125,7 +125,14 @@ pub(super) fn conflict<R>(
             }
         })
     };
-    locations.sort_unstable_by_key(|s| (primary.is_some_and(|p| *s != p), s.file.raw(), s.start, s.end));
+    locations.sort_unstable_by_key(|s| {
+        (
+            primary.is_some_and(|p| *s != p),
+            s.file.raw(),
+            s.start,
+            s.end,
+        )
+    });
     locations.dedup_by_key(|s| (s.file, s.start));
     if let Some((&first, rest)) = locations.split_first() {
         err.span = first;

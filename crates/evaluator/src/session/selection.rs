@@ -4,15 +4,15 @@ use rscue_core::{
     DiagnosticSink, FileId, IdxRange, LabelId, Severity, Span, Spanned, VecDiagnosticSink,
     diag::push_field,
 };
+use rscue_hir::{HirArena, HirExpr, HirExprId, ResolvedRef};
 use rscue_parser::{
     CueParser, Parser, ParserConfig,
     ast::{AstArena, Decl, Expr, Field, FieldConstraint, FieldLabel, FieldLabelKind, File, Ident},
 };
-use rscue_hir::{HirArena, HirExpr, HirExprId, ResolvedRef};
 use smallvec::SmallVec;
 
-use crate::value_view::Selection;
 use crate::graph::{ConjunctSource, EvalArena, VertexId, VertexValue};
+use crate::value_view::Selection;
 
 enum Step<'a> {
     Field(LabelId),
@@ -49,7 +49,11 @@ pub(super) fn origin(
         .unwrap_or(v.span);
     Some(Origin {
         target: at,
-        location: Selection { path, shared_path, span },
+        location: Selection {
+            path,
+            shared_path,
+            span,
+        },
     })
 }
 

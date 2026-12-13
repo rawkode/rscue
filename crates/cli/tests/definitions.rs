@@ -765,9 +765,19 @@ fn mixed_definitions_retain_the_original_schema_reference() {
     let dir = tmp.path();
     std::fs::create_dir(dir.join("cue.mod")).unwrap();
     std::fs::create_dir(dir.join("widget")).unwrap();
-    std::fs::write(dir.join("cue.mod/module.cue"),"module: \"example.org/shop@v0\"\nlanguage: version: \"v0.18.0\"\n").unwrap();
-    let schema=dir.join("widget/schema.cue");
-    let update = |version: u8| std::fs::write(&schema, format!("package widget\n#Widget: {{model: string, revision: {version}}}\n")).unwrap();
+    std::fs::write(
+        dir.join("cue.mod/module.cue"),
+        "module: \"example.org/shop@v0\"\nlanguage: version: \"v0.18.0\"\n",
+    )
+    .unwrap();
+    let schema = dir.join("widget/schema.cue");
+    let update = |version: u8| {
+        std::fs::write(
+            &schema,
+            format!("package widget\n#Widget: {{model: string, revision: {version}}}\n"),
+        )
+        .unwrap()
+    };
     update(1);
     std::fs::write(
         dir.join("input.cue"),

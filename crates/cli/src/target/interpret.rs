@@ -1,7 +1,7 @@
 //! Interpret schema documents before loading their data. Explicit data
 //! encodings suppress detection, and JSONL feeds remain lazy.
-use super::*;
 use super::inputs::InputMode;
+use super::*;
 use crate::args::ConversionArgs;
 use crate::commands::schema;
 use rscue_loader::{FastHeaderScanner, HeaderScanner};
@@ -80,16 +80,24 @@ pub(super) fn prepare<'a>(
                 &ConversionArgs::default(),
                 explicit,
             )?;
-            out.original_inputs
-                .insert(converted_name(&spec.path), super::OriginalInput::new(spec.format, src));
+            out.original_inputs.insert(
+                converted_name(&spec.path),
+                super::OriginalInput::new(spec.format, src),
+            );
             out.schemas.push(Schema {
                 path: spec.path.clone(),
                 source,
             });
         } else {
-            out.feeds.push(Feed {spec, parsed: Some(parse_data_text(spec, &src)?), protobuf});
-            out.original_inputs
-                .insert(name.into_owned(), super::OriginalInput::new(spec.format, src));
+            out.feeds.push(Feed {
+                spec,
+                parsed: Some(parse_data_text(spec, &src)?),
+                protobuf,
+            });
+            out.original_inputs.insert(
+                name.into_owned(),
+                super::OriginalInput::new(spec.format, src),
+            );
         }
     }
     Ok(out)

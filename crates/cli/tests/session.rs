@@ -192,7 +192,10 @@ fn standalone_sessions_can_opt_into_working_module_resolution() {
     assert!(!current.has_errors(), "{:?}", current.diagnostics);
     assert_eq!(current.value.lookup_field("list").unwrap().list_len(), 2);
     let standalone = evaluate("source.cue", &options);
-    assert!(standalone.diagnostics.iter().any(|d| d.message.contains("cannot embed files when not in a module")));
+    assert!(standalone.diagnostics.iter().any(|d| {
+        d.message
+            .contains("cannot embed files when not in a module")
+    }));
 }
 
 #[test]

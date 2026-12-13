@@ -591,8 +591,8 @@ fn planning_sibling_reads_preserves_invalid_branches_and_optional_fields() {
 
 #[test]
 fn sibling_order_uses_lexical_scope_for_explicit_schemas_and_scalar_expressions() {
-    use std::fmt::Write;
     use rscue_core::ValueView;
+    use std::fmt::Write;
 
     let mut source =
         String::from("#Node: {cmd: string, deps?: [...#Node]} | {type: \"group\"}\ntasks: {\n");

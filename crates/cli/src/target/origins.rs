@@ -179,7 +179,9 @@ fn load(
         // when the input was a YAML stream with several documents.
         let mut mapped = HashMap::new();
         for (index, prefix) in placements {
-            let Some(values) = locations.get_mut(index) else { continue };
+            let Some(values) = locations.get_mut(index) else {
+                continue;
+            };
             for (relative, location) in values.drain() {
                 let mut path = prefix.clone();
                 rscue_core::diag::push_relative_path(&mut path, &relative);

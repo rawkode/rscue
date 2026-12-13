@@ -148,7 +148,9 @@ impl<'a> Plan<'a> {
                     plan.files.cue_targets.push(format!("cue:{path}"));
                     continue;
                 }
-                None if let Some(format) = Self::detect(work_dir, path, fs) => (format, InputMode::Auto),
+                None if let Some(format) = Self::detect(work_dir, path, fs) => {
+                    (format, InputMode::Auto)
+                }
                 _ => {
                     plan.files.cue_targets.push(path.to_owned());
                     continue;
