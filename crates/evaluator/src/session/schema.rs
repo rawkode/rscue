@@ -1,4 +1,7 @@
 //! Reusable validation for materialized data. Only immutable compilation state is shared.
+mod references;
+pub use references::SchemaInspection;
+
 use super::*;
 use crate::{CloseMode, Conjunct, ConjunctSource, VertexId};
 use rscue_core::{MaterializedValue, Span};
@@ -52,7 +55,7 @@ impl CueEvaluator {
     }
 }
 
-/// One validation batch on a scoped, large-stack worker.
+/// One independent validation or inspection batch.
 pub struct SchemaSession<'s, 'a> {
     schema: &'s CompiledSchema<'a>,
     hir: HirArena,
@@ -71,6 +74,17 @@ impl<'a> CompiledSchema<'a> {
         Some(&self.loaded.packages.get(pkg.raw() as usize)?.import_path)
     }
 
+    /// Prepare a reusable session for callers that already have a worker
+    /// or need to interleave inspection with a lazy input iterator. On a
+    /// small caller stack each evaluation reserves stack space as needed.
+    /// Prefer [Self::with_session] for a complete batch of validations.
+    pub fn session(&self) -> SchemaSession<'_, 'a> {
+        SchemaSession {
+            schema: self,
+            hir: self.program.hir.clone(),
+        }
+    }
+
     /// Run the entire input loop on one large stack, including teardown of each
     /// record's arena. Multiple sessions may use the same schema concurrently.
     pub fn with_session<T: Send>(
@@ -81,12 +95,7 @@ impl<'a> CompiledSchema<'a> {
             let handle = std::thread::Builder::new()
                 .name("rscue-validation".into())
                 .stack_size(EVAL_STACK_SIZE)
-                .spawn_scoped(scope, || {
-                    run(&mut SchemaSession {
-                        schema: self,
-                        hir: self.program.hir.clone(),
-                    })
-                })
+                .spawn_scoped(scope, || run(&mut self.session()))
                 .map_err(|err| EvalError::Eval(format!("cannot start validation worker: {err}")))?;
             Ok(handle
                 .join()
@@ -99,17 +108,28 @@ impl SchemaSession<'_, '_> {
     /// Unify an independent data document with this schema. No values, tags or
     /// memoized unifications from previous documents enter the new engine.
     pub fn validate(&mut self, data: &MaterializedValue, span: Span) -> EvaluatedValue {
-        self.evaluate(data, span, false)
+        stacker::maybe_grow(EVAL_STACK_SIZE / 2, EVAL_STACK_SIZE, || {
+            self.evaluate(data, span, None)
+        })
     }
 
     /// Inspect constraints by unifying just the shape of a document. Top
     /// placeholders leave scalar types unconstrained. This also resolves
     /// scalar metadata on non-default alternatives, which validation can skip.
-    pub fn inspect(&mut self, shape: &MaterializedValue, span: Span) -> EvaluatedValue {
-        self.evaluate(shape, span, true)
+    pub fn inspect(&mut self, shape: &MaterializedValue, span: Span) -> SchemaInspection {
+        let mut references = FxHashMap::default();
+        let value = stacker::maybe_grow(EVAL_STACK_SIZE / 2, EVAL_STACK_SIZE, || {
+            self.evaluate(shape, span, Some(&mut references))
+        });
+        SchemaInspection { value, references }
     }
 
-    fn evaluate(&mut self, data: &MaterializedValue, span: Span, inspect: bool) -> EvaluatedValue {
+    fn evaluate(
+        &mut self,
+        data: &MaterializedValue,
+        span: Span,
+        inspect: Option<&mut FxHashMap<usize, references::References>>,
+    ) -> EvaluatedValue {
         let schema = self.schema;
         // Keep the compiled prefix and allocation capacity, but discard all
         // previous document literals, including dynamically interned labels.
@@ -152,17 +172,21 @@ impl SchemaSession<'_, '_> {
             vertex.conjuncts.rotate_right(1);
             engine.eval_vertex(target);
             engine.materialize_recursive(target);
-            if inspect {
+            if inspect.is_some() {
                 resolve_scalar_definitions(&mut engine, target);
             }
         }
+        let mut nodes = FxHashMap::default();
         let node = freeze_evaluated(
             target,
             &engine.state,
-            &mut FxHashMap::default(),
+            &mut nodes,
             false,
             &schema.program.docs,
         );
+        if let Some(output) = inspect {
+            *output = references::collect(&engine.state.arena, engine.state.hir, &nodes);
+        }
         EvaluatedValue::with_diagnostics(node, Arc::clone(&schema.diagnostics))
     }
 }

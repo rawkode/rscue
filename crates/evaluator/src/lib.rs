@@ -28,7 +28,8 @@ pub use lattice::{
     CueUnifier,
 };
 pub use session::{
-    CompiledSchema, CueEvaluator, EvalOptions, EvalOutput, EvalSession, SchemaSession,
+    CompiledSchema, CueEvaluator, EvalOptions, EvalOutput, EvalSession, SchemaInspection,
+    SchemaSession,
 };
 pub use traits::{
     BoundChecker, ClosednessPolicy, ComprehensionEngine, CycleDetector, DefaultResolver,

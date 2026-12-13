@@ -977,7 +977,7 @@ pub(crate) use docs::FieldDocs;
 mod schema;
 mod selection;
 mod builtins;
-pub use schema::{CompiledSchema, SchemaSession};
+pub use schema::{CompiledSchema, SchemaInspection, SchemaSession};
 
 #[derive(Clone, Copy)]
 struct EvalInputs<'a> {

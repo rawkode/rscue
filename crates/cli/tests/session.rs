@@ -203,6 +203,11 @@ fn schema_top_probe_retains_definitions_on_embedded_scalars() {
         "/proj/schema.cue",
         r#"package demo
 color: {"RED", #enumValue: 1} | {"BLUE", #enumValue: 2}
+#red: 1
+#blue: 2
+#wrong: 2
+#Color: #red | #blue
+code: #Color
 "#,
     );
     let mut map = InMemorySourceMap::new();
@@ -221,7 +226,20 @@ color: {"RED", #enumValue: 1} | {"BLUE", #enumValue: 2}
     let result = schema
         .with_session(|s| s.inspect(&MaterializedValue::Top, Span::dummy()))
         .unwrap();
-    let color = result.lookup_field("color").unwrap();
+    let mut local = schema.session();
+    let plain = local.inspect(&MaterializedValue::Top, Span::dummy());
+    for doc in [&result, &plain] {
+        let code = doc.root().lookup_field("code").unwrap();
+        assert!(!doc.is_direct_disjunction(code));
+        assert_eq!(doc.integer_symbol(code, "blue").unwrap().to_i64(), Some(2));
+        assert!(doc.integer_symbol(code, "wrong").is_none());
+    }
+    let valid = rscue_stdlib::json_fmt::unmarshal_json(br#"{"color":"RED","code":2}"#).unwrap();
+    let merged = local.validate(&valid, Span::dummy());
+    assert!(!merged.has_errors());
+    assert_eq!(merged.lookup_field("color").unwrap().as_str(), Some("RED"));
+    let color = result.root().lookup_field("color").unwrap();
+    assert!(result.is_direct_disjunction(color));
     assert_eq!(color.disjunction_len(), 2, "{result:#?}");
     for (index, name) in ["RED", "BLUE"].into_iter().enumerate() {
         let (_, branch) = color.disjunction_variant(index).unwrap();
