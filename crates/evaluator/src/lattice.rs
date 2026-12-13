@@ -1097,10 +1097,11 @@ impl ClosednessPolicy for CueClosednessPolicy {
     }
 
     fn apply_close(&self, val: &mut VertexValue, _arena: &EvalArena, span: Span) {
-        if let VertexValue::List(list) = val {
-            let list = Arc::make_mut(list);
-            list.is_open = false;
-            list.open_elem = None;
+        // An explicitly declared tail continues to allow more elements.
+        if let VertexValue::List(list) = val
+            && list.open_elem.is_none()
+        {
+            Arc::make_mut(list).is_open = false;
         }
         if let VertexValue::Struct(st_arc) = val {
             let st = Arc::make_mut(st_arc);

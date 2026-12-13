@@ -225,3 +225,32 @@ fn a_default_set_can_be_narrowed_without_reselecting_unmarked_values() {
         assert!(export_json(&result.value).is_err(), "{value}");
     }
 }
+
+#[test]
+fn close_applies_per_alternative_and_respects_explicit_tails() {
+    assert_eq!(
+        export(
+            r#"
+        let opts = close({a?: int} | *{b?: int})
+        a: opts & {a: 1}
+        b: opts & {b: 2}
+        required: close({a!: int} | {b!: int}) & {b: 1}
+        ellipsis: close({a: 1, ...} | {b: 1}) & {c: 2}
+        scalar: close(*{} | 0) & 0
+        any: close(_) & {a: 1}
+        list: close([1, ...int]) & [1, 2]
+    "#
+        ),
+        json!({
+            "a":{"a":1}, "b":{"b":2}, "required":{"b":1}, "ellipsis":{"a":1,"c":2},
+            "scalar":0, "any":{"a":1}, "list":[1,2]
+        })
+    );
+    for expr in [
+        "close(*{} | 0) & {a: 1}",
+        "close({a?: int} | *{b?: int}) & {c: 1}",
+        "close([1, ...int]) & [1, \"bad\"]",
+    ] {
+        assert!(evaluate(&format!("x: {expr}")).has_errors(), "{expr}");
+    }
+}

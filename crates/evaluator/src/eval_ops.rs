@@ -2339,13 +2339,25 @@ where
             if let VertexValue::Bottom(b) = val {
                 return state.arena.alloc_val(VertexValue::Bottom(b), span);
             }
-            if val.is_top() {
-                return state.arena.alloc_val(
-                    VertexValue::bottom(BottomKind::Incomplete, "incomplete argument to close", span),
+            if let VertexValue::Disjunction(choices) = val {
+                // Close each evaluated alternative independently, retaining
+                // the choices and their defaults for future unification.
+                let mut closed = Vec::with_capacity(choices.variants.len());
+                for branch in &choices.variants {
+                    let mut value = state.arena.vertex(branch.vertex).value.clone();
+                    closedness.apply_close(&mut value, &state.arena, span);
+                    closed.push((branch.is_default, state.arena.alloc_val(value, span)));
+                }
+                val = default_resolver.normalize_disjunction_with_interner(
+                    closed,
+                    choices.has_marked_default,
+                    &mut state.arena,
+                    state.hir.interner(),
                     span,
                 );
+            } else {
+                closedness.apply_close(&mut val, &state.arena, span);
             }
-            closedness.apply_close(&mut val, &state.arena, span);
             state.arena.alloc_val(val, span)
         }
         UniverseSymbol::And => {
