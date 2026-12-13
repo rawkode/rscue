@@ -3065,6 +3065,27 @@ where
         HirBinaryOp::Mul => eval_mul(&lval, &rval, &ops, span),
         HirBinaryOp::Div => eval_div(&lval, &rval, &ops, span),
     };
+    // Enforce the decimal context at the operation that produced the
+    // value, before a later operation can hide overflow or grow it further.
+    let in_range = match &res {
+        VertexValue::Int {
+            concrete: Some(n), ..
+        } => n.in_cue_decimal_range(),
+        VertexValue::Float {
+            concrete: Some(n), ..
+        } => n.in_cue_decimal_range(),
+        _ => true,
+    };
+    if !in_range {
+        return state.arena.alloc_val(
+            VertexValue::bottom(
+                BottomKind::EvalError,
+                "failed arithmetic: exponent out of range",
+                span,
+            ),
+            span,
+        );
+    }
     state.arena.alloc_val(res, span)
 }
 

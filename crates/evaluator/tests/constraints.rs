@@ -130,3 +130,34 @@ cue: close({login: _, mod: _, other: {}})
         json!({"cue":{"login":{"y":{}}, "mod":{"y":{}}, "other":{}}, "tags":{"modules":["login", "mod"]}})
     );
 }
+
+#[test]
+fn arithmetic_checks_decimal_range_before_the_next_operation() {
+    for op in [
+        "1e100000 * 10",
+        "1e100000 + 9e100000",
+        "-1e100000 * 10.0",
+        "1e-100000 * 0.1",
+        "1e-100000 / 10",
+        "1e100000 / 0.1",
+        "(1e100000 * 10) * 0",
+    ] {
+        let out = evaluate(&format!("x: {op}"));
+        assert!(out.has_errors(), "{op}");
+    }
+    for op in [
+        "1e99999 * 10",
+        "1e100000 * 1.0",
+        "1e-99999 * 0.1",
+        "0.0 * 1e100000",
+    ] {
+        assert!(!evaluate(&format!("x: {op}")).has_errors(), "{op}");
+    }
+    // A 100-digit integer remains exact until the tenth squaring.
+    let mut src = format!("_n0: 1{}\n", "0".repeat(99));
+    for i in 0..9 {
+        src.push_str(&format!("_n{}: _n{i} * _n{i}\n", i + 1));
+    }
+    assert!(!evaluate(&format!("{src}x: _n9 * 10")).has_errors());
+    assert!(evaluate(&format!("{src}x: _n9 * _n9")).has_errors());
+}

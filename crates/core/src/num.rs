@@ -21,6 +21,9 @@ use thiserror::Error;
 /// the CUE specification's minimum 256-bit mantissa requirement).
 pub const DEFAULT_FLOAT_PRECISION: u64 = 100;
 
+/// Go CUE uses the same decimal exponent limits for literals and arithmetic.
+const MAX_EXPONENT: i64 = 100_000;
+
 /// Maximum exponent magnitude accepted before reporting numeric overflow.
 const MAX_FLOAT_EXPONENT: i64 = i32::MAX as i64;
 
@@ -72,6 +75,21 @@ impl CueInt {
             Ok(small) => Self::Small(small),
             Err(_) => Self::Big(Box::new(val)),
         }
+    }
+
+    /// Whether this integer fits CUE's decimal arithmetic context.
+    /// The bigint operations themselves remain arbitrary precision.
+    #[inline]
+    pub fn in_cue_decimal_range(&self) -> bool {
+        // 2^3 < 10. Only compare against the exact limit for large integers.
+        let Self::Big(value) = self else { return true };
+        if value.bits() <= 3 * (MAX_EXPONENT as u64 + 1) {
+            return true;
+        }
+        static LIMIT: std::sync::LazyLock<num_bigint::BigUint> = std::sync::LazyLock::new(|| {
+            num_bigint::BigUint::from(10_u8).pow(MAX_EXPONENT as u32 + 1)
+        });
+        value.magnitude() < &*LIMIT
     }
 
     /// Returns the `i128` value if it fits in `i128`.
@@ -445,7 +463,7 @@ impl CueFloat {
 
     /// Constructs a [`CueFloat`] from a [`BigDecimal`], validating exponent limits.
     pub fn from_bigdecimal(bd: BigDecimal) -> Result<Self, NumericError> {
-        let (_, exp) = bd.as_bigint_and_exponent();
+        let exp = bd.fractional_digit_count();
         if exp.unsigned_abs() > MAX_FLOAT_EXPONENT as u64 {
             return Err(NumericError::Overflow(format!(
                 "float exponent {} out of range",
@@ -453,6 +471,21 @@ impl CueFloat {
             )));
         }
         Ok(Self(bd))
+    }
+
+    /// Check the least and most significant digit exponents without
+    /// rendering a decimal string or cloning its coefficient.
+    #[inline]
+    pub fn in_cue_decimal_range(&self) -> bool {
+        if self.is_zero() {
+            return true;
+        }
+        let (coefficient, scale) = self.0.as_bigint_and_scale();
+        if scale.unsigned_abs() > MAX_EXPONENT as u64 {
+            return false;
+        }
+        let allowed = (MAX_EXPONENT + 1 + scale) as u64;
+        coefficient.bits() <= 3 * allowed || self.0.digits() <= allowed
     }
 
     /// Exact conversion from [`CueInt`] to [`CueFloat`].
@@ -545,8 +578,8 @@ impl CueFloat {
 
     /// Exact base-10 multiplication, checking exponent limits.
     pub fn mul_exact(&self, rhs: &Self) -> Result<Self, NumericError> {
-        let (_, sa) = self.0.as_bigint_and_exponent();
-        let (_, sb) = rhs.0.as_bigint_and_exponent();
+        let sa = self.0.fractional_digit_count();
+        let sb = rhs.0.fractional_digit_count();
         let sum_scale = sa
             .checked_add(sb)
             .ok_or_else(|| NumericError::Overflow("multiplication exponent overflow".into()))?;
@@ -564,8 +597,8 @@ impl CueFloat {
             return Err(NumericError::DivisionByZero);
         }
         let precision = precision.max(1);
-        let (_, sa) = self.0.as_bigint_and_exponent();
-        let (_, sb) = rhs.0.as_bigint_and_exponent();
+        let sa = self.0.fractional_digit_count();
+        let sb = rhs.0.fractional_digit_count();
         let _ = sa
             .checked_sub(sb)
             .ok_or_else(|| NumericError::Overflow("division exponent overflow".into()))?;
@@ -900,8 +933,6 @@ pub fn parse_cue_number(s: &str) -> Result<CueNumber, NumericError> {
 /// written exponent, the last digit's exponent and the adjusted exponent must lie within
 /// ±100000.
 pub fn check_cue_decimal_range(literal: &str) -> Result<(), NumericError> {
-    const MAX_EXPONENT: i64 = 100_000;
-
     let literal = literal.strip_prefix(['-', '+']).unwrap_or(literal);
     // The shortest out-of-range spelling is eight bytes, for example `1e100001`.
     if literal.len() < 8 || matches!(literal.as_bytes(), [b'0', b'x' | b'X' | b'o' | b'b', ..]) {
