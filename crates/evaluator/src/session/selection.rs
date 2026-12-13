@@ -123,7 +123,7 @@ fn trace(
         }
         at = match (&arena.vertex(at).value, step) {
             (VertexValue::Struct(s), Step::Field(label)) => {
-                push_field(&mut path, hir.label(label));
+                rscue_core::diag::push_label(&mut path, hir.label(label), label.kind());
                 s.get_field(label)?.value
             }
             (VertexValue::Struct(s), Step::String(key)) => {

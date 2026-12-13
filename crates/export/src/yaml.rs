@@ -196,7 +196,7 @@ impl YamlExporter {
             if !info.is_exported_data() {
                 continue;
             }
-            let field_path = PathNode::field(path, &info.label);
+            let field_path = PathNode::field(path, &info);
 
             if first {
                 first = false;
@@ -400,7 +400,7 @@ fn analyze_struct_fields<V: ValueView + ?Sized>(
         let Some((info, child)) = value.struct_field_ref(i) else {
             continue;
         };
-        let field_path = PathNode::field(path, &info.label);
+        let field_path = PathNode::field(path, &info);
         if !info.is_exported_data() {
             if !info.is_optional {
                 check_non_optional_bottoms(child, Some(&field_path))?;

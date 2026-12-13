@@ -299,7 +299,7 @@ pub(crate) fn check_non_optional_bottoms<V: ValueView + ?Sized>(
                     if info.is_optional {
                         continue;
                     }
-                    let child_path = PathNode::field(path, &info.label);
+                    let child_path = PathNode::field(path, &info);
                     with_stack_space(|| check_non_optional_bottoms(child, Some(&child_path)))?;
                 }
             }

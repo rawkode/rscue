@@ -10,6 +10,7 @@ pub type SourceLocations = rustc_hash::FxHashMap<String, Location>;
 pub(super) trait Record {
     fn document(&mut self, _offset: usize) {}
     fn key(&mut self, _key: &str, _offset: usize) {}
+    fn json_key(&mut self, _key: &str, _offset: usize) {}
     fn element(&mut self, _index: usize, _offset: usize) {}
     fn value(&mut self, _src: &str, _offset: usize) {}
     fn end(&mut self) {}
@@ -40,6 +41,14 @@ impl Record for Locations {
         debug_assert!(self.parents.is_empty() && self.path.is_empty());
         self.documents.push(SourceLocations::default());
         self.insert(offset);
+    }
+    fn json_key(&mut self, key: &str, offset: usize) {
+        // JSON identifiers point inside the quotes. String literals
+        // retain the position of the opening quote.
+        self.key(
+            key,
+            offset + usize::from(rscue_core::diag::is_unquoted_field(key)),
+        );
     }
     fn key(&mut self, key: &str, offset: usize) {
         self.parents.push(self.path.len());

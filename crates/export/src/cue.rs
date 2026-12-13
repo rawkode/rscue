@@ -312,7 +312,7 @@ impl CueExporter {
             let Some((info, child)) = value.struct_field_ref(i) else {
                 continue;
             };
-            let field_path = PathNode::field(path, &info.label);
+            let field_path = PathNode::field(path, &info);
             if !self.should_include_field(&info) {
                 if self.options.concrete_only && !self.inline_errors && !info.is_optional {
                     check_non_optional_bottoms(child, Some(&field_path))?;
@@ -610,7 +610,7 @@ impl CueExporter {
             rscue_core::FieldPresence::Regular => {}
         }
         w.write_str(": ")?;
-        let field_path = PathNode::field(path, &info.label);
+        let field_path = PathNode::field(path, info);
         let has_attrs = self.options.include_attributes && !info.attrs.is_empty();
         if self.inline_errors && self.options.concrete_only && info.is_required {
             w.write_spaces(padding)?;
@@ -1240,12 +1240,7 @@ fn is_valid_unquoted_label(label: &str, kind: LabelKind) -> bool {
     };
 
     match kind {
-        LabelKind::Regular => {
-            if !(first.is_alphabetic() || first == '$') {
-                return false;
-            }
-            chars.all(|c| c.is_alphanumeric() || c == '_' || c == '$')
-        }
+        LabelKind::Regular => rscue_core::diag::is_unquoted_field(label),
         LabelKind::Definition => {
             if first != '#' {
                 return false;

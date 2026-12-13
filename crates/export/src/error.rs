@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use rscue_core::{BottomKind, Span, ValueKind};
+use rscue_core::{BottomKind, FieldInfo, Span, ValueKind};
 use thiserror::Error;
 
 use crate::options::ExportFormat;
@@ -119,7 +119,7 @@ fn fmt_path_prefix(path: &str) -> String {
 #[derive(Copy, Clone)]
 pub(crate) enum PathSegment<'a> {
     Prefix(&'a Prefixes<'a>),
-    Field(&'a str),
+    Field(&'a FieldInfo),
     Index(usize),
 }
 
@@ -145,10 +145,10 @@ impl<'a> PathNode<'a> {
     }
 
     #[inline]
-    pub(crate) const fn field(parent: Option<&'a PathNode<'a>>, name: &'a str) -> Self {
+    pub(crate) const fn field(parent: Option<&'a PathNode<'a>>, info: &'a FieldInfo) -> Self {
         Self {
             parent,
-            segment: PathSegment::Field(name),
+            segment: PathSegment::Field(info),
         }
     }
 
@@ -192,7 +192,9 @@ pub(crate) fn format_path_indices(
             } else {
                 prefix.selected
             }),
-            PathSegment::Field(name) => rscue_core::diag::push_field(&mut out, name),
+            PathSegment::Field(info) => {
+                rscue_core::diag::push_label(&mut out, &info.label, info.label_kind);
+            }
             PathSegment::Index(idx) if dotted => {
                 if !out.is_empty() {
                     out.push('.');

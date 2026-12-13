@@ -830,8 +830,7 @@ impl<'a, R: Record> JsonParser<'a, R> {
             }
             self.pos += 1;
             self.skip_ws();
-            // CUE points to the first byte inside a JSON key's quotes.
-            self.records.key(&key, start + 1);
+            self.records.json_key(&key, start);
             self.records.value(self.src, self.pos);
             let val = self.parse_value()?;
             self.records.end();

@@ -3633,7 +3633,7 @@ fn format_hard_bottom_path(segments: &[HardBottomSegment], interner: &FxInterner
     for seg in segments {
         match seg {
             HardBottomSegment::Field(lbl) => {
-                rscue_core::diag::push_field(&mut out, interner.resolve(*lbl));
+                rscue_core::diag::push_label(&mut out, interner.resolve(*lbl), lbl.kind());
             }
             HardBottomSegment::Index(idx) => {
                 use std::fmt::Write as _;

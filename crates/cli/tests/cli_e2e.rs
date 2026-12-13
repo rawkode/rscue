@@ -561,6 +561,42 @@ fn yaml_document_markers_round_trip_as_strings() {
 }
 
 #[test]
+fn quoted_data_keys_keep_their_kind_in_errors_and_input_locations() {
+    let dir = FixtureDir::new("quoted-keys");
+    dir.write(
+        "cue.mod/module.cue",
+        "module: \"test.example\"\nlanguage: version: \"v0.18.0\"\n",
+    );
+    dir.write(
+        "main.cue",
+        "@extern(embed)\npackage p\nx: close({}) & _ @embed(file=input.json)\n",
+    );
+    dir.write(
+        "input.json",
+        r##"{
+  "_internal": 1,
+  "#schema": 2,
+  "a.b": 3,
+  "regular": 4
+}"##,
+    );
+    for command in ["vet", "export"] {
+        let result = run_rscue(dir.path(), &[command, "-E", "."]);
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        let stderr = String::from_utf8(result.stderr).unwrap();
+        for (field, location) in [
+            (r#""_internal""#, "2:3"),
+            (r##""#schema""##, "3:3"),
+            (r#""a.b""#, "4:3"),
+            ("regular", "5:4"),
+        ] {
+            let expected = format!("x.{field}: field not allowed:\n    input.json:{location}");
+            assert!(stderr.contains(&expected), "{command}: {stderr}");
+        }
+    }
+}
+
+#[test]
 fn embedded_diagnostics_distinguish_keys_values_and_missing_fields() {
     let dir = FixtureDir::new("embed");
     dir.write(

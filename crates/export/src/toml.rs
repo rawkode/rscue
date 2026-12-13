@@ -86,7 +86,7 @@ fn fields<'a, V: ValueView + ?Sized>(
         let Some((info, child)) = v.struct_field_ref(i) else {
             continue;
         };
-        let here = PathNode::field(path, &info.label);
+        let here = PathNode::field(path, &info);
         if !info.is_exported_data() {
             if !info.is_optional {
                 check_non_optional_bottoms(child, Some(&here))?;
@@ -138,7 +138,7 @@ fn table<V: ValueView + ?Sized, W: FormatWriter + ?Sized>(
         }
         key(&info.label, w)?;
         w.write_str(" = ")?;
-        inline(value, w, Some(&PathNode::field(path, &info.label)))?;
+        inline(value, w, Some(&PathNode::field(path, &info)))?;
         w.write_byte(b'\n')?;
         *separate = true;
     }
@@ -148,7 +148,7 @@ fn table<V: ValueView + ?Sized, W: FormatWriter + ?Sized>(
             prefix.push('.');
         }
         key(&info.label, prefix)?;
-        let here = PathNode::field(path, &info.label);
+        let here = PathNode::field(path, &info);
         let count = if repeated { child.list_len() } else { 1 };
         for i in 0..count {
             if *separate {
@@ -237,7 +237,7 @@ fn inline<W: FormatWriter + ?Sized>(
                 }
                 key(&info.label, w)?;
                 w.write_str(" = ")?;
-                with_stack_space(|| inline(child, w, Some(&PathNode::field(path, &info.label))))?;
+                with_stack_space(|| inline(child, w, Some(&PathNode::field(path, &info))))?;
             }
             w.write_byte(b'}')
         }

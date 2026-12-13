@@ -444,13 +444,14 @@ fn collect_node<'a>(
                     continue;
                 }
                 let exported = info.is_exported_data();
+                let kind = info.label_kind;
                 let label = match info {
                     std::borrow::Cow::Borrowed(field) => {
                         std::borrow::Cow::Borrowed(field.label.as_str())
                     }
                     std::borrow::Cow::Owned(field) => std::borrow::Cow::Owned(field.label),
                 };
-                path.push(PathSeg::Field(label));
+                path.push(PathSeg::Field(label, kind));
                 if exported {
                     if presence == rscue_core::FieldPresence::Required {
                         if in_exported_data {
@@ -602,7 +603,7 @@ fn push_incomplete_scalar(
 
 enum PathSeg<'a> {
     Prefix(&'a str, &'a str),
-    Field(std::borrow::Cow<'a, str>),
+    Field(std::borrow::Cow<'a, str>, rscue_core::LabelKind),
     Index(usize),
 }
 
@@ -615,7 +616,7 @@ fn format_segments_at(segs: &[PathSeg], conflict: bool) -> String {
     for seg in segs {
         match seg {
             PathSeg::Prefix(path, origin) => out.push_str(if conflict { origin } else { path }),
-            PathSeg::Field(name) => rscue_core::diag::push_field(&mut out, name),
+            PathSeg::Field(name, kind) => rscue_core::diag::push_label(&mut out, name, *kind),
             PathSeg::Index(idx) => {
                 use std::fmt::Write;
                 if !out.is_empty() {

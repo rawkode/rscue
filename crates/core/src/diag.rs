@@ -274,12 +274,18 @@ impl DiagnosticSink for VecDiagnosticSink {
     }
 }
 
-/// Append one field of a CUE diagnostic path, quoting non-identifiers.
+/// Append a regular string field. Strings such as `"#v"` and `"_x"` are
+/// data fields even though their unquoted names have a different meaning.
 pub fn push_field(path: &mut String, name: &str) {
+    push_label(path, name, crate::LabelKind::Regular);
+}
+
+/// Append a label, preserving definitions and hidden identifiers in paths.
+pub fn push_label(path: &mut String, name: &str, kind: crate::LabelKind) {
     if !path.is_empty() {
         path.push('.');
     }
-    if is_plain_path_ident(name) {
+    if kind.is_hidden() || kind.is_definition() || is_unquoted_field(name) {
         path.push_str(name);
         return;
     }
@@ -309,12 +315,14 @@ pub fn push_relative_path(path: &mut String, relative: &str) {
     path.push_str(relative);
 }
 
-fn is_plain_path_ident(s: &str) -> bool {
+/// Whether a data key can be written as an identifier without changing its kind.
+#[inline]
+pub fn is_unquoted_field(s: &str) -> bool {
     let mut chars = s.chars();
     let Some(first) = chars.next() else {
         return false;
     };
-    let valid_start = first.is_alphabetic() || first == '$' || first == '_' || first == '#';
+    let valid_start = first.is_alphabetic() || first == '$';
     valid_start && chars.all(|c| c.is_alphanumeric() || c == '_' || c == '$')
 }
 
@@ -322,6 +330,22 @@ fn is_plain_path_ident(s: &str) -> bool {
 mod tests {
     use super::*;
     use crate::span::FileId;
+
+    #[test]
+    fn regular_keys_remain_distinct_from_hidden_fields_and_definitions() {
+        use crate::LabelKind;
+        let mut path = String::new();
+        push_label(&mut path, "#schema", LabelKind::Definition);
+        push_label(&mut path, "_secret", LabelKind::Hidden);
+        push_label(&mut path, "_#inner", LabelKind::HiddenDefinition);
+        for key in ["#schema", "_secret", "_#inner", "a.b", "α", "$v"] {
+            push_field(&mut path, key);
+        }
+        assert_eq!(
+            path,
+            r##"#schema._secret._#inner."#schema"."_secret"."_#inner"."a.b".α.$v"##
+        );
+    }
 
     #[test]
     fn diagnostic_sink_tracks_counts_and_spans() {

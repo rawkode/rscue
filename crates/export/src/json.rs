@@ -145,7 +145,7 @@ impl JsonExporter {
             let Some((info, child)) = value.struct_field_ref(i) else {
                 continue;
             };
-            let field_path = PathNode::field(path, &info.label);
+            let field_path = PathNode::field(path, &info);
             if !info.is_exported_data() {
                 if !self.options.lenient && !info.is_optional {
                     check_non_optional_bottoms(child, Some(&field_path))?;
