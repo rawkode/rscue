@@ -7,7 +7,7 @@ mod bindings;
 use bindings::{Bindings, Name};
 use rscue_core::num::check_cue_decimal_range;
 use rscue_core::{
-    AttrTarget, BoundOp, CueNumber, DiagnosticSink, FxInterner, Idx, IdxRange, Interner, LabelId,
+    AttrTarget, BoundOp, CueNumber, DiagnosticSink, FileId, FxInterner, Idx, IdxRange, Interner, LabelId,
     LabelKind, PkgId, Span, Spanned, StrId, parse_cue_number,
 };
 use rscue_parser::ast::{self, AstArena};
@@ -103,12 +103,21 @@ pub trait Compiler {
     ) -> HirExprId;
 }
 
+/// An import available to an expression only when lexical lookup fails.
+#[derive(Clone, Debug)]
+struct InferredImport {
+    name: String,
+    path: String,
+    span: Span,
+}
+
 /// Default AST-to-HIR compiler parameterized statically over any [`ScopeResolver`].
 #[derive(Clone, Debug, Default)]
 pub struct CueCompiler<R: ScopeResolver = CueScopeResolver> {
     config: CompilerConfig,
     resolver: R,
     bindings: Bindings,
+    inferred: FxHashMap<FileId, Vec<InferredImport>>,
 }
 
 impl CueCompiler<CueScopeResolver> {
@@ -118,6 +127,7 @@ impl CueCompiler<CueScopeResolver> {
             config: CompilerConfig::default(),
             resolver: CueScopeResolver::new(),
             bindings: Bindings::default(),
+            inferred: FxHashMap::default(),
         }
     }
 
@@ -127,6 +137,7 @@ impl CueCompiler<CueScopeResolver> {
             config,
             resolver: CueScopeResolver::new(),
             bindings: Bindings::default(),
+            inferred: FxHashMap::default(),
         }
     }
 }
@@ -138,6 +149,7 @@ impl<R: ScopeResolver> CueCompiler<R> {
             config,
             resolver,
             bindings: Bindings::default(),
+            inferred: FxHashMap::default(),
         }
     }
 
@@ -146,6 +158,37 @@ impl<R: ScopeResolver> CueCompiler<R> {
     pub fn with_unused_checks(mut self, enabled: bool) -> Self {
         self.bindings.check_unused = enabled;
         self
+    }
+
+    /// Make a package available to unresolved names in the supplied expression's
+    /// file. No declaration is introduced into any other file or lexical scope.
+    pub fn infer_import(&mut self, name: &str, path: &str, span: Span) {
+        let imports = self.inferred.entry(span.file).or_default();
+        if !imports.iter().any(|imp| imp.name == name) {
+            imports.push(InferredImport {
+                name: name.to_owned(),
+                path: path.to_owned(),
+                span,
+            });
+        }
+    }
+
+    fn inferred_reference(
+        &self,
+        ctx: &LowerCtx<'_>,
+        name: StrId,
+        hir: &HirArena,
+    ) -> Option<ResolvedRef> {
+        let module = hir.module(ctx.module_id?);
+        let count = self.inferred.get(&module.file_id)?.len();
+        let imports = hir.imports(module.imports);
+        let start = imports.len() - count;
+        let index = imports[start..]
+            .iter()
+            .position(|imp| imp.alias_or_pkg_name == name)?;
+        Some(ResolvedRef::Import {
+            import_id: (module.imports.start.index() + start + index) as u32,
+        })
     }
 
     /// Returns the active [`CompilerConfig`].
@@ -611,7 +654,23 @@ impl<R: ScopeResolver> Compiler for CueCompiler<R> {
                     pending_import_decls.push((alias_or_pkg_name, spec.span));
                 }
             }
+            // Inferred imports follow source declarations, with no binding in
+            // the ordinary file scope. Fields and locals always win.
+            if let Some(inferred) = self.inferred.get(&pf.file.file_id) {
+                for imp in inferred {
+                    let path = hir.intern_str(&imp.path);
+                    import_refs.push(ImportRef {
+                        file_id: pf.file.file_id,
+                        alias_or_pkg_name: hir.intern_str(&imp.name),
+                        import_path: path,
+                        pkg_qualifier: None,
+                        raw_path: path,
+                        span: imp.span,
+                    });
+                }
+            }
             let imports_range = hir.alloc_imports(import_refs);
+            hir.module_mut(mod_id).imports = imports_range;
             for (idx, (ident_id, span)) in pending_import_decls.into_iter().enumerate() {
                 if !hir.str(ident_id).is_empty() {
                     let imp_raw_id = (imports_range.start.index() + idx) as u32;
@@ -660,9 +719,7 @@ impl<R: ScopeResolver> Compiler for CueCompiler<R> {
             }
 
             let mod_attrs_range = hir.alloc_attr_list(mod_attrs);
-            let module_mut = hir.module_mut(mod_id);
-            module_mut.attrs = mod_attrs_range;
-            module_mut.imports = imports_range;
+            hir.module_mut(mod_id).attrs = mod_attrs_range;
 
             self.bindings.finish(hir, diags);
             self.resolver.end_file();
@@ -1786,7 +1843,11 @@ impl<R: ScopeResolver> CueCompiler<R> {
                     return hir.alloc_expr(HirExpr::Error(ident.span));
                 }
 
-                if let Some(resolved) = self.resolver.resolve_ident(name_str, name_hir) {
+                if let Some(resolved) = self
+                    .resolver
+                    .resolve_ident(name_str, name_hir)
+                    .or_else(|| self.inferred_reference(ctx, name_hir, hir))
+                {
                     match resolved {
                         ResolvedRef::Import { import_id } if self.bindings.check_unused => {
                             self.bindings

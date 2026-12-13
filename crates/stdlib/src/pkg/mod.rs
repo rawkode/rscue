@@ -25,9 +25,11 @@ pub mod tool;
 pub mod universe;
 pub mod uuid_pkg;
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
-use crate::traits::{DefaultStdlibRegistry, StdlibPackage};
+use rustc_hash::FxHashMap;
+
+use crate::traits::{DefaultStdlibRegistry, StdlibPackage, StdlibRegistry};
 
 macro_rules! register_lazy {
     ($registry:expr, $path:expr, $builder:path) => {
@@ -42,7 +44,11 @@ pub fn register_all_packages(registry: &mut DefaultStdlibRegistry) {
     register_lazy!(registry, "list", list::build_package);
     register_lazy!(registry, "struct", struct_pkg::build_package);
     register_lazy!(registry, "encoding/json", encoding_json::build_package);
-    register_lazy!(registry, "encoding/openapi", encoding_openapi::build_package);
+    register_lazy!(
+        registry,
+        "encoding/openapi",
+        encoding_openapi::build_package
+    );
     register_lazy!(registry, "encoding/toml", encoding_toml::build_package);
     register_lazy!(registry, "encoding/yaml", encoding_yaml::build_package);
     register_lazy!(registry, "regexp", regexp::build_package);
@@ -65,4 +71,27 @@ pub fn register_all_packages(registry: &mut DefaultStdlibRegistry) {
     register_lazy!(registry, "html", html::build_package);
     register_lazy!(registry, "text/tabwriter", text_tabwriter::build_package);
     register_lazy!(registry, "text/template", text_template::build_package);
+}
+
+/// Resolve the final path component of a builtin package when it uniquely
+/// identifies a package in the default registry, including CUE tool schemas.
+pub fn package_by_name(name: &str) -> Option<&'static str> {
+    static BY_NAME: LazyLock<FxHashMap<&'static str, Option<&'static str>>> = LazyLock::new(|| {
+        let mut paths = FxHashMap::default();
+        for path in DefaultStdlibRegistry::shared()
+            .package_paths()
+            .into_iter()
+            .chain(tool::PACKAGES.iter().map(|&(path, _)| path))
+            .filter(|p| !p.is_empty())
+        {
+            let name = path.rsplit('/').next().unwrap();
+            paths
+                .entry(name)
+                .and_modify(|p| *p = None)
+                .or_insert(Some(path));
+        }
+        paths
+    });
+
+    BY_NAME.get(name).copied().flatten()
 }

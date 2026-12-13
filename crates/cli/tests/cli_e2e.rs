@@ -1348,3 +1348,38 @@ fn selected_fields_and_indices_keep_their_path_and_declaration() {
     assert!(out.status.success());
     assert_eq!(out.stdout, b"_|_ // s.1: conflicting values 3 and 2\n");
 }
+
+#[test]
+fn expressions_infer_unique_builtins_after_resolving_fields() {
+    let dir = FixtureDir::new("implicit-imports");
+    dir.write("a.cue", "x: [1, 2]\njson: {Marshal: \"local\"}\n");
+    for (expr, want) in [
+        ("json.Marshal", "\"local\"\n"),
+        ("bits.Len(9)", "4\n"),
+        ("list.Sum(x)", "3\n"),
+        ("file.Read.$id", "\"tool/file.Read\"\n"),
+        (r#"({list: {Sum: 2}, y: list.Sum}).y"#, "2\n"),
+    ] {
+        let result = run_rscue(dir.path(), &["export", "-e", expr, "a.cue"]);
+        assert!(result.status.success(), "{expr}: {result:?}");
+        assert_eq!(result.stdout, want.as_bytes(), "{expr}");
+    }
+    let yaml = run_rscue(
+        dir.path(),
+        &[
+            "export",
+            "--out",
+            "text",
+            "-e",
+            "yaml.MarshalStream(x)",
+            "a.cue",
+        ],
+    );
+    assert_eq!(yaml.stdout, b"1\n---\n2\n\n", "{yaml:?}");
+
+    // Inference is scoped to the expression, even with the same name in a file.
+    dir.write("bad.cue", "x: list.Sum([1, 2])\n");
+    let bad = run_rscue(dir.path(), &["export", "-e", "list.Sum([4])", "bad.cue"]);
+    assert!(!bad.status.success(), "{bad:?}");
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("reference \"list\" not found"));
+}

@@ -364,104 +364,38 @@ impl CueEvaluator {
         fs: &impl FileSystem,
         options: &EvalOptions,
     ) -> Result<(), EvalError> {
-        let linked = builtins::link(loaded, source_map);
         self.prepare(
-            &linked,
+            loaded,
             source_map,
             diags,
             fs,
             options,
             options.expression.as_slice(),
-            &linked.roots,
+            &loaded.roots,
         )?;
         Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn prepare(
+    fn prepare<'a>(
         &self,
-        loaded: &LoadResult,
+        loaded: &'a LoadResult,
         source_map: &mut InMemorySourceMap,
         diags: &mut VecDiagnosticSink,
         fs: &impl FileSystem,
         options: &EvalOptions,
         expressions: &[String],
         expression_roots: &[usize],
-    ) -> Result<Program, EvalError> {
+    ) -> Result<(std::borrow::Cow<'a, LoadResult>, Program), EvalError> {
         if loaded.packages.is_empty() || loaded.roots.is_empty() {
             return Err(EvalError::MissingPackage(
                 "no CUE packages loaded".to_string(),
             ));
         }
 
-        // Parse every unique FileId once (in parallel for large multi-package loads).
-        let mut unique_file_ids = Vec::new();
-        let mut seen_file_ids: FxHashSet<FileId> = FxHashSet::default();
-        // v0.18 stabilized aliasv2 and explicitopen at the same time.
-        // Determine the dialect once per module before parallel parsing.
-        let mut version_cache = FxHashMap::default();
-        let mut legacy = Vec::with_capacity(loaded.packages.len());
-        for pkg in &loaded.packages {
-            let allow_legacy = determine_allow_embedding_siblings(
-                pkg.module_root.as_deref(),
-                options,
-                fs,
-                &CueModFileParser,
-                &mut version_cache,
-            );
-            legacy.push(allow_legacy);
-            // For a library caller with no version policy the parser still
-            // accepts both generations of syntax. An explicit older version
-            // needs the file's experiment opt-in for postfix syntax.
-            let unrestricted = pkg.module_root.is_none()
-                && options.language_version_override.is_none()
-                && options.fallback_language_version.is_none();
-            let config = ParserConfig {
-                allow_prefix_alias: allow_legacy,
-                allow_postfix_alias: !allow_legacy || unrestricted,
-                allow_postfix_ellipsis: !allow_legacy || unrestricted,
-                ..ParserConfig::default()
-            };
-            for lf in &pkg.files {
-                if seen_file_ids.insert(lf.file_id) {
-                    unique_file_ids.push((lf.file_id, config));
-                }
-            }
-        }
-        let mut parsed_files_by_id: FxHashMap<FileId, _> =
-            FxHashMap::with_capacity_and_hasher(unique_file_ids.len() + 1, Default::default());
-        if loaded.roots.len() >= PARALLEL_ROOTS_MIN
-            && unique_file_ids.len() >= PARALLEL_PARSE_MIN_FILES
-        {
-            let parsed_batch: Vec<_> = unique_file_ids
-                .par_iter()
-                .map(|&(fid, config)| {
-                    let src = source_map
-                        .get_file(fid)
-                        .map(|sf| sf.source())
-                        .unwrap_or("");
-                    let mut local_diags = VecDiagnosticSink::new();
-                    let parsed = parse_file_with_config(fid, src, config, &mut local_diags);
-                    (fid, parsed, local_diags.into_diagnostics())
-                })
-                .collect();
-            for (fid, parsed, local_diags) in parsed_batch {
-                parsed_files_by_id.insert(fid, parsed);
-                for diag in local_diags {
-                    diags.emit(diag);
-                }
-            }
-        } else {
-            for (fid, config) in unique_file_ids {
-                let src = source_map
-                    .get_file(fid)
-                    .map(|sf| sf.source())
-                    .unwrap_or("");
-                parsed_files_by_id.insert(fid, parse_file_with_config(fid, src, config, diags));
-            }
-        }
-
-        tags::validate(&options.tags, loaded, &parsed_files_by_id)?;
+        let mut compiler = CueCompiler::new().with_unused_checks(options.check_unused);
+        let mut parsed_files_by_id: FxHashMap<FileId, _> = FxHashMap::default();
+        let mut schemas = Vec::new();
 
         // Selectors are package-local hidden fields. Parse each selector once,
         // then lower it in the lexical scope of each requested package.
@@ -498,14 +432,80 @@ impl CueEvaluator {
             let label = format!("{prefix}{index}");
             let src = format!("{label}: ({expression})\n");
             let id = source_map.add_file("<eval-expr>", src.clone());
-            parsed_files_by_id.insert(id, parse_file(id, &src, diags));
+            let parsed = parse_file(id, &src, diags);
+            builtins::infer(&mut compiler, &parsed.1, &mut schemas);
+            parsed_files_by_id.insert(id, parsed);
             selectors.push((label, id));
         }
+        let linked = builtins::link(loaded, source_map, &schemas, expression_roots);
+        let loaded = linked.as_ref();
+
+        // Parse every unique FileId once (in parallel for large multi-package loads).
+        let mut unique_file_ids = Vec::new();
+        let mut seen_file_ids: FxHashSet<FileId> = FxHashSet::default();
+        // v0.18 stabilized aliasv2 and explicitopen at the same time.
+        // Determine the dialect once per module before parallel parsing.
+        let mut version_cache = FxHashMap::default();
+        let mut legacy = Vec::with_capacity(loaded.packages.len());
+        for pkg in &loaded.packages {
+            let allow_legacy = determine_allow_embedding_siblings(
+                pkg.module_root.as_deref(),
+                options,
+                fs,
+                &CueModFileParser,
+                &mut version_cache,
+            );
+            legacy.push(allow_legacy);
+            // For a library caller with no version policy the parser still
+            // accepts both generations of syntax. An explicit older version
+            // needs the file's experiment opt-in for postfix syntax.
+            let unrestricted = pkg.module_root.is_none()
+                && options.language_version_override.is_none()
+                && options.fallback_language_version.is_none();
+            let config = ParserConfig {
+                allow_prefix_alias: allow_legacy,
+                allow_postfix_alias: !allow_legacy || unrestricted,
+                allow_postfix_ellipsis: !allow_legacy || unrestricted,
+                ..ParserConfig::default()
+            };
+            for lf in &pkg.files {
+                if seen_file_ids.insert(lf.file_id) {
+                    unique_file_ids.push((lf.file_id, config));
+                }
+            }
+        }
+        parsed_files_by_id.reserve(unique_file_ids.len());
+        if loaded.roots.len() >= PARALLEL_ROOTS_MIN
+            && unique_file_ids.len() >= PARALLEL_PARSE_MIN_FILES
+        {
+            let parsed_batch: Vec<_> = unique_file_ids
+                .par_iter()
+                .map(|&(fid, config)| {
+                    let src = source_map.get_file(fid).map(|sf| sf.source()).unwrap_or("");
+                    let mut local_diags = VecDiagnosticSink::new();
+                    let parsed = parse_file_with_config(fid, src, config, &mut local_diags);
+                    (fid, parsed, local_diags.into_diagnostics())
+                })
+                .collect();
+            for (fid, parsed, local_diags) in parsed_batch {
+                parsed_files_by_id.insert(fid, parsed);
+                for diag in local_diags {
+                    diags.emit(diag);
+                }
+            }
+        } else {
+            for (fid, config) in unique_file_ids {
+                let src = source_map.get_file(fid).map(|sf| sf.source()).unwrap_or("");
+                parsed_files_by_id.insert(fid, parse_file_with_config(fid, src, config, diags));
+            }
+        }
+
+        tags::validate(&options.tags, loaded, &parsed_files_by_id)?;
+
         let roots: FxHashSet<_> = expression_roots.iter().copied().collect();
 
         // Compile all loaded packages into one shared HirArena with distinct PkgIds
         let mut hir = HirArena::new();
-        let mut compiler = CueCompiler::new().with_unused_checks(options.check_unused);
         let mut compiled_pkgs = Vec::with_capacity(loaded.packages.len());
 
         for (idx, (lpkg, allow_siblings)) in loaded.packages.iter().zip(legacy).enumerate() {
@@ -539,11 +539,11 @@ impl CueEvaluator {
             std::mem::forget(parsed_files_by_id);
         }
 
-        Ok(Program {
+        Ok((linked, Program {
             hir,
             packages: compiled_pkgs,
             selectors: selectors.into_iter().map(|(label, _)| label).collect(),
-        })
+        }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -557,13 +557,7 @@ impl CueEvaluator {
         expressions: &[String],
         expression_roots: &[usize],
     ) -> Result<EvalOutput, EvalError> {
-        let linked = builtins::link(loaded, &mut source_map);
-        let loaded = linked.as_ref();
-        let Program {
-            mut hir,
-            packages: compiled_pkgs,
-            selectors,
-        } = self.prepare(
+        let (linked, program) = self.prepare(
             loaded,
             &mut source_map,
             &mut diags,
@@ -572,6 +566,12 @@ impl CueEvaluator {
             expressions,
             expression_roots,
         )?;
+        let loaded = linked.as_ref();
+        let Program {
+            mut hir,
+            packages: compiled_pkgs,
+            selectors,
+        } = program;
         let total_source_bytes: usize = loaded
             .packages
             .iter()

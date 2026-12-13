@@ -32,9 +32,8 @@ impl CueEvaluator {
         let mut options = options.clone();
         options.skip_teardown = false;
         let mut diagnostics = VecDiagnosticSink::new();
-        let loaded = builtins::link(loaded, source_map);
-        let program = self.prepare(
-            &loaded,
+        let (loaded, program) = self.prepare(
+            loaded,
             source_map,
             &mut diagnostics,
             fs,

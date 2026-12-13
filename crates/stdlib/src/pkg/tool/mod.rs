@@ -3,14 +3,18 @@
 //! CUE Authors, Apache License 2.0). Retain the leading blank line in each
 //! descriptor so source locations match CUE. There are no task runners here.
 
+/// Import paths and embedded CUE definitions for source-backed builtins.
+pub const PACKAGES: &[(&str, &str)] = &[
+    ("tool/cli", include_str!("cli.cue")),
+    ("tool/exec", include_str!("exec.cue")),
+    ("tool/file", include_str!("file.cue")),
+    ("tool/http", include_str!("http.cue")),
+    ("tool/os", include_str!("os.cue")),
+];
+
 /// A source-backed builtin is compiled and scoped like any other CUE package.
 pub fn source(path: &str) -> Option<&'static str> {
-    Some(match path {
-        "tool/cli" => include_str!("cli.cue"),
-        "tool/exec" => include_str!("exec.cue"),
-        "tool/file" => include_str!("file.cue"),
-        "tool/http" => include_str!("http.cue"),
-        "tool/os" => include_str!("os.cue"),
-        _ => return None,
-    })
+    PACKAGES
+        .iter()
+        .find_map(|&(p, source)| (p == path).then_some(source))
 }
