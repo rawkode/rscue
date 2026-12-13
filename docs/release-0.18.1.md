@@ -1,6 +1,10 @@
-# rscue 0.18.1 release notes
+# rscue 0.18.1-rc.1 release notes
 
 This candidate targets CUE v0.18.0 and requires Rust 1.100 or newer.
+This prerelease pins all internal crates to the same revision. Stable
+`^0.18.0` requirements exclude it. Keep breaking changes on a prerelease
+line until a compatible release or a new minor version is available.
+
 The project tracks the CUE minor version in the Rust version number.
 **This upgrade includes source-breaking Rust API changes.** Keep the
 workspace crates at the same version when migrating. See the checklist below.
