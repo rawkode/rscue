@@ -3,8 +3,9 @@
 //! default, a missing optional field, or even an empty list in a helper field.
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::sync::Arc;
 
-use rscue_core::{LabelId, Span};
+use rscue_core::{BottomKind, LabelId, Span};
 use rscue_hir::{
     self as hir, HirArena, HirClause, HirComprehensionId, HirExpr, HirExprId, HirStructId,
     HirVisitor, ResolvedRef,
@@ -13,8 +14,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use super::{
-    ConjunctSource, EnvId, EvalArena, PendingComp, SlotSource, VertexId, VertexValue,
-    walk_env_depth,
+    BottomPayload, ConjunctSource, EngineState, EnvId, EvalArena, EvalState, FieldConstraint,
+    PendingComp, SlotSource, StructData, VertexId, VertexValue, walk_env_depth,
 };
 
 type Order = SmallVec<[usize; 4]>;
@@ -243,5 +244,133 @@ impl HirVisitor for Reads<'_> {
         if let Some(fb) = &comp.fallback {
             self.visit_expr(hir, fb.body);
         }
+    }
+}
+
+// A later comprehension can reopen a previously evaluated field. Keep its
+// original field set until expansion is complete. Only retain an Arc when
+// the receiver or its parent can still acquire new conjuncts.
+pub(super) struct Observation {
+    fields: Arc<StructData>,
+    source: Read,
+    span: Span,
+}
+
+#[derive(Clone, Copy)]
+enum Read {
+    Iteration,
+    Length,
+    ElementLength,
+}
+
+impl<R> EngineState<'_, R> {
+    fn may_grow(&self, subject: VertexId) -> bool {
+        let v = self.arena.vertex(subject);
+        v.state == EvalState::StructExpanding
+            || v.conjuncts.iter().any(|c| {
+                self.arena
+                    .env(c.env)
+                    .vertex
+                    .is_some_and(|p| self.arena.vertex(p).state == EvalState::StructExpanding)
+            })
+    }
+
+    pub(crate) fn observe_iteration(
+        &mut self,
+        subject: VertexId,
+        fields: &Arc<StructData>,
+        span: Span,
+    ) {
+        if self.may_grow(subject) {
+            self.observed_fields
+                .entry(subject)
+                .or_insert_with(|| Observation {
+                    fields: Arc::clone(fields),
+                    source: Read::Iteration,
+                    span,
+                });
+        }
+    }
+
+    pub(crate) fn observe_length(&mut self, subject: VertexId, env: EnvId, span: Span) {
+        let VertexValue::Struct(fields) = &self.arena.vertex(subject).value else {
+            return;
+        };
+        if !self.may_grow(subject) {
+            return;
+        }
+        let mut current = Some(env);
+        let mut source = Read::Length;
+        while let Some(e) = current {
+            let frame = self.arena.env(e);
+            if frame
+                .lets
+                .iter()
+                .any(|(_, s)| matches!(s, SlotSource::Vertex(v) if *v == subject))
+            {
+                source = Read::ElementLength;
+                break;
+            }
+            current = frame.parent;
+        }
+        self.observed_fields
+            .entry(subject)
+            .or_insert_with(|| Observation {
+                fields: Arc::clone(fields),
+                source,
+                span,
+            });
+    }
+}
+
+impl Observation {
+    pub(super) fn check<R>(
+        &self,
+        st: &Arc<StructData>,
+        state: &EngineState<'_, R>,
+    ) -> Option<BottomPayload> {
+        if Arc::ptr_eq(st, &self.fields) {
+            return None;
+        }
+        for field in &st.fields {
+            if !field.label.is_regular()
+                || field.constraint != FieldConstraint::None
+                || self
+                    .fields
+                    .get_field(field.label)
+                    .is_some_and(|before| before.constraint == FieldConstraint::None)
+            {
+                continue;
+            }
+            // Statically declared fields are known before the iterator runs.
+            // A late dynamic key adds a genuinely new field to the domain.
+            let dynamic = st
+                .dynamic_fields
+                .iter()
+                .any(|df| df.resolved_vertex == Some(field.value));
+            let label = state.hir.label(field.label);
+            let reason = match self.source {
+                Read::Iteration if !dynamic => continue,
+                Read::Length | Read::ElementLength
+                    if !dynamic
+                        && (matches!(self.source, Read::Length)
+                            || self.fields.get_field(field.label).is_some()) =>
+                {
+                    return Some(BottomPayload::new(
+                        BottomKind::Cycle,
+                        format!("cyclic reference to field {label}"),
+                        self.span,
+                    ));
+                }
+                Read::Iteration => "iterated over by comprehension",
+                Read::Length | Read::ElementLength => "referenced",
+            };
+            return Some(BottomPayload::new(
+                BottomKind::EvalError,
+                format!("adding field {label} not allowed as field set was already {reason}"),
+                state.arena.vertex(field.value).span,
+            ));
+        }
+        None
     }
 }

@@ -678,3 +678,57 @@ fn comprehension_clauses_reject_incompatible_types_before_becoming_concrete() {
     }
     assert!(evaluate("a: bool, for x in a {v: x}").has_errors());
 }
+
+#[test]
+fn comprehensions_may_refine_observed_fields_without_adding_keys() {
+    let sources = [
+        (
+            "a: {x: 1, for k, v in a {(k+\"q\"): v}}",
+            "adding field xq not allowed",
+        ),
+        (
+            r#"repos: cue: trybot: true
+           for n, r in repos if r.trybot {repos: "\(n)-trybot": trybot:false}"#,
+            "field set was already iterated over",
+        ),
+        (
+            "a: {x: {y: 1}, for k,v in a if len(v)>0 {(k): {z: 1}}}",
+            "field set was already referenced",
+        ),
+    ];
+    for (source, expected) in sources {
+        let result = evaluate(source);
+        let errors = result.value.collect_errors();
+        assert!(
+            errors.iter().any(|e| e.message.contains(expected)),
+            "{source} {errors:?}"
+        );
+    }
+    assert_eq!(
+        export("a: {x: 1, for k, v in a {(k):v}}"),
+        json!({"a":{"x":1}})
+    );
+    assert_eq!(
+        export("a: {x: int, for k, v in a {(k):1}}"),
+        json!({"a":{"x":1}})
+    );
+    assert_eq!(
+        export("a: {x: {y: 1}, for k, v in a {let next = v.y + 1, (k): z: next}}"),
+        json!({"a":{"x":{"y":1,"z":2}}})
+    );
+}
+
+#[test]
+fn missing_required_labels_do_not_contribute_values_or_length() {
+    assert_eq!(
+        export("_a: {x!:int,y?:bool,z:3}, n:len(_a)"),
+        json!({"n":1})
+    );
+    let result = evaluate("a: {x!:int, for v in a {x: {z:1}}}");
+    assert!(!result.has_errors(), "{:?}", result.value.collect_errors());
+    assert!(export_json(&result.value).is_err());
+    assert_eq!(
+        export("a: {x!: int, x:1}, b:[for v in a {v}], n:len(a)"),
+        json!({"a":{"x":1},"b":[1],"n":1})
+    );
+}

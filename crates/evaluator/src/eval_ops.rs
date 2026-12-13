@@ -2610,6 +2610,31 @@ where
             }
         }
         _ => {
+            if sym == UniverseSymbol::Len
+                && let [subject] = arg_vids
+            {
+                state.observe_length(*subject, env, span);
+                // Avoid building an owned view of every child (including the
+                // active field itself) just to count visible fields or items.
+                let count =
+                    match unwrap_default_val(&state.arena.vertex(*subject).value, &state.arena) {
+                        VertexValue::Struct(st) if st.embedded_scalar.is_none() => Some(
+                            st.fields
+                                .iter()
+                                .filter(|f| {
+                                    f.label.is_regular() && f.constraint == FieldConstraint::None
+                                })
+                                .count(),
+                        ),
+                        VertexValue::List(list) => Some(list.elems.len()),
+                        _ => None,
+                    };
+                if let Some(count) = count {
+                    return state
+                        .arena
+                        .alloc_val(VertexValue::int(CueInt::from(count as u64)), span);
+                }
+            }
             let Some(builtin) = state.stdlib.lookup_builtin("", sym.canonical_name()) else {
                 return state.arena.alloc_val(
                     VertexValue::bottom(
@@ -4052,6 +4077,19 @@ where
                     Ok(())
                 }
                 VertexValue::Struct(st) => {
+                    if let Some(required) = st.fields.iter().find(|slot| {
+                        slot.label.is_regular() && slot.constraint == FieldConstraint::Required
+                    }) {
+                        return Err(BottomPayload::new(
+                            BottomKind::Incomplete,
+                            format!(
+                                "missing required field in for comprehension: {}",
+                                state.hir.label(required.label)
+                            ),
+                            span,
+                        ));
+                    }
+                    state.observe_iteration(src_vid, &st, span);
                     for slot in &st.fields {
                         if !slot.label.is_regular() || slot.constraint == FieldConstraint::Optional
                         {

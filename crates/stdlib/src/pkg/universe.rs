@@ -3,7 +3,6 @@
 use rscue_core::num::{CueInt, CueNumericOps, NumericOps};
 use rscue_core::value::{
     BottomKind, DisjunctionVariant, MaterializedValue, ValidatorError, ValueKind, ValueView,
-    ValueViewExt,
 };
 
 use crate::helpers::{
@@ -46,9 +45,9 @@ fn builtin_len(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorEr
             v.list_len() as i128,
         )))),
         ValueKind::Struct => {
-            let count = v
-                .iter_fields()
-                .filter(|(info, _)| info.is_exported_data())
+            let count = (0..v.struct_len())
+                .filter_map(|i| v.struct_field_ref(i))
+                .filter(|(info, _)| info.is_exported_data() && !info.is_required)
                 .count();
             Ok(MaterializedValue::Int(Some(CueInt::Small(count as i128))))
         }

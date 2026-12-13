@@ -100,6 +100,7 @@ pub struct EngineState<'hir, R> {
     pub diagnostics: Vec<Diagnostic>,
     pub active_expand: SmallVec<[VertexId; 8]>,
     pub(crate) active_disjunctions: SmallVec<[HirExprId; 4]>,
+    observed_fields: FxHashMap<VertexId, comprehensions::Observation>,
     pub(crate) inline_selections: SmallVec<[InlineSelection; 4]>,
     pub(crate) deferred_references: SmallVec<[(VertexId, VertexId); 4]>,
     pub eval_depth: usize,
@@ -226,6 +227,7 @@ impl<'hir, R: StdlibRegistry>
                 diagnostics: Vec::new(),
                 active_expand: SmallVec::new(),
                 active_disjunctions: SmallVec::new(),
+                observed_fields: FxHashMap::default(),
                 inline_selections: SmallVec::new(),
                 deferred_references: SmallVec::new(),
                 eval_depth: 0,
@@ -293,6 +295,7 @@ impl<'hir, R: StdlibRegistry>
                 diagnostics: snapshot.diagnostics.clone(),
                 active_expand: SmallVec::new(),
                 active_disjunctions: SmallVec::new(),
+                observed_fields: FxHashMap::default(),
                 inline_selections: SmallVec::new(),
                 deferred_references: SmallVec::new(),
                 eval_depth: 0,
@@ -3113,6 +3116,20 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                 }
                 let before_r = recipes.len();
                 let before_e = extra_vals.len();
+                // An identity comprehension can reinforce the existing slot
+                // with exactly that slot's value. It supplies no new constraint.
+                if let HirExpr::Ref {
+                    reference: ResolvedRef::Let { depth, slot },
+                    ..
+                } = *state.hir.expr(*eid)
+                    && let Some(binding) = walk_env_depth(c.env, depth, &state.arena)
+                    && state.arena.env(binding).kind == ScopeKind::ComprehensionClause
+                    && state.arena.env(binding).lets.iter().any(|(s, v)| {
+                        *s == slot && matches!(v, SlotSource::Vertex(input) if *input==id)
+                    })
+                {
+                    continue;
+                }
                 let unwrapped = try_collect_struct_recipes(
                     *eid,
                     c.env,
@@ -5665,6 +5682,16 @@ fn expand_struct<R, B, C, CD, DR>(
         vm.value = norm;
         vm.state = EvalState::Evaluated;
         vm.mat_flags = 0;
+        return;
+    }
+
+    if let Some(observation) = state.observed_fields.get(&target_vid)
+        && let VertexValue::Struct(st) = &state.arena.vertex(target_vid).value
+        && let Some(error) = observation.check(st, state)
+    {
+        let target = state.arena.vertex_mut(target_vid);
+        target.value = VertexValue::Bottom(error);
+        target.state = EvalState::Evaluated;
         return;
     }
 
