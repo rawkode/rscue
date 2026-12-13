@@ -51,26 +51,56 @@ fn assert_scenario_export_parity<S: PerfScenario>(
     }
 }
 
-fn measure_eval_curve_median<S: PerfScenario>(
+// Compare orders under the same scheduler load. A CLI or Go benchmark
+// between two evaluator runs can otherwise dominate the measured ratio.
+// Rotate the first variant each round and check the warmup as well.
+fn measure_eval_curves<S: PerfScenario, const N: usize>(
     runner: &RscueEvalRunner,
-    scenario: &S,
+    scenarios: &[S; N],
     depths: &[usize],
     timeout: Duration,
-) -> Vec<ScalingMeasurement> {
-    depths
-        .iter()
-        .map(|&d| {
-            // The last point is also compared across declaration orders.
-            // Cover more scheduler slices for short release measurements.
-            let samples = if !cfg!(debug_assertions) && Some(&d) == depths.last() {
-                11
-            } else {
-                3
-            };
-            measure_depth_median(runner, scenario, d, timeout, 1, samples)
-                .expect("RscueEvalRunner measurement should execute")
-        })
-        .collect()
+) -> [Vec<ScalingMeasurement>; N] {
+    let mut curves = std::array::from_fn(|_| Vec::with_capacity(depths.len()));
+    for &depth in depths {
+        let samples = match (Some(&depth) == depths.last(), cfg!(debug_assertions)) {
+            (true, false) => 11,
+            (true, true) if N > 1 => 7,
+            _ => 3,
+        };
+        let mut runs: [Vec<_>; N] = std::array::from_fn(|_| Vec::with_capacity(samples));
+        for round in 0..=samples {
+            for offset in 0..N {
+                let index = (round + offset) % N;
+                let scenario = &scenarios[index];
+                let m = runner
+                    .measure_depth(scenario, depth, timeout)
+                    .expect("RscueEvalRunner measurement should execute");
+                assert_eq!(
+                    m.passed,
+                    scenario.expect_success(),
+                    "{} d={} unexpected status (timed_out={}, reason={:?})",
+                    scenario.id(),
+                    m.depth,
+                    m.timed_out,
+                    m.failure_reason
+                );
+                assert!(
+                    !m.timed_out,
+                    "{} d={} timed out on rscue-evaluator",
+                    scenario.id(),
+                    m.depth
+                );
+                if round > 0 {
+                    runs[index].push(m);
+                }
+            }
+        }
+        for (curve, mut runs) in curves.iter_mut().zip(runs) {
+            runs.sort_by(|a, b| a.elapsed_ms.total_cmp(&b.elapsed_ms));
+            curve.push(runs.swap_remove(samples / 2));
+        }
+    }
+    curves
 }
 
 fn assert_near_linear_curve<S: PerfScenario, R: ScalingRunner>(
@@ -84,24 +114,6 @@ fn assert_near_linear_curve<S: PerfScenario, R: ScalingRunner>(
         "expected >= 2 depths for {}",
         scenario.id()
     );
-    for m in eval_curve {
-        assert_eq!(
-            m.passed,
-            scenario.expect_success(),
-            "{} d={} unexpected status (timed_out={}, reason={:?})",
-            scenario.id(),
-            m.depth,
-            m.timed_out,
-            m.failure_reason
-        );
-        assert!(
-            !m.timed_out,
-            "{} d={} timed out on rscue-evaluator",
-            scenario.id(),
-            m.depth
-        );
-    }
-
     if let Some(cli) = cli_curve {
         for m in cli {
             assert_eq!(
@@ -166,13 +178,13 @@ fn assert_near_linear_curve<S: PerfScenario, R: ScalingRunner>(
     }
 }
 
-fn run_and_check_scenario<S: PerfScenario>(
-    scenario: &S,
+fn run_and_check_scenarios<S: PerfScenario, const N: usize>(
+    scenarios: [S; N],
     depths: &[usize],
     eval_runner: &RscueEvalRunner,
     bin_runner: Option<&RscueBinaryRunner>,
     oracle: Option<&GoCueOracle>,
-) -> Vec<ScalingMeasurement> {
+) -> [f64; N] {
     let eval_timeout = if cfg!(debug_assertions) {
         Duration::from_secs(30)
     } else {
@@ -181,33 +193,35 @@ fn run_and_check_scenario<S: PerfScenario>(
     let cli_timeout = Duration::from_secs(10);
     let go_timeout = Duration::from_millis(1500);
 
-    let eval_curve = measure_eval_curve_median(eval_runner, scenario, depths, eval_timeout);
-    let cli_curve = bin_runner.map(|cli| {
-        depths
-            .iter()
-            .map(|&d| {
-                measure_depth_median(cli, scenario, d, cli_timeout, 1, 3)
-                    .expect("RscueBinaryRunner measurement should execute")
-            })
-            .collect::<Vec<_>>()
-    });
-    let go_curve = oracle.map(|go| {
-        measure_curve_with_cutoff(go, scenario, depths, go_timeout)
-            .expect("GoCueOracle curve should execute")
-    });
+    let curves = measure_eval_curves(eval_runner, &scenarios, depths, eval_timeout);
+    for (scenario, eval_curve) in scenarios.iter().zip(&curves) {
+        let cli_curve = bin_runner.map(|cli| {
+            depths
+                .iter()
+                .map(|&d| {
+                    measure_depth_median(cli, scenario, d, cli_timeout, 1, 3)
+                        .expect("RscueBinaryRunner measurement should execute")
+                })
+                .collect::<Vec<_>>()
+        });
+        let go_curve = oracle.map(|go| {
+            measure_curve_with_cutoff(go, scenario, depths, go_timeout)
+                .expect("GoCueOracle curve should execute")
+        });
 
-    eprintln!(
-        "\n{}",
-        format_scaling_table(
-            scenario.id(),
-            &eval_curve,
-            cli_curve.as_deref(),
-            go_curve.as_deref(),
-        )
-    );
+        eprintln!(
+            "\n{}",
+            format_scaling_table(
+                scenario.id(),
+                eval_curve,
+                cli_curve.as_deref(),
+                go_curve.as_deref(),
+            )
+        );
 
-    assert_near_linear_curve(eval_runner, scenario, &eval_curve, cli_curve.as_deref());
-    eval_curve
+        assert_near_linear_curve(eval_runner, scenario, eval_curve, cli_curve.as_deref());
+    }
+    curves.map(|curve| curve.last().unwrap().elapsed_ms)
 }
 
 #[test]
@@ -234,22 +248,22 @@ fn run_all_scaling_curves() {
     let oracle = go_oracle.bin_path().exists().then_some(&go_oracle);
 
     // #4512: fan-in (4..40), embedded (4..40), union (4..30)
-    run_and_check_scenario(
-        &Issue4512FanInScenario,
+    run_and_check_scenarios(
+        [Issue4512FanInScenario],
         ISSUE_4512_CHAIN_DEPTHS,
         &eval_runner,
         bin_runner.as_ref(),
         oracle,
     );
-    run_and_check_scenario(
-        &Issue4512EmbeddedScenario,
+    run_and_check_scenarios(
+        [Issue4512EmbeddedScenario],
         ISSUE_4512_CHAIN_DEPTHS,
         &eval_runner,
         bin_runner.as_ref(),
         oracle,
     );
-    run_and_check_scenario(
-        &Issue4512UnionScenario,
+    run_and_check_scenarios(
+        [Issue4512UnionScenario],
         ISSUE_4512_UNION_DEPTHS,
         &eval_runner,
         bin_runner.as_ref(),
@@ -257,23 +271,16 @@ fn run_all_scaling_curves() {
     );
 
     // #4513: forward vs reverse order (8..50)
-    let fwd_4513 = run_and_check_scenario(
-        &Issue4513OrderScenario::forward(),
+    let [fwd_d50, rev_d50] = run_and_check_scenarios(
+        [
+            Issue4513OrderScenario::forward(),
+            Issue4513OrderScenario::reverse(),
+        ],
         ISSUE_4513_ORDER_DEPTHS,
         &eval_runner,
         bin_runner.as_ref(),
         oracle,
     );
-    let rev_4513 = run_and_check_scenario(
-        &Issue4513OrderScenario::reverse(),
-        ISSUE_4513_ORDER_DEPTHS,
-        &eval_runner,
-        bin_runner.as_ref(),
-        oracle,
-    );
-
-    let fwd_d50 = fwd_4513.last().unwrap().elapsed_ms;
-    let rev_d50 = rev_4513.last().unwrap().elapsed_ms;
     let order_floor = if cfg!(debug_assertions) { 3.0 } else { 0.5 };
     let order_ratio = fwd_d50 / rev_d50.max(order_floor);
     assert!(
@@ -282,31 +289,17 @@ fn run_all_scaling_curves() {
     );
 
     // #4540: inline, inline-rev, named control (4..100)
-    let inline_4540 = run_and_check_scenario(
-        &Issue4540InlineUnionScenario::inline(),
+    let [inline_d100, inline_rev_d100, named_d100] = run_and_check_scenarios(
+        [
+            Issue4540InlineUnionScenario::inline(),
+            Issue4540InlineUnionScenario::inline_reversed(),
+            Issue4540InlineUnionScenario::named(),
+        ],
         ISSUE_4540_DEPTHS,
         &eval_runner,
         bin_runner.as_ref(),
         oracle,
     );
-    let inline_rev_4540 = run_and_check_scenario(
-        &Issue4540InlineUnionScenario::inline_reversed(),
-        ISSUE_4540_DEPTHS,
-        &eval_runner,
-        bin_runner.as_ref(),
-        oracle,
-    );
-    let named_4540 = run_and_check_scenario(
-        &Issue4540InlineUnionScenario::named(),
-        ISSUE_4540_DEPTHS,
-        &eval_runner,
-        bin_runner.as_ref(),
-        oracle,
-    );
-
-    let inline_d100 = inline_4540.last().unwrap().elapsed_ms;
-    let inline_rev_d100 = inline_rev_4540.last().unwrap().elapsed_ms;
-    let named_d100 = named_4540.last().unwrap().elapsed_ms;
     let floor_4540 = if cfg!(debug_assertions) { 3.0 } else { 0.5 };
     assert!(
         inline_d100 / named_d100.max(floor_4540) <= 4.0,
