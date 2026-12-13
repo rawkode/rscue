@@ -2129,7 +2129,7 @@ where
         cycle_detector,
         default_resolver,
     );
-    let func_val = state.arena.vertex(func_vid).value.clone();
+    let func_val = unwrap_default_val(&state.arena.vertex(func_vid).value, &state.arena).clone();
     let arg_exprs: SmallVec<[HirExprId; 4]> = state.hir.expr_list(args).iter().copied().collect();
     let mut arg_vids: SmallVec<[VertexId; 4]> = SmallVec::with_capacity(arg_exprs.len());
     let arg_mode = if matches!(func_val, VertexValue::Builtin(BuiltinTarget::UniverseFn(UniverseSymbol::CloseAll))) {
@@ -2258,6 +2258,12 @@ where
                 }
             }
         }
+        // The enclosing schema can acquire a function on a later
+        // unification. A concrete non-function still fails immediately.
+        VertexValue::Top | VertexValue::Disjunction(_) => state.arena.alloc_val(
+            VertexValue::bottom(BottomKind::Incomplete, "incomplete function", span),
+            span,
+        ),
         other => state.arena.alloc_val(
             VertexValue::bottom(
                 BottomKind::EvalError,

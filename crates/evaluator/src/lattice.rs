@@ -1352,6 +1352,15 @@ pub struct CueDefaultResolver;
 mod duplicates;
 mod patterns;
 
+// A later conjunct can supply the missing member of a mutually dependent
+// pair. Keep its branch, while eliminating structural cycles and conflicts.
+fn discarded_branch(value: &VertexValue, arena: &EvalArena) -> bool {
+    value.is_bottom()
+        || BottomFilter::Permanent
+            .find(value, arena, &mut None, 0)
+            .is_some()
+}
+
 impl CueDefaultResolver {
     fn normalize_disjunction_inner(
         &self,
@@ -1388,12 +1397,7 @@ impl CueDefaultResolver {
         };
         for (marked, id) in branches {
             let value = &arena.vertex(id).value;
-            // A later conjunct may supply the missing member of a
-            // mutually dependent pair. Keep its containing branch until
-            // then, while still eliminating structural cycles and conflicts.
-            if matches!(value, VertexValue::Bottom(_))
-                || BottomFilter::Permanent.find(value, arena, &mut None, 0).is_some()
-            {
+            if discarded_branch(value, arena) {
                 failed_branches.push(id);
                 continue;
             }
@@ -1507,6 +1511,7 @@ pub(crate) fn branches_equivalent(
     hir: Option<&HirArena>,
 ) -> bool {
     match (a, b) {
+        (VertexValue::Builtin(a), VertexValue::Builtin(b)) => a.same_function(b),
         (VertexValue::Struct(sa), VertexValue::Struct(sb)) => {
             match (&sa.embedded_scalar, &sb.embedded_scalar) {
                 (Some(sca), Some(scb)) => {
@@ -1840,6 +1845,14 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> Unifier for CueUn
             return self.unify_disjunctions(lhs, rhs, lhs_vid, rhs_vid, span, ctx);
         }
 
+        // Multiple constraints can supply the same function. Keep its
+        // callable identity rather than applying it as a bare validator.
+        if let (VertexValue::Builtin(a), VertexValue::Builtin(b)) = (lhs, rhs)
+            && a.same_function(b)
+        {
+            return lhs.clone();
+        }
+
         // Unconstrained Validator handling (including bare zero-arg stdlib validators like `net.IP`)
         if let VertexValue::Builtin(crate::graph::BuiltinTarget::StdlibFn(b)) = lhs
             && let Some(zv) = b.zero_arg_validator()
@@ -2169,6 +2182,9 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
             Vec::with_capacity(total_pairs.min(lhs_variants.len() + rhs_variants.len()));
         let can_preprune = total_pairs > 1;
         let mut pruned = false;
+        let mut left_survives = false;
+        let mut right_survives = false;
+        let mut preferred = SmallVec::<[usize; 4]>::new();
         for lv in lhs_variants {
             for rv in rhs_variants {
                 if can_preprune {
@@ -2188,9 +2204,27 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                 if !ctx.arena().vertex(eval_uid).value.is_hard_bottom() {
                     ctx.materialize_for_disjunction_check(eval_uid);
                 }
+                // A preference only constrains the intersection if one of
+                // its marked branches is still possible (CUE issue 2575).
+                // Once both sides have a surviving default, U2 applies.
+                if left_marked
+                    && right_marked
+                    && !(left_survives && right_survives)
+                    && (lv.is_default || rv.is_default)
+                    && !discarded_branch(&ctx.arena().vertex(eval_uid).value, ctx.arena())
+                {
+                    left_survives |= lv.is_default;
+                    right_survives |= rv.is_default;
+                    preferred.push(unified_branches.len());
+                }
                 let is_default =
                     marked && (!left_marked || lv.is_default) && (!right_marked || rv.is_default);
                 unified_branches.push((is_default, eval_uid));
+            }
+        }
+        if left_survives != right_survives {
+            for index in preferred {
+                unified_branches[index].0 = true;
             }
         }
         // Pruning keeps large enums cheap on success. If no branch

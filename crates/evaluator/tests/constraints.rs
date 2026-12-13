@@ -1087,3 +1087,66 @@ fn list_comparators_support_boolean_checks_and_deferred_constraints() {
     assert!(!open.has_errors());
     assert!(export_json(&open.value).is_err());
 }
+
+#[test]
+fn only_viable_default_groups_constrain_the_result() {
+    for (left, right, expected) in [
+        (
+            "*null | string",
+            r#"string | *"fallback""#,
+            json!("fallback"),
+        ),
+        ("*1 | 2 | 3", "*2 | 3", json!(2)),
+        ("*[string] | [int]", "*[1] | [2]", json!([1])),
+        ("*null | {a:int}", "*{a:1} | {a:2}", json!({"a":1})),
+    ] {
+        for (a, b) in [(left, right), (right, left)] {
+            let source = format!("out: ({a}) & ({b})");
+            assert_eq!(export(&source), json!({"out":expected}), "{source}");
+        }
+    }
+    for source in [
+        "out: (*1 | 2) & (*2 | 1)",
+        "out: (*null | int) & (*1 | *2 | int)",
+        "out: (*null | 1 | 2) & (*false | 1 | 2)",
+    ] {
+        let result = evaluate(source);
+        assert!(!result.has_errors(), "{source}");
+        assert!(export_json(&result.value).is_err(), "{source}");
+    }
+}
+
+#[test]
+fn unresolved_calls_can_obtain_a_function_from_a_later_conjunct() {
+    let src = r#"
+        import "strings"
+        #F: { _fn: _, a: string, b: _fn(a) }
+        x: #F & { _fn: strings.ToUpper, a: "foo" }
+        _choice: *strings.ToLower | strings.ToUpper
+        y: _choice("HELLO")
+        z: (_choice & strings.ToUpper)("hello")
+        joined: ((_ | strings.ToUpper) & strings.ToUpper)("word")
+        reused: (strings.ToUpper | strings.ToUpper)("twice")
+    "#;
+    assert_eq!(
+        export(src),
+        json!({
+            "x":{"a":"foo","b":"FOO"},
+            "y":"hello",
+            "z":"HELLO",
+            "joined":"WORD",
+            "reused":"TWICE"
+        })
+    );
+    for callee in ["_", "(1 | 2)"] {
+        let result = evaluate(&format!("_f: {callee}\nout: _f(1)"));
+        assert!(!result.has_errors(), "{callee}");
+        assert!(export_json(&result.value).is_err());
+    }
+    for callee in ["int", "false", "string", "{}", "[]"] {
+        assert!(
+            evaluate(&format!("_f: {callee}\nout: _f(1)")).has_errors(),
+            "{callee}"
+        );
+    }
+}

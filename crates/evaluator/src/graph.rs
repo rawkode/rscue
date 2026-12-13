@@ -889,6 +889,16 @@ pub enum BuiltinTarget {
     UniverseFn(UniverseSymbol),
 }
 
+impl BuiltinTarget {
+    pub(crate) fn same_function(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::UniverseFn(a), Self::UniverseFn(b)) => a == b,
+            (Self::StdlibFn(a), Self::StdlibFn(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
 /// Evaluated lattice value held inside a [`Vertex`].
 #[derive(Clone, Debug)]
 pub enum VertexValue {
