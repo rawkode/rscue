@@ -905,3 +905,18 @@ fn equivalent_paths_can_supply_different_defaults() {
     assert!(!conflict.has_errors());
     assert!(export_json(&conflict.value).is_err());
 }
+
+#[test]
+fn a_later_conjunct_can_break_a_cycle_in_a_non_default_branch() {
+    let schema = r#"
+        #A: {a: b * 12, b: a / 12}
+        x: #A & {b: 1000.0}
+        y: #A | *x
+        y: b: x.b * 0.7
+    "#;
+    let value = export(schema);
+    assert_eq!(value["x"]["a"].as_f64(), Some(12_000.0));
+    assert_eq!(value["y"]["a"].as_f64(), Some(8_400.0));
+    assert_eq!(value["y"]["b"].as_f64(), Some(700.0));
+    assert!(evaluate(&format!("{schema}\ny: a: 123")).has_errors());
+}
