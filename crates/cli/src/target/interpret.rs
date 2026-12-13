@@ -12,14 +12,21 @@ pub(super) struct Schema {
 
 pub(super) enum Feed<'a> {
     File(&'a DataFileSpec),
-    Parsed(Vec<DataDocument>),
+    Parsed(&'a Path, Vec<DataDocument>),
 }
 
 impl Feed<'_> {
+    pub(super) fn path(&self) -> &Path {
+        match self {
+            Self::File(spec) => &spec.path,
+            Self::Parsed(path, _) => path,
+        }
+    }
+
     pub(super) fn read(self, dir: &Path, fs: &impl FileSystem) -> documents::Documents {
         match self {
             Self::File(spec) => documents::read(dir, spec, fs),
-            Self::Parsed(docs) => Box::new(docs.into_iter().map(Ok)),
+            Self::Parsed(_, docs) => Box::new(docs.into_iter().map(Ok)),
         }
     }
 }
@@ -65,16 +72,16 @@ pub(super) fn prepare<'a>(
                 explicit,
             )?;
             out.original_inputs
-                .insert(converted_name(&spec.path), (spec.format, src));
+                .insert(converted_name(&spec.path), super::OriginalInput::new(spec.format, src));
             out.schemas.push(Schema {
                 path: spec.path.clone(),
                 source,
             });
         } else {
             out.feeds
-                .push(Feed::Parsed(parse_data_text(spec, &src)?));
+                .push(Feed::Parsed(&spec.path, parse_data_text(spec, &src)?));
             out.original_inputs
-                .insert(name.into_owned(), (spec.format, src));
+                .insert(name.into_owned(), super::OriginalInput::new(spec.format, src));
         }
     }
     Ok(out)

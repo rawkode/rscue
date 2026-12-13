@@ -93,24 +93,15 @@ impl Sites {
             return Ok(Bindings::default());
         }
         for tag in tags {
-            let (name, reason) = match tag {
-                TagBinding::KeyValue { key, .. }
-                    if !self.fields.iter().any(|(_, t)| t.name == *key) =>
-                {
-                    (key, format!("no tag for {key:?}"))
+            let used = match tag {
+                TagBinding::KeyValue { key, .. } => self.fields.iter().any(|(_, t)| t.name == *key),
+                TagBinding::Flag { key } => {
+                    self.flags.contains(key) || self.fields.iter().any(|(_, t)| t.matches_flag(key))
                 }
-                TagBinding::Flag { key }
-                    if !self.flags.contains(key)
-                        && !self.fields.iter().any(|(_, t)| t.matches_flag(key)) =>
-                {
-                    (key, format!("tag {key:?} not used in any file"))
-                }
-                _ => continue,
             };
-            return Err(EvalError::InvalidTag {
-                raw: name.clone(),
-                reason,
-            });
+            if !used {
+                return Err(tag.unused_error());
+            }
         }
         let mut vars = Variables::default();
         let mut values = Bindings::default();

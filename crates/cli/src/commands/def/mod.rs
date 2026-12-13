@@ -250,7 +250,7 @@ fn placed(
     let fs = crate::target::stdin::WithStdin::new(&ctx.work_dir);
     for file in files {
         let docs = crate::target::parse_data_file(&ctx.work_dir, file, &fs)?;
-        records.extend(paths.records(&ctx.work_dir, docs)?);
+        records.extend(paths.records(&ctx.work_dir, docs, None)?);
     }
     paths.render(&records, None)
 }

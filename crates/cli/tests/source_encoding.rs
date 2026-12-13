@@ -263,3 +263,118 @@ fn explicit_scopes_override_extension_inference_but_leave_discovery_alone() {
         assert_eq!(out.stdout, b"\xff\xfe\x00\x80'\"\\\n");
     }
 }
+
+#[test]
+fn list_placement_maps_each_group_back_to_the_input_stream() {
+    let schema = b"\"foo.bar\": [...{a: string}]\nhello: [...{a: string}]\n";
+    let data = b"kind: foo.bar\na: ok\n---\nkind: hello\na: 3\n---\nkind: foo.bar\na: 4\n";
+    let dir = workspace(&[("dynamic.cue", schema), ("multi.yaml", data)]);
+    let out = rscue(
+        dir.path(),
+        &[
+            "vet",
+            "-c",
+            "-l",
+            "kind",
+            "--list",
+            "dynamic.cue",
+            "multi.yaml",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        concat!(
+            "\"foo.bar\".1.a: conflicting values 4 and string (mismatched types int and string):\n",
+            "    ./dynamic.cue:1:20\n    ./multi.yaml:8:4\n",
+            "hello.0.a: conflicting values 3 and string (mismatched types int and string):\n",
+            "    ./dynamic.cue:2:16\n    ./multi.yaml:5:4\n",
+        )
+    );
+}
+
+#[test]
+fn placement_keeps_the_missing_fields_containing_object() {
+    let dir = workspace(&[
+        ("req.cue", b"\"foo.bar\": {name!: string, ...}\n"),
+        ("data.json", b"{\"a\": 1}\n"),
+    ]);
+    let out = rscue(
+        dir.path(),
+        &["vet", "-c", "-l", "\"foo.bar\"", "req.cue", "data.json"],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        concat!(
+            "\"foo.bar\".name: field is required but not present:\n",
+            "    ./data.json:1:1\n    ./req.cue:1:13\n",
+        )
+    );
+}
+
+#[test]
+fn empty_jsonl_files_are_zero_records_and_list_placement_retains_each_file() {
+    let dir = workspace(&[
+        ("empty.jsonl", b"\n \n"),
+        ("data.json", b"{\"a\": 1}\n"),
+        ("schema.cue", b"name!: string\n"),
+        ("constraint.cue", b"schema: 1\n"),
+        ("def.cue", b"#Row: {name!: string}\n"),
+    ]);
+    for command in ["eval", "export", "def"] {
+        assert_stdout(rscue(dir.path(), &[command, "empty.jsonl"]), "");
+    }
+    for command in ["eval", "export", "vet"] {
+        assert_stdout(
+            rscue(
+                dir.path(),
+                &[command, "-d", "#Row", "def.cue", "empty.jsonl"],
+            ),
+            "",
+        );
+    }
+    assert_stdout(rscue(dir.path(), &["export", "-e", "a", "empty.jsonl"]), "");
+    assert_stdout(
+        rscue(
+            dir.path(),
+            &["export", "-e", "schema", "constraint.cue", "empty.jsonl"],
+        ),
+        "1\n",
+    );
+    assert_stdout(
+        rscue(dir.path(), &["vet", "-c", "schema.cue", "empty.jsonl"]),
+        "",
+    );
+    assert_failure_containing(
+        rscue(dir.path(), &["vet", "empty.jsonl"]),
+        "data files specified without a schema",
+    );
+    assert_failure_containing(
+        rscue(
+            dir.path(),
+            &["vet", "-d", "#Unknown", "def.cue", "empty.jsonl"],
+        ),
+        "reference \"#Unknown\" not found",
+    );
+    assert_stdout(
+        rscue(dir.path(), &["export", "--list", "empty.jsonl"]),
+        "[]\n",
+    );
+    for path in ["empty.jsonl", "data.json"] {
+        assert_failure_containing(
+            rscue(dir.path(), &["vet", "-t", "dev", path]),
+            "tag \"dev\" not used in any file",
+        );
+        assert_failure_containing(
+            rscue(dir.path(), &["vet", "-t", "n=2", "-d", "row", path]),
+            "no tag for \"n\"",
+        );
+    }
+    for (a, b) in [("empty.jsonl", "data.json"), ("data.json", "empty.jsonl")] {
+        assert_failure_containing(
+            rscue(dir.path(), &["export", "--list", a, b]),
+            "incompatible list lengths (0 and 1)",
+        );
+    }
+}

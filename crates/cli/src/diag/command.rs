@@ -65,11 +65,11 @@ impl DiagnosticRenderer for CommandRenderer<'_> {
         writeln!(out, "{}:", self.message(diag))?;
         if !diag.secondary.is_empty()
             && diag.secondary.iter().all(|s| s.message.is_none())
-            && diag.message.contains("conflicting values ")
+            && (diag.message.contains("conflicting values ")
+                || diag.message.ends_with("field is required but not present"))
         {
-            // Conflict operands are peers. Their presentation is independent
-            // of package load order. Bound and index failures have a primary
-            // location instead, which must stay first.
+            // Conflict operands and required-field locations are peers.
+            // Bound and index failures have a primary location that stays first.
             let mut locations = std::iter::once(span)
                 .chain(diag.secondary.iter().map(|s| s.span))
                 .filter_map(|s| {

@@ -123,14 +123,43 @@ impl Placement {
         })
     }
 
-    pub fn records(&self, dir: &Path, docs: Vec<DataDocument>) -> Result<Vec<Record>, CliError> {
+    pub fn records(
+        &self,
+        dir: &Path,
+        docs: Vec<DataDocument>,
+        mut placements: Option<&mut Vec<(usize, String)>>,
+    ) -> Result<Vec<Record>, CliError> {
         let count = docs.len();
-        docs.into_iter()
-            .filter_map(|doc| {
-                self.record(&dir.join(doc.path), doc.doc_index, count, doc.value)
-                    .transpose()
-            })
-            .collect()
+        let mut records = Vec::with_capacity(count);
+        let mut indices = std::collections::HashMap::new();
+        for doc in docs {
+            let Some(record) = self.record(&dir.join(doc.path), doc.doc_index, count, doc.value)?
+            else {
+                continue;
+            };
+            if let Some(placements) = placements.as_deref_mut() {
+                // Rendering groups lists by label. Each group has its own
+                // index, and a skipped document consumes no list position.
+                let mut path = String::new();
+                for label in &record.0 {
+                    if label.starts_with('"')
+                        && let Ok(name) = serde_json::from_str::<String>(label)
+                    {
+                        rscue_core::diag::push_field(&mut path, &name);
+                    } else {
+                        rscue_core::diag::push_relative_path(&mut path, label);
+                    }
+                }
+                if self.list {
+                    let index = indices.entry(path.clone()).or_insert(0usize);
+                    rscue_core::diag::push_relative_path(&mut path, &index.to_string());
+                    *index += 1;
+                }
+                placements.push((doc.doc_index, path));
+            }
+            records.push(record);
+        }
+        Ok(records)
     }
 
     pub fn record(

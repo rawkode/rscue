@@ -8,12 +8,13 @@ use rscue_core::{
 
 use super::{DataFormat, EvalBatch};
 
-pub(super) type Inputs = BTreeMap<String, (DataFormat, String)>;
+pub(super) type Inputs = BTreeMap<String, super::OriginalInput>;
 
 struct Document {
     file: FileId,
     schema: bool,
     json: bool,
+    placed: bool,
     locations: HashMap<String, DataLocation>,
 }
 
@@ -47,6 +48,21 @@ impl EvalBatch {
         }
         let mut pending = std::mem::take(&mut self.original_inputs);
         let mut documents = HashMap::new();
+        // A missing field may have only a schema span. In a placed document
+        // the containing object identifies the corresponding source record.
+        if errors
+            .iter()
+            .any(|d| d.message.ends_with("field is required but not present"))
+        {
+            let placed = pending
+                .iter()
+                .filter(|(_, d)| !d.placements.is_empty())
+                .map(|(name, _)| name.clone())
+                .collect::<Vec<_>>();
+            for name in placed {
+                load(&name, &mut pending, &mut documents, &mut self.source_map);
+            }
+        }
         for error in errors {
             let Some(path) = error.value_path.as_deref() else {
                 continue;
@@ -100,6 +116,23 @@ impl EvalBatch {
                     }
                 }
             }
+            if required {
+                let last = segments(path).last().unwrap_or_default();
+                let parent = &path[..path.len().saturating_sub(last.len() + 1)];
+                for doc in documents.values().filter(|d| d.placed) {
+                    if let Some(position) = doc.locations.get(parent)
+                        && let Ok(offset) = u32::try_from(position.value)
+                        && error.span.file != doc.file
+                        && !error.secondary.iter().any(|s| s.span.file == doc.file)
+                    {
+                        error
+                            .secondary
+                            .push(rscue_core::SecondarySpan::bare(Span::new(
+                                doc.file, offset, offset,
+                            )));
+                    }
+                }
+            }
         }
     }
 }
@@ -119,7 +152,12 @@ fn load(
     } else {
         return;
     };
-    let Some((format, text)) = inputs.remove(name) else {
+    let Some(super::OriginalInput {
+        format,
+        source: text,
+        placements,
+    }) = inputs.remove(name)
+    else {
         return;
     };
     let locations = match format {
@@ -132,9 +170,24 @@ fn load(
     // The source was already decoded by the selected format's parser.
     // Diagnostic lookup may fail independently, for example on a JSON
     // escape unsupported by the YAML flow parser. Preserve the prior error.
-    let Ok(locations) = locations else {
+    let Ok(mut locations) = locations else {
         return;
     };
+    let placed = !placements.is_empty();
+    if placed {
+        // Each placed file becomes one synthesized CUE file, including
+        // when the input was a YAML stream with several documents.
+        let mut mapped = HashMap::new();
+        for (index, prefix) in placements {
+            let Some(values) = locations.get_mut(index) else { continue };
+            for (relative, location) in values.drain() {
+                let mut path = prefix.clone();
+                rscue_core::diag::push_relative_path(&mut path, &relative);
+                mapped.insert(path, location);
+            }
+        }
+        locations = vec![mapped];
+    }
     let converted = name
         .strip_prefix("<converted ")
         .and_then(|n| n.strip_suffix('>'));
@@ -151,6 +204,7 @@ fn load(
                 file,
                 schema: converted.is_some(),
                 json: format == DataFormat::Json,
+                placed,
                 locations,
             },
         );

@@ -49,6 +49,18 @@ pub enum TagBinding {
 }
 
 impl TagBinding {
+    /// The diagnostic when no build condition or field accepts this tag.
+    pub fn unused_error(&self) -> crate::EvalError {
+        let (name, reason) = match self {
+            Self::KeyValue { key, .. } => (key, format!("no tag for {key:?}")),
+            Self::Flag { key } => (key, format!("tag {key:?} not used in any file")),
+        };
+        crate::EvalError::InvalidTag {
+            raw: name.clone(),
+            reason,
+        }
+    }
+
     /// Parses a CLI `-t` argument (`"key=val"` or `"key"`).
     pub fn parse(raw: &str) -> Self {
         if let Some((k, v)) = raw.split_once('=') {

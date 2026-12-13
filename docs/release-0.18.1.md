@@ -65,6 +65,9 @@ overwrites. Use `-f` with `eval` or `export` when replacing existing output.
    Check concreteness separately. Use `EvaluatedValue::selection()` for
    the selected path and `shared_path()` for the original source of a
    conflict. `CueExporter::export_at_paths` accepts both paths.
+   The CLI library stores source text and paths for data placed with
+   `-l` and `--list` in `EvalBatch::original_inputs`. When building a
+   batch directly, use an empty map or supply `OriginalInput` records.
 4. Use `ValueView::struct_field_ref` to borrow field information and
    `FieldInfo::presence` for optional or required fields. Use
    `BottomData::new` and `as_info()` to preserve the additional context for

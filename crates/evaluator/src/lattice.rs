@@ -3168,8 +3168,8 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                         BottomKind::Conflict,
                         format!(
                             "incompatible list lengths ({} and {})",
-                            la.elems.len(),
-                            lb.elems.len()
+                            la.elems.len().min(lb.elems.len()),
+                            la.elems.len().max(lb.elems.len())
                         ),
                         span,
                     );
@@ -3319,7 +3319,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
             return VertexValue::bottom(
                 BottomKind::Conflict,
                 format!(
-                    "incompatible list lengths ({} and at least {})",
+                    "incompatible list lengths ({} and {})",
                     closed.elems.len(),
                     open.elems.len()
                 ),

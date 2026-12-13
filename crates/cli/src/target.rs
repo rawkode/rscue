@@ -75,6 +75,26 @@ pub struct ClassifiedInputs {
     pub data_files: Vec<DataFileSpec>,
 }
 
+/// Retained data for mapping validation errors to the decoded input file.
+/// JSONL uses the streaming path and never retains the entire file here.
+#[derive(Debug)]
+pub struct OriginalInput {
+    pub format: DataFormat,
+    pub source: String,
+    /// Document number and its path after `-l` and `--list` placement.
+    pub placements: Vec<(usize, String)>,
+}
+
+impl OriginalInput {
+    pub fn new(format: DataFormat, source: String) -> Self {
+        Self {
+            format,
+            source,
+            placements: Vec::new(),
+        }
+    }
+}
+
 /// Output of loading & evaluating one or more CUE targets / expressions / data documents.
 #[derive(Debug)]
 pub struct EvalBatch {
@@ -85,7 +105,7 @@ pub struct EvalBatch {
     /// Source map covering all loaded `.cue` and synthesized data files.
     pub source_map: InMemorySourceMap,
     /// Original non-streaming documents for mapping failed values to input locations.
-    pub original_inputs: std::collections::BTreeMap<String, (DataFormat, String)>,
+    pub original_inputs: std::collections::BTreeMap<String, OriginalInput>,
 }
 
 /// Execution configuration for target resolution and evaluation.
@@ -486,12 +506,20 @@ fn evaluate_inputs<F: FileSystem>(
     let interpret::Prepared {
         schemas,
         feeds,
-        original_inputs,
+        mut original_inputs,
     } = interpret::prepare(&work_dir, &classified.data_files, &plan.modes, fs)?;
-    let mut input = feeds.into_iter().flat_map(|feed| feed.read(&work_dir, fs));
-    let first = input.next().transpose()?;
-    let has_data = first.is_some();
-    let documents = first.into_iter().map(Ok).chain(input);
+    // A JSONL file is a data input even when its stream has zero values.
+    let has_data = !feeds.is_empty();
+
+    // Only CUE source files can use a build tag. Report a rejected tag
+    // before asking for a schema when the inputs contain only data.
+    if has_data
+        && classified.cue_targets.is_empty()
+        && schemas.is_empty()
+        && let Some(tag) = req.eval_options.tags.first()
+    {
+        return Err(tag.unused_error().into());
+    }
 
     if !req.schemas.is_empty() && !has_data {
         return Err(CliError::Plain(
@@ -510,7 +538,7 @@ fn evaluate_inputs<F: FileSystem>(
         && schemas.is_empty()
         && req.schemas.is_empty()
     {
-        return Err(CliError::Usage(
+        return Err(CliError::Plain(
             "data files specified without a schema".to_string(),
         ));
     }
@@ -607,25 +635,29 @@ fn evaluate_inputs<F: FileSystem>(
         )));
     }
     if let Some(paths) = placement {
-        let mut documents = documents.peekable();
-        while let Some(first) = documents.next() {
-            let first = first?;
-            let path = first.path.clone();
-            let mut group = vec![first];
-            while matches!(documents.peek(), Some(Ok(doc)) if doc.doc_index > 0 && doc.path == path)
-            {
-                group.push(documents.next().expect("peeked document")?);
-            }
-            let records = paths.records(&work_dir, group)?;
+        // Render each input separately, including an empty JSONL file.
+        // --list places [] for such a file, which participates in unification.
+        let schema_files = base_loaded.packages[primary_idx].files.len();
+        for feed in feeds {
+            let path = feed.path().to_owned();
+            let group = feed.read(&work_dir, fs).collect::<Result<Vec<_>, _>>()?;
+            let name = rawarg::decode(path.as_os_str()).into_owned();
+            let placements = original_inputs.get_mut(&name).map(|i| &mut i.placements);
+            let records = paths.records(&work_dir, group, placements)?;
             let text = paths.render(&records, pkg_name.as_deref())?;
-            let file_id = source_map.add_file(rawarg::decode(path.as_os_str()).into_owned(), text);
+            let file_id = source_map.add_file(name, text);
             base_loaded.packages[primary_idx].files.push(LoadedFile {
                 file_id,
                 path,
                 header: Default::default(),
             });
         }
-        return eval_loaded_cue_only(
+        // As in the ordinary merge path, the input is the initial value
+        // and the CUE declarations constrain it.
+        base_loaded.packages[primary_idx]
+            .files
+            .rotate_left(schema_files);
+        let mut batch = eval_loaded_cue_only(
             fs,
             ctx,
             evaluator,
@@ -634,13 +666,39 @@ fn evaluate_inputs<F: FileSystem>(
             loader_diags.into_diagnostics(),
             &options,
             req.expressions,
-        );
+        )?;
+        batch.original_inputs = original_inputs;
+        return Ok(batch);
+    }
+
+    let mut input = feeds.into_iter().flat_map(|feed| feed.read(&work_dir, fs));
+    let first = input.next().transpose()?;
+    let empty = first.is_none();
+    let documents = first.into_iter().map(Ok).chain(input);
+    // With no records there is nothing to select or render. A named CUE
+    // input still contributes its own value to ordinary eval and export.
+    if empty && visit.is_none() && req.schemas.is_empty() {
+        let standalone = classified.cue_targets.is_empty() && schemas.is_empty();
+        let mut batch = eval_loaded_cue_only(
+            fs,
+            ctx,
+            evaluator,
+            &base_loaded,
+            source_map,
+            loader_diags.into_diagnostics(),
+            &options,
+            if standalone { &[] } else { req.expressions },
+        )?;
+        if standalone {
+            batch.items.clear();
+        }
+        return Ok(batch);
     }
 
     // A schema referring to a field introduced by the data may require joint
     // lowering. Keep the source-based path for those unresolved references.
     options.skip_teardown = false;
-    let selected = !req.schemas.is_empty() && req.expressions.is_empty();
+    let selected = !req.schemas.is_empty() && (req.expressions.is_empty() || empty);
     if visit.is_some() || selected {
         let mut schema_options = options.clone();
         if !req.schemas.is_empty() {
@@ -651,7 +709,7 @@ fn evaluate_inputs<F: FileSystem>(
         let invalid = has_diagnostic_errors(schema.diagnostics());
         // An explicit selector is resolved in the package's own scope.
         // Adding a document cannot repair a missing reference in it.
-        if !invalid || selected {
+        if !invalid || selected || empty {
             let mut diagnostics = Diagnostics::new(loader_diags.into_diagnostics());
             diagnostics.extend(schema.diagnostics().to_vec());
             let mut items = Vec::new();
