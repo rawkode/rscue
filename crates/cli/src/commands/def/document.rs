@@ -112,6 +112,47 @@ impl<'a> Part<'a> {
         result
     }
 
+    fn imports(&self) -> impl Iterator<Item = (String, &str)> {
+        self.arena
+            .import_decls(self.file.imports)
+            .iter()
+            .flat_map(|&id| self.arena.import_specs(self.arena.import_decl(id).specs))
+            .map(|&id| {
+                let spec = self.arena.import_spec(id);
+                let raw =
+                    rscue_parser::unquote_string(self.arena.str(spec.raw_path)).unwrap_or_default();
+                let name = spec
+                    .alias
+                    .map_or(module::parse_import_path(&raw).qualifier, |a| {
+                        self.arena.str(a.name)
+                    });
+                (name.to_owned(), self.raw(spec.span))
+            })
+    }
+
+    fn is_reference(&self, id: ExprId) -> bool {
+        match self.arena.expr(id) {
+            Expr::Ident(name) => self.arena.str(name.name).starts_with('#'),
+            Expr::Selector { .. } => true,
+            Expr::Binary {
+                op: BinaryOp::And,
+                lhs,
+                rhs,
+                ..
+            } => self.is_reference(*lhs) || self.is_reference(*rhs),
+            _ => false,
+        }
+    }
+
+    fn data_term(&self, id: ExprId) -> String {
+        if let Expr::Struct(st) = self.arena.expr(id)
+            && let [child] = self.arena.decl_list(st.decls)
+        {
+            return format!("{{{}}}", self.declaration(*child, false));
+        }
+        self.expression(id, false)
+    }
+
     fn expression(&self, id: ExprId, shorthand: bool) -> String {
         let expr = self.arena.expr(id);
         if let Expr::Struct(st) = expr
@@ -217,23 +258,12 @@ impl Header {
                 self.after.extend(extra);
             }
         }
-        for &id in part.arena.import_decls(part.file.imports) {
-            for &spec in part.arena.import_specs(part.arena.import_decl(id).specs) {
-                let spec = part.arena.import_spec(spec);
-                let raw =
-                    rscue_parser::unquote_string(part.arena.str(spec.raw_path)).unwrap_or_default();
-                let name = spec
-                    .alias
-                    .map_or(module::parse_import_path(&raw).qualifier, |a| {
-                        part.arena.str(a.name)
-                    });
-                if inline && part.external.contains_key(name) {
-                    continue;
-                }
-                let line = part.raw(spec.span).to_owned();
-                if !self.imports.contains(&line) {
-                    self.imports.push(line);
-                }
+        for (name, line) in part.imports() {
+            if inline && part.external.contains_key(&name) {
+                continue;
+            }
+            if !self.imports.iter().any(|old| old == line) {
+                self.imports.push(line.to_owned());
             }
         }
     }
@@ -288,6 +318,95 @@ fn doc_before(text: &str, start: u32) -> String {
 struct Entry {
     documentation: Vec<String>,
     declaration: String,
+    named_constraint: bool,
+}
+
+/// A data input is an additional conjunct on the schema. For named
+/// constraints retain its declaration instead of emitting an expanded
+/// copy of the imported type with the data already substituted.
+pub(super) fn with_data(
+    sources: &Sources,
+    root: usize,
+    data_count: usize,
+    selector: Option<&str>,
+    value: &dyn ValueView,
+    args: &DefArgs,
+) -> Result<Option<String>, CliError> {
+    let data = &sources.graph.packages[root].files[..data_count];
+    let positions: HashMap<_, _> = data
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.file_id, i + 1))
+        .collect();
+    let mut parts = Part::load(sources, root);
+    parts.sort_by_key(|p| positions.get(&p.file.file_id).copied().unwrap_or_default());
+    let schema_count = parts.len() - data.len();
+    let (schema, inputs) = parts.split_at(schema_count);
+    // The normal data encoder has the evaluated embed contents. Reprinting
+    // a directive here would introduce an unresolved file dependency.
+    if schema.iter().any(|p| p.text.contains("@embed(")) {
+        return Ok(None);
+    }
+    if let Some(name) = selector {
+        // Only reconstruct a selection when we can account for every
+        // contribution. An embedding or a repeated declaration can further
+        // constrain this field, so preserve the evaluated value in that case.
+        let mut selected = None;
+        for part in schema {
+            for &id in part.decls() {
+                let Decl::Field(field) = part.arena.decl(id) else {
+                    return Ok(None);
+                };
+                let Some(key) = part.field_key(*field) else {
+                    return Ok(None);
+                };
+                if key == name {
+                    let field = part.arena.field(*field);
+                    if selected.is_some() || !field.attrs.is_empty() {
+                        return Ok(None);
+                    }
+                    selected = Some((part, field));
+                }
+            }
+        }
+        let Some((part, field)) = selected else {
+            return Ok(None);
+        };
+        let Expr::Selector { base, .. } = part.arena.expr(field.value) else {
+            return Ok(None);
+        };
+        let Expr::Ident(alias) = part.arena.expr(*base) else {
+            return Ok(None);
+        };
+        let qualifier = part.arena.str(alias.name);
+        let Some((_, spec)) = part.imports().find(|(name, _)| name == qualifier) else {
+            return Ok(None);
+        };
+        let mut header = Header::default();
+        header.imports.push(spec.to_owned());
+        let mut text = header.write(args.data.package.as_deref());
+        if value.struct_is_closed() {
+            text.push_str("_#def\n_#def: ");
+        }
+        text.push_str(&part.expression(field.value, false));
+        for input in inputs {
+            if let Some(id) = input.field(name) {
+                text.push_str(" & ");
+                text.push_str(&input.data_term(input.arena.field(id).value));
+            }
+        }
+        return formatted(&text).map(Some);
+    }
+    let named = schema.iter().any(|p| {
+        p.decls().iter().any(|&id| match p.arena.decl(id) {
+            Decl::Field(f) => p.is_reference(p.arena.field(*f).value),
+            _ => false,
+        })
+    });
+    if !named {
+        return Ok(None);
+    }
+    consolidate_parts(sources, root, None, value, args, &parts, schema_count).map(Some)
 }
 
 pub(super) fn consolidate(
@@ -298,6 +417,18 @@ pub(super) fn consolidate(
     args: &DefArgs,
 ) -> Result<String, CliError> {
     let parts = Part::load(sources, root);
+    consolidate_parts(sources, root, selector, value, args, &parts, parts.len())
+}
+
+fn consolidate_parts(
+    sources: &Sources,
+    root: usize,
+    selector: Option<&str>,
+    value: &dyn ValueView,
+    args: &DefArgs,
+    parts: &[Part<'_>],
+    schema_count: usize,
+) -> Result<String, CliError> {
     let override_package = args.data.package.as_deref();
     if let Some(path) = selector {
         let mut text = Header::default().write(override_package);
@@ -344,16 +475,26 @@ pub(super) fn consolidate(
         text.push_str(&selected);
         return formatted(&text);
     }
-    let package = override_package.or(sources.graph.packages[root].package_name.as_deref());
+    let package = override_package.or_else(|| {
+        if schema_count == parts.len() {
+            sources.graph.packages[root].package_name.as_deref()
+        } else {
+            None
+        }
+    });
     let mut header = Header::default();
     let mut fields = HashMap::<String, usize>::new();
     let mut body = Vec::<Entry>::new();
-    for part in &parts {
-        header.add(part, args.inline_imports);
+    for (index, part) in parts.iter().enumerate() {
+        let data = index >= schema_count;
+        if !data {
+            header.add(part, args.inline_imports);
+        }
         for &id in part.decls() {
             let decl = part.arena.decl(id);
             let mut doc = doc_before(part.text, decl.resolve_span(&part.arena).start);
             let mut declaration = part.declaration(id, false);
+            let mut named_constraint = false;
             if !doc.is_empty()
                 && let Decl::Field(fid) = decl
                 && let [first, .., last] = part.arena.field_labels(part.arena.field(*fid).labels)
@@ -372,12 +513,37 @@ pub(super) fn consolidate(
                 let field = part.arena.field(*fid);
                 let init = part.arena.expr(field.value);
                 let injected = !args.inject.is_empty() || args.inject_vars;
+                named_constraint = !data
+                    && schema_count < parts.len()
+                    && field.attrs.is_empty()
+                    && part.is_reference(field.value);
                 if let Some(&index) = fields.get(name) {
                     let old = &mut body[index];
+                    if !data
+                        && old.declaration != declaration
+                        && (named_constraint || old.named_constraint)
+                    {
+                        // Keep separate schema conjuncts. Appending to the raw
+                        // declaration would change disjunction precedence.
+                        if named_constraint {
+                            fields.insert(name.to_owned(), body.len());
+                        }
+                        body.push(Entry {
+                            documentation: if doc.is_empty() { vec![] } else { vec![doc] },
+                            declaration,
+                            named_constraint,
+                        });
+                        continue;
+                    }
                     if !doc.is_empty() {
                         old.documentation.push(doc.clone());
                     }
                     if old.declaration == declaration {
+                        continue;
+                    }
+                    if data && old.named_constraint && field.attrs.is_empty() {
+                        old.declaration.push_str(" & ");
+                        old.declaration.push_str(&part.data_term(field.value));
                         continue;
                     }
                     if let Some(unified) = value.lookup_field(name) {
@@ -400,6 +566,7 @@ pub(super) fn consolidate(
             body.push(Entry {
                 documentation: if doc.is_empty() { vec![] } else { vec![doc] },
                 declaration,
+                named_constraint,
             });
         }
     }

@@ -354,7 +354,23 @@ pub fn execute_eval_request(
     ctx: &mut CliContext<'_>,
     req: &EvalRequest<'_>,
 ) -> Result<EvalBatch, CliError> {
-    evaluate_os(ctx, req, None, None)
+    evaluate_os(ctx, req, None, Output::Collect)
+}
+
+/// Keep the package graph only for definition output that needs source
+/// constraints. The first data_count files of the root are input records.
+pub(crate) struct DefinitionInputs {
+    pub graph: LoadResult,
+    pub data_count: usize,
+}
+
+pub(crate) fn execute_definition_request(
+    ctx: &mut CliContext<'_>,
+    req: &EvalRequest<'_>,
+) -> Result<(EvalBatch, Option<DefinitionInputs>), CliError> {
+    let mut inputs = None;
+    let batch = evaluate_os(ctx, req, None, Output::Definition(&mut inputs))?;
+    Ok((batch, inputs))
 }
 
 /// Evaluates CLI inputs over an arbitrary [`FileSystem`] (useful for `MemoryFileSystem` unit tests).
@@ -371,7 +387,7 @@ pub fn execute_eval_request_with_fs<F: FileSystem>(
         evaluator,
         req,
         None,
-        None,
+        Output::Collect,
     )
 }
 
@@ -386,6 +402,12 @@ pub(crate) use origins::ValidationInput;
 type ValidationVisitor<'a> =
     dyn FnMut(&EvaluatedValue, Option<ValidationInput<'_>>) -> ValidationAction + Send + 'a;
 
+enum Output<'a, 'b> {
+    Collect,
+    Validate(&'a mut ValidationVisitor<'b>),
+    Definition(&'a mut Option<DefinitionInputs>),
+}
+
 /// Keep the streaming path for independent documents. Explicit placement
 /// groups records within each input before unifying them with the package.
 pub(crate) fn evaluate_command(
@@ -395,14 +417,15 @@ pub(crate) fn evaluate_command(
     visit: Option<&mut ValidationVisitor<'_>>,
 ) -> Result<EvalBatch, CliError> {
     let placement = Placement::for_evaluation(flags, !req.schemas.is_empty())?;
-    evaluate_os(ctx, req, placement.as_ref(), visit)
+    let output = visit.map_or(Output::Collect, Output::Validate);
+    evaluate_os(ctx, req, placement.as_ref(), output)
 }
 
 fn evaluate_os(
     ctx: &mut CliContext<'_>,
     req: &EvalRequest<'_>,
     placement: Option<&Placement>,
-    visit: Option<&mut ValidationVisitor<'_>>,
+    output: Output<'_, '_>,
 ) -> Result<EvalBatch, CliError> {
     let evaluator = CueEvaluator::new();
     let uses_stdin = req.inputs.iter().any(|raw| inputs::uses_stdin(raw));
@@ -414,7 +437,7 @@ fn evaluate_os(
             &evaluator,
             req,
             placement,
-            visit,
+            output,
         );
     }
     use rscue_loader::{
@@ -426,7 +449,7 @@ fn evaluate_os(
         CueModuleRegistry::new(&fs, CueModFileParser, UreqOciRegistryClient::default(), true),
         FastHeaderScanner, CueModFileParser, DefaultBuildFilter,
     );
-    evaluate_inputs(ctx, &fs, loader, &evaluator, req, placement, visit)
+    evaluate_inputs(ctx, &fs, loader, &evaluator, req, placement, output)
 }
 
 fn evaluate_inputs<F: FileSystem>(
@@ -436,8 +459,13 @@ fn evaluate_inputs<F: FileSystem>(
     evaluator: &CueEvaluator,
     req: &EvalRequest<'_>,
     placement: Option<&Placement>,
-    mut visit: Option<&mut ValidationVisitor<'_>>,
+    output: Output<'_, '_>,
 ) -> Result<EvalBatch, CliError> {
+    let (mut visit, retain) = match output {
+        Output::Collect => (None, None),
+        Output::Validate(visit) => (Some(visit), None),
+        Output::Definition(inputs) => (None, Some(inputs)),
+    };
     // The CUE lexer takes UTF-8. Report the first invalid byte before passing
     // flags to it, even if that byte is inside a string literal or comment.
     for (flag, args) in [("--expression", req.expressions), ("--schema", req.schemas)] {
@@ -769,6 +797,17 @@ fn evaluate_inputs<F: FileSystem>(
         &options,
         req.expressions,
     )?;
+    if let Some(inputs) = retain
+        && schema_files > 0
+    {
+        let data_count = merged_loaded.packages[primary_idx].files.len() - schema_files;
+        if data_count > 0 {
+            *inputs = Some(DefinitionInputs {
+                graph: merged_loaded,
+                data_count,
+            });
+        }
+    }
     batch.original_inputs = original_inputs;
     Ok(batch)
 }

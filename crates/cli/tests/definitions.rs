@@ -758,3 +758,95 @@ v: #S & {
         b"v: {\n\t// Local\n\t//\n\t// Shared\n\tx: 1\n}\n"
     );
 }
+
+#[test]
+fn mixed_definitions_retain_the_original_schema_reference() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::create_dir(dir.join("cue.mod")).unwrap();
+    std::fs::create_dir(dir.join("widget")).unwrap();
+    std::fs::write(dir.join("cue.mod/module.cue"),"module: \"example.org/shop@v0\"\nlanguage: version: \"v0.18.0\"\n").unwrap();
+    let schema=dir.join("widget/schema.cue");
+    let update = |version: u8| std::fs::write(&schema, format!("package widget\n#Widget: {{model: string, revision: {version}}}\n")).unwrap();
+    update(1);
+    std::fs::write(
+        dir.join("input.cue"),
+        r#"package shop
+import api "example.org/shop/widget"
+w: api.#Widget
+"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("record.json"), r#"{"w":{"model":"radio"}}"#).unwrap();
+    for selected in [false, true] {
+        update(1);
+        let mut args = vec!["def", "input.cue", "record.json"];
+        if selected {
+            args.extend(["-e", "w"]);
+        }
+        let text = String::from_utf8(success(run(dir, &args))).unwrap();
+        assert!(
+            text.contains("import api \"example.org/shop/widget\""),
+            "{text}"
+        );
+        assert!(text.contains("api.#Widget & {model: \"radio\"}"), "{text}");
+        assert!(!text.contains("revision:"), "{text}");
+        std::fs::write(dir.join("generated.cue"), &text).unwrap();
+        update(2);
+        let out = success(run(dir, &["export", "generated.cue"]));
+        let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        let widget = if selected { &json } else { &json["w"] };
+        assert_eq!(widget["revision"], 2, "{text}");
+        assert_eq!(widget["model"], "radio", "{text}");
+        let other = if selected {
+            r#"{"model":3}"#
+        } else {
+            r#"{"w":{"model":3}}"#
+        };
+        std::fs::write(dir.join("bad.json"), other).unwrap();
+        assert!(
+            !run(dir, &["vet", "generated.cue", "bad.json"])
+                .status
+                .success()
+        );
+    }
+    std::fs::write(
+        dir.join("local.cue"),
+        "#Widget: {model: string}\nw: #Widget\n",
+    )
+    .unwrap();
+    let text = String::from_utf8(success(run(dir, &["def", "local.cue", "record.json"]))).unwrap();
+    assert!(text.contains("w: #Widget & {model: \"radio\"}"), "{text}");
+}
+
+#[test]
+fn mixed_definitions_keep_all_constraints_when_a_field_is_repeated() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    std::fs::write(cwd.join("data.json"), r#"{"w":{"model":"radio"}}"#).unwrap();
+    std::fs::write(
+        cwd.join("schema.cue"),
+        r#"#W: {model: string, port: int}
+w: #W
+w: {port: 80} | {port: 81}
+"#,
+    )
+    .unwrap();
+    let text = String::from_utf8(success(run(cwd, &["def", "schema.cue", "data.json"]))).unwrap();
+    assert!(text.contains("w: #W &"), "{text}");
+    std::fs::write(cwd.join("out.cue"), &text).unwrap();
+    for (port, valid) in [(80, true), (81, true), (82, false)] {
+        std::fs::write(cwd.join("port.cue"), format!("w: port: {port}")).unwrap();
+        let output = run(cwd, &["export", "out.cue", "port.cue"]);
+        assert_eq!(
+            output.status.success(),
+            valid,
+            "{text} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if valid {
+            let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(json["w"]["model"], "radio", "{text}");
+        }
+    }
+}

@@ -15,7 +15,9 @@ use super::sources::{Sources, write_output};
 use crate::args::{DefArgs, OutputFormatArg};
 use crate::diag::collect_value_diagnostics;
 use crate::error::CliError;
-use crate::target::{EvalRequest, checked_inputs, execute_eval_request};
+use crate::target::{
+    EvalRequest, checked_inputs, execute_definition_request, execute_eval_request,
+};
 use crate::traits::{CliCommand, CliContext};
 
 pub struct DefCommand(pub DefArgs);
@@ -132,18 +134,19 @@ impl CliCommand for DefCommand {
                 append(&mut output, format, &prepare(text)?);
             }
         } else {
-            let mut batch = execute_eval_request(
-                ctx,
-                &EvalRequest {
-                    inputs: &args.inputs,
-                    eval_options: &opts,
-                    expressions: &args.expressions,
-                    schemas: &data.schemas,
-                    independent_data_docs: data.placement.merge == Some(false)
-                        || data.placement.list,
-                    require_schema_for_data: false,
-                },
-            )?;
+            let request = EvalRequest {
+                inputs: &args.inputs,
+                eval_options: &opts,
+                expressions: &args.expressions,
+                schemas: &data.schemas,
+                independent_data_docs: data.placement.merge == Some(false) || data.placement.list,
+                require_schema_for_data: false,
+            };
+            let (mut batch, retained) = if format == "cue" && !classified.cue_targets.is_empty() {
+                execute_definition_request(ctx, &request)?
+            } else {
+                (execute_eval_request(ctx, &request)?, None)
+            };
             let mut errors: Vec<_> = batch
                 .diagnostics
                 .iter()
@@ -163,7 +166,29 @@ impl CliCommand for DefCommand {
                     count: errors.len(),
                 });
             }
-            for (_, val) in batch.items {
+            let sources = retained.map(|inputs| {
+                let root = inputs.graph.roots[0];
+                let sources = Sources {
+                    graph: inputs.graph,
+                    map: batch.source_map,
+                    options: opts,
+                };
+                (sources, root, inputs.data_count)
+            });
+            for (index, (_, val)) in batch.items.into_iter().enumerate() {
+                if let Some((sources, root, data_count)) = &sources
+                    && let Some(text) = document::with_data(
+                        sources,
+                        *root,
+                        *data_count,
+                        args.expressions.get(index).map(String::as_str),
+                        &val,
+                        args,
+                    )?
+                {
+                    append(&mut output, format, &prepare(text)?);
+                    continue;
+                }
                 let mut text = encode(encoding, &val)?;
                 if format == "cue" {
                     if let Some(pkg) = &data.package {
