@@ -16,6 +16,7 @@ pub mod regexp;
 pub mod strconv;
 pub mod strings;
 pub mod struct_pkg;
+pub mod text_tabwriter;
 pub mod text_template;
 pub mod time;
 pub mod tool;
@@ -58,5 +59,6 @@ pub fn register_all_packages(registry: &mut DefaultStdlibRegistry) {
     register_lazy!(registry, "crypto/md5", crypto::build_md5_package);
     register_lazy!(registry, "uuid", uuid_pkg::build_package);
     register_lazy!(registry, "html", html::build_package);
+    register_lazy!(registry, "text/tabwriter", text_tabwriter::build_package);
     register_lazy!(registry, "text/template", text_template::build_package);
 }

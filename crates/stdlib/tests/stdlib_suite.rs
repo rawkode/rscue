@@ -126,6 +126,7 @@ fn registry_and_traits_smoke() {
         "crypto/md5",
         "uuid",
         "html",
+        "text/tabwriter",
         "text/template",
     ];
     for p in expected_pkgs {
