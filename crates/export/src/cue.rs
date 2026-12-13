@@ -551,7 +551,27 @@ impl CueExporter {
             }
             _ => false,
         };
+        // Only annotated, single-line fields participate in the extra
+        // column. Reuse list measurements and the scalar encoders. The
+        // formatter aligns by Unicode code point, not by UTF-8 byte count.
+        let mut attr_width = 0;
+        if !multiline && self.options.include_attributes && !info.attrs.is_empty() {
+            let length = match (list, child.kind()) {
+                (Some(ListLayout::Inline { room }), _) => CLI_LINE_WIDTH
+                    .saturating_sub(usize::from(room) + column + width + 2)
+                    .max(2),
+                (_, ValueKind::Struct) => 2, // empty struct
+                (_, ValueKind::Bottom | ValueKind::Disjunction) => 0,
+                _ => {
+                    let mut measured = LineWidth::<{ u16::MAX as usize }>(0);
+                    self.write_value(child, &mut measured, 0, None, false, false, false, false)?;
+                    measured.0
+                }
+            };
+            attr_width = u16::try_from(length).unwrap_or_default();
+        }
         Ok(FieldLayout {
+            attr_width,
             width: if multiline { 0 } else { width },
             labels: usize::from(!multiline),
             starts_group: false,
@@ -577,6 +597,7 @@ impl CueExporter {
             {
                 let mut row = self.field_layout(info, child, depth * self.options.indent)?;
                 row.width = 0;
+                row.attr_width = 0;
                 row
             }
             None => FieldLayout::default(),
@@ -625,6 +646,7 @@ impl CueExporter {
             )?;
         }
         if has_attrs {
+            w.write_spaces(usize::from(row.attr_width))?;
             for attr in collect_dedup_attrs(&info.attrs) {
                 w.write_byte(b' ')?;
                 write_attr(w, attr)?;
@@ -992,13 +1014,13 @@ impl CueExporter {
 
 /// Count Unicode scalar values after escaping, stopping once the line
 /// no longer fits. Nested containers choose their own layout.
-struct LineWidth(usize);
+struct LineWidth<const LIMIT: usize = CLI_LINE_WIDTH>(usize);
 
-impl FormatWriter for LineWidth {
+impl<const LIMIT: usize> FormatWriter for LineWidth<LIMIT> {
     fn write_str(&mut self, s: &str) -> Result<(), ExportError> {
         self.0 += s
             .chars()
-            .take((CLI_LINE_WIDTH + 1).saturating_sub(self.0))
+            .take((LIMIT + 1).saturating_sub(self.0))
             .count();
         Ok(())
     }
@@ -1046,6 +1068,7 @@ enum ListLayout {
 #[derive(Default)]
 struct FieldLayout {
     starts_group: bool,
+    attr_width: u16,
     width: usize,
     labels: usize,
     list: Option<ListLayout>,
@@ -1056,7 +1079,15 @@ struct FieldLayout {
 fn align_fields(rows: &mut [FieldLayout]) {
     for group in rows.chunk_by_mut(|a, b| !b.starts_group && a.labels == b.labels) {
         let width = group.iter().map(|row| row.width).max().unwrap_or_default();
+        let attr_width = group
+            .iter()
+            .map(|row| row.attr_width)
+            .max()
+            .unwrap_or_default();
         for row in group {
+            if row.attr_width != 0 {
+                row.attr_width = attr_width - row.attr_width;
+            }
             let padding = width - row.width;
             row.width = match row.list {
                 Some(ListLayout::Inline { room }) if padding > usize::from(room) => 0,

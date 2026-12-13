@@ -2336,3 +2336,34 @@ fn e2e_deep_concrete_chains_survive_diagnostics_and_streaming_export() {
     }
     assert_eq!(result, r#"{"id":0}"#);
 }
+
+#[test]
+fn eval_aligns_attributes_after_annotated_values_only() {
+    let dir = FixtureDir::new("eval-attr-layout");
+    dir.write(
+        "in.cue",
+        r#"a: 11 @tag1(hello)
+bbbb: "日右é" @b()
+c: [1, 2] @c()
+d: 33322222222
+e: true @e() @other()
+f: x: "ok" @f()
+"#,
+    );
+    let out = run_rscue(dir.path(), &["eval", "-A", "in.cue"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        r#"a:    11     @tag1(hello)
+bbbb: "日右é"  @b()
+c:    [1, 2] @c()
+d:    33322222222
+e:    true   @e() @other()
+f: x: "ok" @f()
+"#
+    );
+}
