@@ -107,3 +107,28 @@ with TemporaryDirectory() as tmp:
             ["export", "items.cue"],
             output=[{"distinct": True, "repeated": False}],
         )
+
+    # Both decoders preserve positions for the same records. Verify every
+    # value outside the timed region before measuring successful exports.
+    Path("cue.mod").mkdir()
+    Path("cue.mod/module.cue").write_text(
+        'module: "example.org/bench"\nlanguage: version: "v0.18.0"\n'
+    )
+    records = [
+        {"id": i, "label": f"item-{i}", "ok": True, "nested": {"items": [i, i + 1]}}
+        for i in range(1000)
+    ]
+    Path("data.json").write_text(json.dumps(records))
+    Path("data.yaml").write_text("".join(
+        f"- id: {i}\n  label: item-{i}\n  ok: true\n  nested:\n    items: [{i}, {i + 1}]\n"
+        for i in range(len(records))
+    ))
+    for suffix in ("json", "yaml"):
+        Path("embed.cue").write_text(
+            f'@extern(embed)\npackage bench\nrecords: _ @embed(file="data.{suffix}")\n'
+        )
+        compare(
+            f"embed-{suffix}-{len(records)}",
+            ["export", "embed.cue"],
+            output=[{"records": records}],
+        )
