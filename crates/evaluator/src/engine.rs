@@ -3124,6 +3124,10 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
         }
     }
     let conjuncts = flat_conjuncts;
+    // An enclosing definition may supply the field schema independently
+    // of the projected value that fills it.
+    let has_schema =
+        conjuncts.len() > 1 && conjuncts.iter().any(|c| c.close_mode.is_inherited_closed());
     // A spread and a literal declared at the same field of one
     // definition contribute to the same closed set. Keep independent
     // enclosing definitions separate.
@@ -3176,6 +3180,7 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                     continue;
                 }
                 let unwrapped = try_collect_struct_recipes(
+                    has_schema,
                     *eid,
                     c.env,
                     c.close_mode,
@@ -3710,6 +3715,7 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn try_collect_struct_recipes<R, B, C, CD, DR>(
+    refinement: bool,
     expr_id: HirExprId,
     env: EnvId,
     close_mode: CloseMode,
@@ -3769,6 +3775,7 @@ where
                         _ => close_mode,
                     };
                     if !try_collect_struct_recipes(
+                        false,
                         operand,
                         env,
                         mode,
@@ -3820,6 +3827,7 @@ where
                 return true;
             }
             let ok_l = try_collect_struct_recipes(
+                false,
                 lhs,
                 env,
                 close_mode,
@@ -3853,6 +3861,7 @@ where
                 }
             }
             let ok_r = try_collect_struct_recipes(
+                false,
                 rhs,
                 env,
                 close_mode,
@@ -3914,6 +3923,7 @@ where
             let start = recipes.len();
             let extra = extra_vals.len();
             if try_collect_struct_recipes(
+                false,
                 arg,
                 env,
                 CloseMode::Open,
@@ -4014,8 +4024,23 @@ where
                         && !conjuncts.is_empty()
                         && conjuncts.iter().all(|c| c.close_mode.is_inherited_closed())
                     {
-                        CloseMode::RecursiveClosed {
-                            allow_embedding_siblings: current_allow_siblings(env, state),
+                        let allow_embedding_siblings = current_allow_siblings(env, state);
+                        // Go CUE v0.18 treats a literal projected from an
+                        // instantiated value as data when refining an existing
+                        // schema. The receiving schema still validates it.
+                        // References to definitions and explicit close calls
+                        // retain their own boundaries.
+                        if refinement
+                            && state.arena.vertex(root_v).is_explicit_unify
+                            && conjuncts.iter().all(|c| is_literal(c, state.hir))
+                        {
+                            CloseMode::PostfixOpened {
+                                allow_embedding_siblings,
+                            }
+                        } else {
+                            CloseMode::RecursiveClosed {
+                                allow_embedding_siblings,
+                            }
                         }
                     } else {
                         eff_close
@@ -4045,6 +4070,7 @@ where
             let before_r = recipes.len();
             let before_e = extra_vals.len();
             if try_collect_struct_recipes(
+                false,
                 expr,
                 env,
                 opened_cm,
@@ -4399,6 +4425,7 @@ where
                     _ => *eid,
                 };
                 if !try_collect_struct_recipes(
+                    false,
                     root_expr,
                     c.env,
                     eff_cm,
@@ -4905,6 +4932,7 @@ fn expand_struct<R, B, C, CD, DR>(
             let selected_iteration_value = iteration.is_some()
                 && matches!(state.hir.expr(emb.expr), HirExpr::Selector { label, .. } if !label.is_definition());
             if !selected_iteration_value && try_collect_struct_recipes(
+                false,
                 emb.expr,
                 emb.env,
                 emb.close_mode,

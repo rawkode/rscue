@@ -1208,3 +1208,37 @@ fn a_cyclic_absence_test_stays_pending_after_a_sibling_yields() {
     assert!(!result.has_errors(), "{:?}", result.value.collect_errors());
     assert!(export_json(&result.value).is_err());
 }
+
+#[test]
+fn an_instantiated_projection_can_fill_a_field_with_its_own_schema() {
+    let schema = r#"
+        #Service: {ci: {pipelines: {enabled: true}}}
+        _service: #Service & {}
+        #CI: {providers?: [string], pipelines?: {enabled: bool}}
+        #Project: {ci?: {#CI}}
+        #Project
+        ci: providers: ["example"]
+        ci: _service.ci
+    "#;
+    assert_eq!(
+        export(schema),
+        json!({"ci":{"providers":["example"],"pipelines":{"enabled":true}}})
+    );
+    for extra in [
+        "ci: typo: 1",
+        "ci: providers: [2]",
+        "ci: pipelines: typo: 1",
+    ] {
+        assert!(
+            evaluate(&format!("{schema}\n{extra}")).has_errors(),
+            "{extra}"
+        );
+    }
+    for explicit in ["#Inner", "close({pipelines: {enabled: true}})"] {
+        let src = schema.replace(
+            "#Service: {ci: {pipelines: {enabled: true}}}",
+            &format!("#Inner: {{pipelines: {{enabled: true}}}}\n#Service: {{ci: {explicit}}}"),
+        );
+        assert!(evaluate(&src).has_errors(), "{src}");
+    }
+}

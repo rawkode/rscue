@@ -2867,6 +2867,7 @@ where
         };
         if operands.iter().all(|&operand| {
             crate::engine::try_collect_struct_recipes(
+                false,
                 operand,
                 env,
                 close_mode,
