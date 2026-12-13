@@ -716,9 +716,9 @@ impl ValueView for EvalNode {
     }
 
     #[inline]
-    fn validator(&self) -> Option<&dyn ValidatorConstraint> {
+    fn shared_validator(&self) -> Option<&Arc<dyn ValidatorConstraint>> {
         match self {
-            Self::Validator { constraint, .. } => Some(constraint.as_ref()),
+            Self::Validator { constraint, .. } => Some(constraint),
             _ => None,
         }
     }
@@ -849,8 +849,8 @@ impl ValueView for EvalValueView<'_> {
         self.node.default_view()
     }
     #[inline]
-    fn validator(&self) -> Option<&dyn ValidatorConstraint> {
-        self.node.validator()
+    fn shared_validator(&self) -> Option<&Arc<dyn ValidatorConstraint>> {
+        self.node.shared_validator()
     }
 }
 
@@ -1055,8 +1055,8 @@ impl ValueView for EvaluatedValue {
         self.root.default_view()
     }
     #[inline]
-    fn validator(&self) -> Option<&dyn ValidatorConstraint> {
-        self.root.validator()
+    fn shared_validator(&self) -> Option<&Arc<dyn ValidatorConstraint>> {
+        self.root.shared_validator()
     }
 }
 
@@ -1497,7 +1497,7 @@ pub enum ArenaView<'a> {
         variants: SmallVec<[(bool, Box<ArenaView<'a>>); 4]>,
         default_view: Option<Box<ArenaView<'a>>>,
     },
-    Validator(&'a dyn ValidatorConstraint),
+    Validator(&'a Arc<dyn ValidatorConstraint>),
     OwnedNode(Arc<EvalNode>),
 }
 
@@ -1658,7 +1658,7 @@ impl<'a> ArenaView<'a> {
             VertexValue::Disjunction(disj) => Self::from_disjunction(disj, arena, interner),
             VertexValue::Validator(vs) => {
                 if vs.len() == 1 {
-                    Self::Validator(vs[0].as_ref())
+                    Self::Validator(&vs[0])
                 } else {
                     let mut memo = FxHashMap::default();
                     Self::OwnedNode(freeze_value(val, arena, interner, &mut memo))
@@ -1954,10 +1954,10 @@ impl ValueView for ArenaView<'_> {
         }
     }
 
-    fn validator(&self) -> Option<&dyn ValidatorConstraint> {
+    fn shared_validator(&self) -> Option<&Arc<dyn ValidatorConstraint>> {
         match self {
             Self::Validator(v) => Some(*v),
-            Self::OwnedNode(n) => n.validator(),
+            Self::OwnedNode(n) => n.shared_validator(),
             _ => None,
         }
     }

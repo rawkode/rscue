@@ -555,6 +555,13 @@ pub trait ValueView {
     /// Returns the [`ValidatorConstraint`] if `kind() == ValueKind::Validator`.
     #[inline]
     fn validator(&self) -> Option<&dyn ValidatorConstraint> {
+        self.shared_validator().map(Arc::as_ref)
+    }
+
+    /// A shareable constraint for builtins that return owned copies of their
+    /// arguments. Borrow-only implementations may implement just `validator`.
+    #[inline]
+    fn shared_validator(&self) -> Option<&Arc<dyn ValidatorConstraint>> {
         None
     }
 }
@@ -1028,9 +1035,9 @@ impl ValueView for MaterializedValue {
     }
 
     #[inline]
-    fn validator(&self) -> Option<&dyn ValidatorConstraint> {
+    fn shared_validator(&self) -> Option<&Arc<dyn ValidatorConstraint>> {
         match self {
-            Self::Validator(v) => Some(v.as_ref()),
+            Self::Validator(v) => Some(v),
             _ => None,
         }
     }

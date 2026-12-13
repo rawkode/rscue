@@ -62,3 +62,16 @@ fn float_range_types_are_bounded_numbers() {
         assert!(evaluate(&format!("v: {value}")).has_errors(), "{value}");
     }
 }
+
+#[test]
+fn list_operations_preserve_validators_when_copying_elements() {
+    let schema = "import \"list\"\nimport \"strings\"\nx: list.Repeat([uint8], 2)\ny: list.Reverse([strings.MaxRunes(3)])";
+    assert_eq!(
+        export(&format!("{schema}\nx: [0, 255]\ny: [\"abc\"]")),
+        json!({"x":[0,255], "y":["abc"]})
+    );
+    for invalid in ["x: [256, 1]", "x: [0, -1]", "x: [0, 1.5]", "y: [\"abcd\"]"] {
+        let result = evaluate(&format!("{schema}\n{invalid}"));
+        assert!(result.has_errors(), "{invalid} should be rejected");
+    }
+}

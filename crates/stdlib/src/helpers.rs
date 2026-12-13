@@ -539,17 +539,19 @@ pub fn materialize_view(v: &dyn ValueView) -> Result<MaterializedValue, Validato
             }
             Ok(MaterializedValue::disjunction(variants))
         }
-        ValueKind::Validator => {
-            // `ValidatorConstraint` is trait-object borrowed; if called via `materialize_view`
-            // outside `MaterializedValue`, preserve its description or return incomplete if uncloneable.
-            Err(ValidatorError::new(
-                BottomKind::EvalError,
-                format!(
-                    "cannot clone borrowed validator {:?} into MaterializedValue",
-                    v.validator().map(|c| c.describe())
-                ),
-            ))
-        }
+        ValueKind::Validator => v
+            .shared_validator()
+            .cloned()
+            .map(MaterializedValue::Validator)
+            .ok_or_else(|| {
+                ValidatorError::new(
+                    BottomKind::EvalError,
+                    format!(
+                        "cannot clone borrowed validator {:?} into MaterializedValue",
+                        v.validator().map(|c| c.describe())
+                    ),
+                )
+            }),
     }
 }
 
