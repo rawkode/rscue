@@ -1104,29 +1104,7 @@ impl ClosednessPolicy for CueClosednessPolicy {
         }
         if let VertexValue::Struct(st_arc) = val {
             let st = Arc::make_mut(st_arc);
-            st.is_closed = true;
-            if !st.has_ellipsis {
-                let allowed_fields: SmallVec<[LabelId; 8]> = st
-                    .fields
-                    .iter()
-                    .filter(|f| f.label.is_regular())
-                    .map(|f| f.label)
-                    .collect();
-                let patterns: SmallVec<[VertexId; 2]> =
-                    st.patterns.iter().map(|p| p.pattern).collect();
-                st.closed_sets.push(ClosedSet {
-                    allowed_fields,
-                    patterns,
-                    is_open: false,
-                    definition: None,
-                    from_enclosing_def: false,
-                    def_env: None,
-                    conjunct_env: None,
-                    closed_group: None,
-                    parent_groups: SmallVec::new(),
-                    span,
-                });
-            }
+            st.close(span);
         }
     }
 

@@ -529,6 +529,34 @@ pub struct StructData {
 }
 
 impl StructData {
+    /// Freeze the allowed field set when applying an explicit close or
+    /// importing a closed struct from the public materialized value API.
+    pub(crate) fn close(&mut self, span: Span) {
+        self.is_closed = true;
+        if !self.has_ellipsis {
+            let allowed_fields: SmallVec<[LabelId; 8]> = self
+                .fields
+                .iter()
+                .filter(|f| f.label.is_regular())
+                .map(|f| f.label)
+                .collect();
+            let patterns: SmallVec<[VertexId; 2]> =
+                self.patterns.iter().map(|p| p.pattern).collect();
+            self.closed_sets.push(ClosedSet {
+                allowed_fields,
+                patterns,
+                is_open: false,
+                definition: None,
+                from_enclosing_def: false,
+                def_env: None,
+                conjunct_env: None,
+                closed_group: None,
+                parent_groups: SmallVec::new(),
+                span,
+            });
+        }
+    }
+
     /// Computes Go CUE's topological merge order (`internal/core/toposort`) into `export_order`
     /// while leaving `fields` in Arc insertion order (used by comprehension iteration).
     pub fn toposort_fields(&mut self, interner: &rscue_core::FxInterner) {

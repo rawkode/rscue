@@ -1991,7 +1991,6 @@ pub fn materialized_to_vertex_value(
         MaterializedValue::Bytes(None) => VertexValue::bytes_type(),
         MaterializedValue::Struct(ms) => {
             let mut st = crate::graph::StructData {
-                is_closed: ms.is_closed,
                 has_plain_literal: true,
                 ..Default::default()
             };
@@ -2017,6 +2016,9 @@ pub fn materialized_to_vertex_value(
                     st.push_field_attr(slot_idx, Arc::new(a));
                 }
                 let _ = kind == LabelKind::Regular;
+            }
+            if ms.is_closed {
+                st.close(span);
             }
             VertexValue::struct_val(st)
         }
