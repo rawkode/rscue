@@ -572,6 +572,10 @@ pub(crate) fn materialized_to_hir_expr(
     hir: &mut HirArena,
 ) -> HirExprId {
     match value {
+        MaterializedValue::Top => hir.alloc_expr(HirExpr::Ref {
+            reference: rscue_hir::ResolvedRef::Universe(rscue_hir::UniverseSymbol::Top),
+            span,
+        }),
         MaterializedValue::Null => hir.alloc_expr(HirExpr::Null(span)),
         MaterializedValue::Bool(Some(flag)) => hir.alloc_expr(HirExpr::Bool { value: *flag, span }),
         MaterializedValue::Int(Some(n)) => hir.alloc_expr(HirExpr::Int {

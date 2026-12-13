@@ -372,6 +372,9 @@ pub enum EvalNode {
     /// `{ "x", @yaml(,tag="!Type") }`. Field attributes stay on `FieldInfo`.
     Annotated {
         attrs: Vec<Attr>,
+        /// A scalar embedding can still carry CUE definitions, for
+        /// example a protobuf enum symbol's #enumValue.
+        definitions: Vec<(String, Arc<EvalNode>)>,
         value: Arc<EvalNode>,
     },
     /// Preserve the expression for partial CUE output without making it a
@@ -686,6 +689,11 @@ impl ValueView for EvalNode {
 
     #[inline]
     fn lookup_field(&self, name: &str) -> Option<&dyn ValueView> {
+        if let Self::Annotated { definitions, .. } = self
+            && let Some((_, value)) = definitions.iter().find(|(label, _)| label == name)
+        {
+            return Some(value.as_ref());
+        }
         match self.unannotated() {
             Self::Struct {
                 fields,
@@ -1572,11 +1580,32 @@ fn freeze_contents(
                     return Arc::new(EvalNode::Bottom(b.to_bottom_data()));
                 }
                 let value = freeze_value_impl(scalar, arena, interner, memo, export_only, origin);
-                if st.attrs.is_empty() {
+                let mut definitions = Vec::new();
+                if !export_only {
+                    for field in &st.fields {
+                        if field.label.is_definition()
+                            && arena.vertex(field.value).state != EvalState::Unstarted
+                        {
+                            definitions.push((
+                                interner.resolve(field.label).to_string(),
+                                freeze_vertex_impl(
+                                    field.value,
+                                    arena,
+                                    interner,
+                                    memo,
+                                    false,
+                                    origin,
+                                ),
+                            ));
+                        }
+                    }
+                }
+                if st.attrs.is_empty() && definitions.is_empty() {
                     return value;
                 }
                 return Arc::new(EvalNode::Annotated {
                     attrs: st.attrs.clone(),
+                    definitions,
                     value,
                 });
             }

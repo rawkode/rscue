@@ -194,3 +194,45 @@ fn standalone_sessions_can_opt_into_working_module_resolution() {
     let standalone = evaluate("source.cue", &options);
     assert!(standalone.diagnostics.iter().any(|d| d.message.contains("cannot embed files when not in a module")));
 }
+
+#[test]
+fn schema_top_probe_retains_definitions_on_embedded_scalars() {
+    use rscue_core::{InMemorySourceMap, MaterializedValue, Span, VecDiagnosticSink};
+    use rscue_loader::{CuePackageLoader, LoadOptions, PackageLoader};
+    let fs = MemoryFileSystem::new().with_file(
+        "/proj/schema.cue",
+        r#"package demo
+color: {"RED", #enumValue: 1} | {"BLUE", #enumValue: 2}
+"#,
+    );
+    let mut map = InMemorySourceMap::new();
+    let loaded = CuePackageLoader::with_offline_fs(&fs)
+        .load_args(
+            Path::new("/proj"),
+            &["."],
+            &LoadOptions::default(),
+            &mut map,
+            &mut VecDiagnosticSink::new(),
+        )
+        .unwrap();
+    let schema = CueEvaluator::new()
+        .compile_schema(&loaded, &mut map, &fs, &EvalOptions::default())
+        .unwrap();
+    let result = schema
+        .with_session(|s| s.inspect(&MaterializedValue::Top, Span::dummy()))
+        .unwrap();
+    let color = result.lookup_field("color").unwrap();
+    assert_eq!(color.disjunction_len(), 2, "{result:#?}");
+    for (index, name) in ["RED", "BLUE"].into_iter().enumerate() {
+        let (_, branch) = color.disjunction_variant(index).unwrap();
+        assert_eq!(branch.as_str(), Some(name));
+        let id = branch
+            .lookup_field("#enumValue")
+            .and_then(ValueView::as_int);
+        assert_eq!(
+            id.map(ToString::to_string),
+            Some((index + 1).to_string()),
+            "{result:#?}"
+        );
+    }
+}

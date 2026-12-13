@@ -1,6 +1,6 @@
 //! Reusable validation for materialized data. Only immutable compilation state is shared.
 use super::*;
-use crate::{CloseMode, Conjunct, ConjunctSource};
+use crate::{CloseMode, Conjunct, ConjunctSource, VertexId};
 use rscue_core::{MaterializedValue, Span};
 
 /// Compiled package graph for one root, optionally selecting a schema with
@@ -99,6 +99,17 @@ impl SchemaSession<'_, '_> {
     /// Unify an independent data document with this schema. No values, tags or
     /// memoized unifications from previous documents enter the new engine.
     pub fn validate(&mut self, data: &MaterializedValue, span: Span) -> EvaluatedValue {
+        self.evaluate(data, span, false)
+    }
+
+    /// Inspect constraints by unifying just the shape of a document. Top
+    /// placeholders leave scalar types unconstrained. This also resolves
+    /// scalar metadata on non-default alternatives, which validation can skip.
+    pub fn inspect(&mut self, shape: &MaterializedValue, span: Span) -> EvaluatedValue {
+        self.evaluate(shape, span, true)
+    }
+
+    fn evaluate(&mut self, data: &MaterializedValue, span: Span, inspect: bool) -> EvaluatedValue {
         let schema = self.schema;
         // Keep the compiled prefix and allocation capacity, but discard all
         // previous document literals, including dynamically interned labels.
@@ -141,6 +152,9 @@ impl SchemaSession<'_, '_> {
             vertex.conjuncts.rotate_right(1);
             engine.eval_vertex(target);
             engine.materialize_recursive(target);
+            if inspect {
+                resolve_scalar_definitions(&mut engine, target);
+            }
         }
         let node = freeze_evaluated(
             target,
@@ -150,5 +164,40 @@ impl SchemaSession<'_, '_> {
             &schema.program.docs,
         );
         EvaluatedValue::with_diagnostics(node, Arc::clone(&schema.diagnostics))
+    }
+}
+
+// Walk the already evaluated graph once. Do not materialize entire
+// alternatives or unbounded list tails, which can be recursive schemas.
+fn resolve_scalar_definitions(engine: &mut CueEvalEngine<'_>, root: VertexId) {
+    let mut seen = FxHashSet::default();
+    let mut todo = vec![root];
+    while let Some(id) = todo.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        match &engine.state.arena.vertex(id).value {
+            VertexValue::Struct(st) if st.embedded_scalar.is_some() => {
+                let st = Arc::clone(st);
+                for field in &st.fields {
+                    if field.label.is_definition() {
+                        engine.eval_vertex(field.value);
+                    }
+                }
+            }
+            VertexValue::Struct(st) => {
+                todo.extend(
+                    st.fields
+                        .iter()
+                        .filter(|f| f.label.is_regular())
+                        .map(|f| f.value),
+                );
+            }
+            VertexValue::List(list) => todo.extend(list.elems.iter().copied()),
+            VertexValue::Disjunction(choices) => {
+                todo.extend(choices.variants.iter().map(|b| b.vertex));
+            }
+            _ => {}
+        }
     }
 }
