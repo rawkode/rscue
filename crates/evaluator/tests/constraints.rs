@@ -770,3 +770,20 @@ fn embeddings_propagate_late_conjuncts_in_both_directions() {
         assert!(evaluate(&format!("{src}\ny: 3")).has_errors());
     }
 }
+
+#[test]
+fn embedded_selectors_observe_new_declarations_in_the_base() {
+    let src = "e: {}, c: d: e: f: 1, c.d, c: d: c: d: e: g: 2";
+    assert_eq!(
+        export(src),
+        json!({
+            "e":{"f":1,"g":2},
+            "c":{"d":{"e":{"f":1,"g":2},"c":{"d":{"e":{"g":2}}}}}
+        })
+    );
+    assert!(evaluate(&format!("{src}, e: g: 1")).has_errors());
+    let src = "a: b: x: y: v: 1, x: y: a: b: w: 2, a.b, x.y";
+    let v = export(src);
+    assert_eq!(v["v"], 1);
+    assert_eq!(v["w"], 2);
+}

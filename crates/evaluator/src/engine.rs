@@ -4323,13 +4323,17 @@ struct PendingEmb {
 }
 
 impl PendingEmb {
-    /// A bare field of this struct may receive further conjuncts from
+    /// A local field, including the root of a selector, can receive conjuncts from
     /// another embedding. Its recipes must then contribute to the host too.
     fn local_source<R>(&self, host: VertexId, state: &EngineState<'_, R>) -> Option<VertexId> {
+        let mut source = self.expr;
+        while let HirExpr::Selector { base, .. } = state.hir.expr(source) {
+            source = *base;
+        }
         let &HirExpr::Ref {
             reference: ResolvedRef::Field { depth, label },
             ..
-        } = state.hir.expr(self.expr)
+        } = state.hir.expr(source)
         else {
             return None;
         };
@@ -4348,16 +4352,27 @@ struct LocalEmbedding {
     index: usize,
     source: VertexId,
     installed: usize,
+    literals: SmallVec<[HirStructId; 2]>,
 }
 
 impl LocalEmbedding {
-    fn changed(&mut self, arena: &EvalArena) -> Option<usize> {
-        let len = arena.vertex(self.source).conjuncts.len();
-        if len <= self.installed {
-            return None;
-        }
-        self.installed = len;
-        Some(self.index)
+    fn changed(&self, arena: &EvalArena) -> bool {
+        arena.vertex(self.source).conjuncts.len() > self.installed
+    }
+
+    // Re-evaluating a selector rebuilds lexical frames. Compare literal
+    // origins in declaration order so those fresh environment IDs don't
+    // send old declarations back through the same embedding indefinitely.
+    fn record(&mut self, literals: impl Iterator<Item = HirStructId>) -> usize {
+        let next = literals.collect::<SmallVec<[_; 2]>>();
+        let prefix = self
+            .literals
+            .iter()
+            .zip(&next)
+            .take_while(|(a, b)| a == b)
+            .count();
+        self.literals = next;
+        prefix
     }
 }
 
@@ -4648,19 +4663,19 @@ fn expand_struct<R, B, C, CD, DR>(
         loop {
             // Drain new embeddings first, then revisit sources that grew.
             // installed_sids ensures each new literal is installed only once.
-            let revisit = emb_idx == pending_embs.len();
-            let index = if revisit {
-                let Some(i) = local_embeddings
-                    .iter_mut()
-                    .find_map(|e| e.changed(&state.arena))
-                else {
-                    break;
-                };
-                i
-            } else {
+            let (index, retry) = if emb_idx < pending_embs.len() {
                 emb_idx += 1;
-                emb_idx - 1
+                (emb_idx - 1, None)
+            } else if let Some(entry) = local_embeddings
+                .iter_mut()
+                .find(|e| e.changed(&state.arena))
+            {
+                entry.installed = state.arena.vertex(entry.source).conjuncts.len();
+                (entry.index, Some(entry))
+            } else {
+                break;
             };
+            let revisit = retry.is_some();
             let emb = pending_embs[index].clone();
             // A comprehension reuses the same embedding expression with different bindings.
             let iteration = state
@@ -4725,22 +4740,29 @@ fn expand_struct<R, B, C, CD, DR>(
                 cycle_detector,
                 default_resolver,
             ) {
-                if !revisit && sub_extra.is_empty()
-                    && let Some(source) = emb.local_source(target_vid, state)
-                {
-                    local_embeddings.push(LocalEmbedding {
-                        index,
-                        source,
-                        installed: state.arena.vertex(source).conjuncts.len(),
-                    });
-                }
+                let skip = if let Some(entry) = retry {
+                    entry.record(sub_recipes.iter().map(|r| r.0))
+                } else {
+                    if sub_extra.is_empty()
+                        && let Some(source) = emb.local_source(target_vid, state)
+                    {
+                        local_embeddings.push(LocalEmbedding {
+                            index,
+                            source,
+                            installed: state.arena.vertex(source).conjuncts.len(),
+                            literals: sub_recipes.iter().map(|r| r.0).collect(),
+                        });
+                    }
+                    0
+                };
                 let allow_sib = match emb.close_mode {
                     CloseMode::RecursiveClosed {
                         allow_embedding_siblings,
                     } => allow_embedding_siblings,
                     _ => current_allow_siblings(emb.env, state),
                 };
-                for (sid, s_env, s_cm, sr_span, _, force_ref) in sub_recipes {
+                for (sid, s_env, s_cm, sr_span, _, force_ref) in sub_recipes.into_iter().skip(skip)
+                {
                     if installed_sids.contains(&(sid, s_env, emb.owner_cs)) {
                         continue;
                     }
