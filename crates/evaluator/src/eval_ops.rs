@@ -1095,7 +1095,7 @@ where
                 }
             } else {
                 let is_eval_err = as_selector
-                    && (!label.is_definition() || st.is_closed)
+                    && st.is_closed
                     && !st.has_ellipsis
                     && st.patterns.is_empty()
                     && state.arena.vertex(struct_vertex).state == EvalState::Evaluated;
@@ -2858,6 +2858,27 @@ where
         return state.arena.alloc_val(VertexValue::Bottom(b), span);
     }
 
+    // List literals contain lazy element vertices. Force them before
+    // distinguishing a deferred constraint from removed list arithmetic.
+    if matches!(op, HirBinaryOp::Eq | HirBinaryOp::Ne)
+        || matches!(op, HirBinaryOp::Add | HirBinaryOp::Mul)
+            && (matches!(lval, VertexValue::List(_)) || matches!(rval, VertexValue::List(_)))
+    {
+        for (id, value) in [(lv, &lval), (rv, &rval)] {
+            if matches!(value, VertexValue::Struct(_) | VertexValue::List(_)) {
+                materialize_vertex_with_policies(
+                    id,
+                    0,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+            }
+        }
+    }
     let ops = CueNumericOps::default();
     let res = match op {
         HirBinaryOp::And => unreachable!(),
@@ -2910,30 +2931,6 @@ where
             ),
         },
         HirBinaryOp::Eq | HirBinaryOp::Ne => {
-            if matches!(lval, VertexValue::Struct(_) | VertexValue::List(_)) {
-                materialize_vertex_with_policies(
-                    lv,
-                    0,
-                    state,
-                    unifier,
-                    bound_checker,
-                    closedness,
-                    cycle_detector,
-                    default_resolver,
-                );
-            }
-            if matches!(rval, VertexValue::Struct(_) | VertexValue::List(_)) {
-                materialize_vertex_with_policies(
-                    rv,
-                    0,
-                    state,
-                    unifier,
-                    bound_checker,
-                    closedness,
-                    cycle_detector,
-                    default_resolver,
-                );
-            }
             let lf = unwrap_default_val(&state.arena.vertex(lv).value, &state.arena);
             let rf = unwrap_default_val(&state.arena.vertex(rv).value, &state.arena);
             match vertex_values_structurally_equal(lf, rf, &state.arena, &ops) {

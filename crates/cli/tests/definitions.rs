@@ -392,3 +392,25 @@ fn list_arithmetic_is_deferred_only_for_incomplete_elements() {
         assert!(String::from_utf8_lossy(&out.stderr).contains(replacement));
     }
 }
+
+#[test]
+fn vet_distinguishes_missing_fields_in_open_and_closed_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    for (source, open) in [
+        ("a: {}\nx: a.b", true),
+        ("a: {...}\nx: a.b", true),
+        ("a: close({})\nx: a.b", false),
+        ("#A: {}\nx: #A.b", false),
+    ] {
+        std::fs::write(cwd.join("config.cue"), source).unwrap();
+        let result = run(cwd, &["vet", "-c=false", "config.cue"]);
+        assert_eq!(
+            result.status.success(),
+            open,
+            "{source}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(!run(cwd, &["export", "config.cue"]).status.success());
+    }
+}
