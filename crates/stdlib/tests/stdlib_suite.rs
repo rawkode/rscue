@@ -1,4 +1,4 @@
-//! Comprehensive integration tests for all 22 CUE stdlib & universe packages in `rscue-stdlib`.
+//! Comprehensive integration tests for the CUE stdlib & universe packages in `rscue-stdlib`.
 
 use std::sync::Arc;
 
@@ -118,6 +118,9 @@ fn registry_and_traits_smoke() {
         "encoding/base64",
         "encoding/hex",
         "encoding/csv",
+        "crypto/ed25519",
+        "crypto/hmac",
+        "crypto/sha1",
         "crypto/sha256",
         "crypto/sha512",
         "crypto/md5",
@@ -131,7 +134,7 @@ fn registry_and_traits_smoke() {
         assert_eq!(pkg.import_path(), p);
         assert!(!pkg.symbol_names().is_empty());
     }
-    assert_eq!(reg.len(), 22);
+    assert_eq!(reg.len(), expected_pkgs.len());
 
     // Object-safe trait boundary check
     let dyn_reg: &dyn StdlibRegistry = &reg;
@@ -1379,3 +1382,62 @@ fn open_list_and_yaml_plain_scalar_parity() {
     assert_eq!(field(&roundtrip, "h"), str_v("? bar"));
 }
 
+#[test]
+fn hmac_hash_functions_and_ed25519_verification() {
+    let reg = DefaultStdlibRegistry::new();
+    let sha1 = call_pkg(&reg, "crypto/sha1", "Sum", &[&str_v("abc")]);
+    assert_eq!(
+        hex::encode(sha1.as_bytes().unwrap()),
+        "a9993e364706816aba3e25717850c26c9cd0d89d"
+    );
+    let hmac = call_pkg(
+        &reg,
+        "crypto/hmac",
+        "Sign",
+        &[&str_v("SHA256"), &bytes_v(&[0x0b; 20]), &str_v("Hi There")],
+    );
+    assert_eq!(
+        hex::encode(hmac.as_bytes().unwrap()),
+        "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+    );
+    let bad = call_pkg_err(
+        &reg,
+        "crypto/hmac",
+        "Sign",
+        &[&str_v("sha256"), &str_v("k"), &str_v("msg")],
+    );
+    assert!(bad.message.contains("unsupported hash function"));
+
+    // RFC 8032, test vector 1.
+    let pkg = "crypto/ed25519";
+    let key = bytes_v(
+        &hex::decode("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a").unwrap(),
+    );
+    let sig = bytes_v(
+        &hex::decode(concat!(
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155",
+            "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+        ))
+        .unwrap(),
+    );
+    let empty = bytes_v(&[]);
+    assert!(
+        make_validator(&reg, pkg, "Valid", &[&empty, &sig])
+            .validate(&key)
+            .is_ok()
+    );
+    for (message, signature, expected) in [
+        (&empty, &sig, true),
+        (&str_v("x"), &sig, false),
+        (&empty, &empty, false),
+    ] {
+        assert_eq!(
+            call_pkg(&reg, pkg, "Valid", &[&key, message, signature]).as_bool(),
+            Some(expected)
+        );
+    }
+    assert_eq!(
+        call_pkg_err(&reg, pkg, "Valid", &[&empty, &empty, &sig]).kind,
+        BottomKind::EvalError
+    );
+}

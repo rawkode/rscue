@@ -16,7 +16,9 @@ htmlize = { version = "1.1", features = ["entities"] }
 bigdecimal.workspace = true
 chrono.workspace = true
 csv.workspace = true
+ed25519-dalek.workspace = true
 hex.workspace = true
+hmac.workspace = true
 indexmap.workspace = true
 md-5.workspace = true
 num-bigint.workspace = true
@@ -26,6 +28,7 @@ rscue-core.workspace = true
 rustc-hash.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha1.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
