@@ -844,3 +844,64 @@ fn the_default_alone_does_not_identify_a_nested_choice() {
     }
     assert_eq!(export("x: {a: *1 | 2} | {a: 2 | *1}"), json!({"x":{"a":1}}));
 }
+
+#[test]
+fn opening_a_choice_preserves_the_original_definition() {
+    let schema = r#"
+        #A: {a: int}
+        #C: {c: string}
+        #Pick: *#A | #C
+        #Metadata: {
+            (#A | {})...
+            (#C | {})...
+        }
+        combined: #Metadata & {a: 1, c: "y"}
+        chosen: #Pick... & {a: 1, other: true}
+    "#;
+    assert_eq!(
+        export(schema),
+        json!({"combined":{"a":1,"c":"y"},"chosen":{"a":1,"other":true}})
+    );
+    assert!(evaluate(&format!("{schema}\nclosed: #Pick & {{a: 1, other: true}}")).has_errors());
+}
+
+#[test]
+fn embedded_choices_share_closedness_and_keep_surviving_defaults() {
+    let schema = r#"
+        #T: {
+            *{} | {a: string} | {b: string}
+            *{} | {c: int} | {d: int}
+            *{} | {e: bool}
+        }
+        x: #T & {a: "hello"}
+        y: #T & {b: "world", e: false}
+        z: #T & {d: 42}
+    "#;
+    assert_eq!(
+        export(schema),
+        json!({"x":{"a":"hello"},"y":{"b":"world","e":false},"z":{"d":42}})
+    );
+    for invalid in ["{f: true}", "{d: false}", "{c: 1, extra: 2}"] {
+        assert!(evaluate(&format!("{schema}\nw: #T & {invalid}")).has_errors());
+    }
+}
+
+#[test]
+fn equivalent_paths_can_supply_different_defaults() {
+    assert_eq!(
+        export(
+            r#"
+            #T: {
+                *{} | {a: int} | {b: int}
+                *{} | {c: 1} | {d: 1}
+                *{} | {a: 1} | {z: 1}
+            }
+            x: #T & {a: 1, c: 1}
+            "#,
+        ),
+        json!({"x":{"a":1,"c":1}})
+    );
+    let conflict = evaluate("x: {*{a: 1} | {a: 2}, *{a: 2} | {a: 1}}");
+    assert!(!conflict.has_errors());
+    assert!(export_json(&conflict.value).is_err());
+}

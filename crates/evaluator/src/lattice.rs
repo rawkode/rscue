@@ -1164,9 +1164,32 @@ impl ClosednessPolicy for CueClosednessPolicy {
                 }
             }
         }
-        if let VertexValue::Struct(st_arc) = val {
-            let st = Arc::make_mut(st_arc);
-            open_inherited(st, arena, true);
+        match val {
+            VertexValue::Struct(st) => open_inherited(Arc::make_mut(st), arena, true),
+            VertexValue::Disjunction(choices) => {
+                let choices = Arc::make_mut(choices);
+                for branch in &mut choices.variants {
+                    // A reference may be used closed elsewhere. Open an
+                    // independent value and keep its default linked to it.
+                    let old = arena.vertex(branch.vertex);
+                    if !matches!(
+                        old.value,
+                        VertexValue::Struct(_) | VertexValue::Disjunction(_)
+                    ) {
+                        continue;
+                    }
+                    let span = old.span;
+                    let mut value = old.value.clone();
+                    self.apply_postfix_open(&mut value, arena);
+                    let opened = arena.alloc_val(value, span);
+                    arena.vertex_mut(opened).postfix_opened = true;
+                    if choices.default_vertex == Some(branch.vertex) {
+                        choices.default_vertex = Some(opened);
+                    }
+                    branch.vertex = opened;
+                }
+            }
+            _ => {}
         }
     }
 }

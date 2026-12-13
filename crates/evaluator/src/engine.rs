@@ -4390,6 +4390,7 @@ struct PendingComp {
     root_span: Option<Span>,
 }
 
+mod choices;
 mod comprehensions;
 
 #[allow(clippy::too_many_arguments)]
@@ -5492,16 +5493,18 @@ fn expand_struct<R, B, C, CD, DR>(
             }
         }
         let any_marked_default = disjunction_splits.iter().any(|s| s.has_default);
-        let mut current_branches: Vec<(StructData, bool, SmallVec<[VertexId; 2]>)> =
-            vec![(base_st, any_marked_default, SmallVec::new())];
-        let mut failed_u_vids: SmallVec<[VertexId; 4]> = SmallVec::new();
+        use choices::Candidate;
+        let mut current_branches = vec![Candidate {
+            data: base_st,
+            chosen: SmallVec::new(),
+        }];
 
         for (split_idx, split) in disjunction_splits.iter().enumerate() {
-            let mut next_branches: Vec<(StructData, bool, SmallVec<[VertexId; 2]>)> = Vec::new();
+            let mut next_branches = Vec::new();
             let mut split_failed: SmallVec<[VertexId; 4]> = SmallVec::new();
-            for (cur_base, cur_def, cur_chosen) in &current_branches {
+            for candidate in &current_branches {
                 for &(b_def, b_vid) in &split.branches {
-                    let mut branch_base = cur_base.clone();
+                    let mut branch_base = candidate.data.clone();
                     let mut eff_b_vid = b_vid;
                     if let VertexValue::Struct(b_st_arc) = state.arena.vertex(b_vid).value.clone() {
                         let added_fields: SmallVec<[LabelId; 8]> = b_st_arc
@@ -5598,10 +5601,7 @@ fn expand_struct<R, B, C, CD, DR>(
                             continue;
                         }
                         branch_base.embedded_scalar = Some(Box::new(value));
-                        let mut chosen = cur_chosen.clone();
-                        chosen.push(eff_b_vid);
-                        let next_def = *cur_def && (!split.has_default || b_def);
-                        next_branches.push((branch_base, next_def, chosen));
+                        next_branches.push(candidate.extend(branch_base, eff_b_vid, b_def));
                         continue;
                     }
                     let copy_vid = state
@@ -5634,17 +5634,17 @@ fn expand_struct<R, B, C, CD, DR>(
                     if crate::lattice::has_hard_bottom_recursive(&u_val, &state.arena) {
                         split_failed.push(u_vid);
                     } else if let VertexValue::Struct(ust) = u_val {
-                        let mut chosen = cur_chosen.clone();
-                        chosen.push(eff_b_vid);
-                        let next_def = *cur_def && (!split.has_default || b_def);
-                        next_branches.push((VertexValue::into_struct_owned(ust), next_def, chosen));
+                        next_branches.push(candidate.extend(
+                            VertexValue::into_struct_owned(ust),
+                            eff_b_vid,
+                            b_def,
+                        ));
                     }
                 }
             }
             if next_branches.is_empty() {
-                failed_u_vids = split_failed;
                 let mut best_bot: Option<(usize, BottomPayload)> = None;
-                for &fvid in &failed_u_vids {
+                for &fvid in &split_failed {
                     let fval = &state.arena.vertex(fvid).value;
                     if let Some((depth, err)) = crate::lattice::extract_deepest_hard_bottom(
                         fval,
@@ -5669,20 +5669,19 @@ fn expand_struct<R, B, C, CD, DR>(
                 vm.mat_flags = 0;
                 return;
             }
-            let _ = &failed_u_vids;
             current_branches = next_branches;
         }
 
         let orig_conjs = state.arena.vertex(target_vid).conjuncts.clone();
         let orig_origins = state.arena.vertex(target_vid).origin_structs.clone();
-        let branch_vertices: Vec<(bool, VertexId)> = current_branches
+        let product: Vec<_> = current_branches
             .into_iter()
-            .map(|(mut st, is_def, chosen)| {
+            .map(|Candidate { data: mut st, chosen }| {
                 if branch_conditions {
                     let selected: SmallVec<[(usize, VertexId); 2]> = disjunction_splits
                         .iter()
                         .zip(chosen.iter())
-                        .map(|(split, &branch)| (split.embedding, branch))
+                        .map(|(split, &(_, branch))| (split.embedding, branch))
                         .collect();
                     let candidate = state.arena.alloc_vertex(Vertex::new(span));
                     expand_struct(
@@ -5709,7 +5708,7 @@ fn expand_struct<R, B, C, CD, DR>(
                         cycle_detector,
                         default_resolver,
                     );
-                    return (is_def, candidate);
+                    return (chosen, candidate);
                 }
                 // The scalar is already the result of choosing a branch.
                 // Replaying the enclosing recipe here would re-enter the
@@ -5721,7 +5720,7 @@ fn expand_struct<R, B, C, CD, DR>(
                         } else {
                             VertexValue::struct_val(st)
                         };
-                    return (is_def, state.arena.alloc_val(value, span));
+                    return (chosen, state.arena.alloc_val(value, span));
                 }
                 let mut origins = st.origin_structs.clone();
                 for &os in &orig_origins {
@@ -5729,7 +5728,7 @@ fn expand_struct<R, B, C, CD, DR>(
                         origins.push(os);
                     }
                 }
-                for &b_vid in &chosen {
+                for &(_, b_vid) in &chosen {
                     for &os in &state.arena.vertex(b_vid).origin_structs {
                         if !origins.contains(&os) {
                             origins.push(os);
@@ -5739,7 +5738,7 @@ fn expand_struct<R, B, C, CD, DR>(
                 st.origin_structs = origins.clone();
                 let vid = state.arena.alloc_val(VertexValue::struct_val(st), span);
                 let mut conjs = orig_conjs.clone();
-                for b_vid in chosen {
+                for &(_, b_vid) in &chosen {
                     let b_conjs = state.arena.vertex(b_vid).conjuncts.clone();
                     if b_conjs.is_empty() {
                         let env_guess = conjs
@@ -5759,9 +5758,11 @@ fn expand_struct<R, B, C, CD, DR>(
                 }
                 state.arena.vertex_mut(vid).conjuncts = conjs;
                 state.arena.vertex_mut(vid).origin_structs = origins;
-                (is_def, vid)
+                (chosen, vid)
             })
             .collect();
+        let branch_vertices =
+            choices::select_defaults(product, any_marked_default, &state.arena, state.hir);
         let norm = default_resolver.normalize_disjunction_with_hir(
             branch_vertices,
             any_marked_default,
@@ -6409,11 +6410,26 @@ fn install_hir_struct<R: StdlibRegistry>(
     state.arena.vertex_mut(target_vid).value = VertexValue::struct_val(st_data);
 
     for &emb_expr in state.hir.expr_list(st_hir.embeddings) {
+        // Each inline alternative contributes its fields to the owning
+        // literal. Closing it separately would reject sibling embeddings.
+        // References to definitions still enforce their own closed sets.
+        let close_mode = match child_cm {
+            CloseMode::InheritedClosed {
+                allow_embedding_siblings,
+            } if my_owner_cs.is_some()
+                && matches!(state.hir.expr(emb_expr), HirExpr::Disjunction { .. }) =>
+            {
+                CloseMode::InheritedChildren {
+                    allow_embedding_siblings,
+                }
+            }
+            other => other,
+        };
         embs_out.push(PendingEmb {
             open_literal: st_hir.has_ellipsis,
             expr: emb_expr,
             env: struct_env,
-            close_mode: child_cm,
+            close_mode,
             owner_cs: my_owner_cs,
             sibling_fields: sibling_labels.clone(),
             span: state.hir.expr(emb_expr).span(),
