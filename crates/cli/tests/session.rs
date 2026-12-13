@@ -152,3 +152,45 @@ fn field_presence_switches_replace_previous_constraints() {
     let field = field.with_presence(FieldPresence::Regular);
     assert!(!field.is_required && !field.is_optional);
 }
+
+#[test]
+fn standalone_sessions_can_opt_into_working_module_resolution() {
+    let fs = MemoryFileSystem::new()
+        .with_file(
+            "/work/legacy/cue.mod/module.cue",
+            "module: \"example.org/legacy@v0\"\nlanguage: version: \"v0.16.0\"\n",
+        )
+        .with_file("/work/legacy/main.cue", "package legacy\nlist: [1\n2\n]\n")
+        .with_file(
+            "/work/source.cue",
+            "@extern(embed)\nvalue: string @embed(file=\"value.txt\")\n",
+        )
+        .with_file("/work/value.txt", "local data");
+    let evaluator = CueEvaluator::new();
+    let evaluate = |name: &str, options: &EvalOptions| {
+        evaluator
+            .eval_files_fs(&fs, Path::new("/work"), &[Path::new(name)], options)
+            .unwrap()
+    };
+
+    let mut options = EvalOptions::default();
+    let old = evaluate("legacy/main.cue", &options);
+    assert!(
+        old.diagnostics
+            .iter()
+            .any(|d| d.message.contains("before newline in list literal"))
+    );
+    let embedded = evaluate("source.cue", &options);
+    assert_eq!(
+        embedded.value.lookup_field("value").unwrap().as_str(),
+        Some("local data")
+    );
+
+    options.load_options.use_working_module = true;
+    options.fallback_language_version = Some("v0.17.0".into());
+    let current = evaluate("legacy/main.cue", &options);
+    assert!(!current.has_errors(), "{:?}", current.diagnostics);
+    assert_eq!(current.value.lookup_field("list").unwrap().list_len(), 2);
+    let standalone = evaluate("source.cue", &options);
+    assert!(standalone.diagnostics.iter().any(|d| d.message.contains("cannot embed files when not in a module")));
+}

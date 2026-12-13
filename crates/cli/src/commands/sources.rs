@@ -35,6 +35,7 @@ impl Sources {
         inputs: &[String],
         mut options: EvalOptions,
     ) -> Result<Self, CliError> {
+        options.load_options.use_working_module = true;
         options.fallback_language_version = Some(fallback_version(
             options.fallback_language_version.as_deref(),
         )?);

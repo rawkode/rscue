@@ -52,9 +52,12 @@ overwrites. Use `-f` with `eval` or `export` when replacing existing output.
    Keep a known working lockfile until the upgrade builds and tests.
 2. Construct options using `..Default::default()` or the builders. For CLI
    language behavior, set `EvalOptions::fallback_language_version` to
-   `Some("v0.18.0".into())` and `check_unused` to `true`. The library keeps
-   permissive defaults. Use `eval_loaded_with_fs` to retain the filesystem
-   used for package loading and embeds.
+   `Some("v0.18.0".into())`, then enable `check_unused` and
+   `load_options.use_working_module`. The library defaults to discovering
+   the module at the target. Set `ParserConfig::allow_list_newlines` to
+   `false` for pre-v0.17 syntax when using the parser directly.
+   Use `eval_loaded_with_fs` to retain the filesystem used for package
+   loading and embeds.
 3. For batches, use `CueEvaluator::compile_schema`, inspect diagnostics,
    then call `CompiledSchema::with_session` and `SchemaSession::validate`.
    [Session tests](../crates/cli/tests/session.rs) include examples.

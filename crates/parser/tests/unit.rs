@@ -1023,3 +1023,41 @@ fn underscore_followed_by_a_pipe_only_forms_bottom_with_a_second_underscore() {
         ]
     );
 }
+
+#[test]
+fn legacy_lists_require_a_comma_between_elements_only() {
+    let config = ParserConfig {
+        allow_list_newlines: false,
+        ..ParserConfig::default()
+    };
+    for src in [
+        "x: [1,\n 2\n]",
+        "x: [1\n]",
+        "[string]: int",
+        "x: [1,\n...int\n]",
+    ] {
+        let mut diags = VecDiagnosticSink::new();
+        rscue_parser::parse_file_with_config(FileId::new(0), src, config, &mut diags);
+        assert!(
+            diags.diagnostics().is_empty(),
+            "{src}: {:?}",
+            diags.diagnostics()
+        );
+    }
+    for src in ["x: [1\n 2]", "x: [1 // first\n 2]", "x: [[1]\n [2]]"] {
+        let mut diags = VecDiagnosticSink::new();
+        rscue_parser::parse_file_with_config(FileId::new(0), src, config, &mut diags);
+        assert_eq!(diags.diagnostics().len(), 1, "{src}");
+        assert_eq!(
+            diags.diagnostics()[0].message,
+            "missing ',' before newline in list literal"
+        );
+        diags = VecDiagnosticSink::new();
+        parse_file(FileId::new(0), src, &mut diags);
+        assert!(
+            diags.diagnostics().is_empty(),
+            "{src}: {:?}",
+            diags.diagnostics()
+        );
+    }
+}

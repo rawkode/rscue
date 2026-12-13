@@ -138,7 +138,7 @@ pub fn inject_embeds_in_package<F: FileSystem>(
     hir: &mut HirArena,
     hir_pkg: HirPackageId,
 ) -> Result<(), EvalError> {
-    match inject_embeds(fs, module_root, source_map, hir, hir_pkg, None)
+    match inject_embeds(fs, Some(module_root), source_map, hir, hir_pkg, None)
         .into_iter()
         .next()
     {
@@ -183,7 +183,7 @@ impl HirVisitor for EmbedSites {
 /// The evaluator reports all failed attributes with their own source spans.
 pub(crate) fn inject_embeds<F: FileSystem>(
     fs: &F,
-    module_root: &Path,
+    module_root: Option<&Path>,
     source_map: &InMemorySourceMap,
     hir: &mut HirArena,
     hir_pkg: HirPackageId,
@@ -209,11 +209,11 @@ pub(crate) fn inject_embeds<F: FileSystem>(
                 .then_some(module.file_id)
         })
         .collect::<FxHashSet<_>>();
-    let injector = PackageEmbedLoader {
+    let injector = module_root.map(|module_root| PackageEmbedLoader {
         fs,
         module_root,
         source_map,
-    };
+    });
     let mut values = Vec::with_capacity(sites.attrs.len());
     let mut errors = Vec::new();
     for (owner, decl, id) in sites.attrs {
@@ -226,6 +226,13 @@ pub(crate) fn inject_embeds<F: FileSystem>(
             ));
             continue;
         }
+        let Some(injector) = &injector else {
+            errors.push(Diagnostic::error(
+                span,
+                "cannot embed files when not in a module",
+            ));
+            continue;
+        };
         match injector.resolve_embed(hir.str(attr.body), span) {
             Ok(value) => {
                 let expr = materialized_to_hir_expr(&value, span, hir);
@@ -328,7 +335,11 @@ impl<F: FileSystem> PackageEmbedLoader<'_, F> {
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(self.module_root);
 
-        if module_relative(self.module_root, &cue_file_path).is_none() {
+        // A dash carries a synthetic path for loading stdin. It provides
+        // no location relative to which an embedded path could resolve.
+        if cue_file_path.file_name().is_some_and(|name| name == "-")
+            || module_relative(self.module_root, &cue_file_path).is_none()
+        {
             return Err(EvalError::Embed(
                 "cannot embed files from a file outside of the current module".to_owned(),
             ));

@@ -462,17 +462,19 @@ impl CueEvaluator {
         // library caller with no version policy can use both generations.
         let mut version_cache = FxHashMap::default();
         let mut dialect = |root: Option<&Path>| {
-            let legacy = determine_allow_embedding_siblings(
+            let version = language_version(
                 root,
                 options,
                 fs,
                 &CueModFileParser,
                 &mut version_cache,
             );
+            let legacy = version < (0, 18);
             let unrestricted = root.is_none()
                 && options.language_version_override.is_none()
                 && options.fallback_language_version.is_none();
             ParserConfig {
+                allow_list_newlines: version >= (0, 17),
                 allow_prefix_alias: legacy,
                 allow_postfix_alias: !legacy || unrestricted,
                 allow_postfix_ellipsis: !legacy || unrestricted,
@@ -605,16 +607,26 @@ impl CueEvaluator {
             let first_attr = hir.attrs().len();
             let hir_pkg = compiler.compile_package(&pfs, pkg_id, &mut hir, diags);
 
-            let pkg_module_root = lpkg.module_root.as_deref().unwrap_or(lpkg.dir.as_path());
             // Skip the HIR walk on packages with no embed attributes.
             // Use the parsed attributes rather than scanning the source again.
             if hir.attrs()[first_attr..]
                 .iter()
                 .any(|a| hir.str(a.name) == "embed")
             {
+                // A standalone library session can embed relative to its
+                // package. The CLI requires an enclosing working module.
+                let root = if options.load_options.use_working_module {
+                    // An empty cue.mod directory is a discovery boundary
+                    // but does not declare a module.
+                    lpkg.module_root
+                        .as_deref()
+                        .filter(|_| lpkg.module_path.is_some())
+                } else {
+                    Some(lpkg.module_root.as_deref().unwrap_or(&lpkg.dir))
+                };
                 for error in crate::embed::inject_embeds(
                     fs,
-                    pkg_module_root,
+                    root,
                     source_map,
                     &mut hir,
                     hir_pkg,
@@ -1198,22 +1210,19 @@ impl EvalSession {
     }
 }
 
-fn determine_allow_embedding_siblings<F: FileSystem>(
+fn language_version<F: FileSystem>(
     module_root: Option<&Path>,
     options: &EvalOptions,
     fs: &F,
     parser: &CueModFileParser,
-    cache: &mut FxHashMap<PathBuf, bool>,
-) -> bool {
+    cache: &mut FxHashMap<PathBuf, (u32, u32)>,
+) -> (u32, u32) {
     if let Some(v) = &options.language_version_override {
-        return version_allows_embedding_siblings(v);
+        return language_series(v);
     }
-    let fallback = || {
-        options
-            .fallback_language_version
-            .as_deref()
-            .is_none_or(version_allows_embedding_siblings)
-    };
+    // With no version policy retain the library's legacy embedding and
+    // alias support while allowing implicit list commas.
+    let fallback = || options.fallback_language_version.as_deref().map_or((0, 17), language_series);
     let Some(root) = module_root else {
         return fallback();
     };
@@ -1221,27 +1230,20 @@ fn determine_allow_embedding_siblings<F: FileSystem>(
         return cached;
     }
     let mod_cue_path = root.join("cue.mod").join("module.cue");
-    let allow = match fs.read_source(&mod_cue_path) {
-        Ok(text) => match parser.parse_mod_file(&mod_cue_path, &text) {
-            Ok(mf) => mf
-                .language
-                .as_ref()
-                .is_none_or(|lang| version_allows_embedding_siblings(&lang.version)),
-            Err(_) => true,
-        },
-        // An empty cue.mod directory marks a package discovery boundary
-        // without declaring a module language version.
-        Err(e) if e.kind == rscue_core::VfsErrorKind::NotFound => fallback(),
-        Err(_) => true,
-    };
-    cache.insert(root.to_path_buf(), allow);
-    allow
+    let version = fs
+        .read_source(&mod_cue_path)
+        .ok()
+        .and_then(|text| parser.parse_mod_file(&mod_cue_path, &text).ok())
+        .and_then(|file| file.language)
+        .map_or_else(fallback, |lang| language_series(&lang.version));
+    cache.insert(root.to_path_buf(), version);
+    version
 }
 
-fn version_allows_embedding_siblings(ver: &str) -> bool {
+fn language_series(ver: &str) -> (u32, u32) {
     let trimmed = ver.trim().trim_start_matches('v');
     let mut parts = trimmed.split('.');
     let major: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
     let minor: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-    major == 0 && minor < 18
+    (major, minor)
 }

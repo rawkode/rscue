@@ -89,8 +89,16 @@ implement a full Go type checker.
 
 ## Read configuration files and build variables
 
-In the same module, create a file with the embed directive before its
-package clause. Enable embedding in each source file that uses it.
+Run the command inside the module. The CLI uses the working directory's
+module for local imports and language rules, even for a source file named
+by path. For example, a module declaring a version earlier than v0.17
+requires commas between list elements. An explicit `./x` can select
+package `x` in a directory with several active packages. Use `./x:y`
+to choose package `y`. The patterns `.` and `./...` report ambiguity.
+
+Embedding requires a file inside a declared module. Standard input has
+no location for resolving an embed. Put the directive before the package
+clause in each file that uses it.
 
 ```sh
 mkdir -p config/regions

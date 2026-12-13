@@ -23,6 +23,8 @@ pub struct ParserConfig {
     pub allow_struct_ellipsis_expr: bool,
     /// Allow CUE v0.16+ `try` / `else` / `otherwise` / `fallback` comprehension clauses.
     pub allow_try_clauses: bool,
+    /// Accept newline-inserted commas between list elements (CUE v0.17+).
+    pub allow_list_newlines: bool,
     /// Maximum recursive nesting depth before bailing cleanly with a diagnostic.
     pub max_nest_depth: usize,
     /// Maximum number of errors before stopping further diagnostics.
@@ -39,6 +41,7 @@ impl Default for ParserConfig {
             allow_postfix_ellipsis: true,
             allow_struct_ellipsis_expr: true,
             allow_try_clauses: true,
+            allow_list_newlines: true,
             max_nest_depth: 4096,
             max_errors: 128,
         }
@@ -1371,7 +1374,20 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
 
     fn finish_list_elem_comma(&mut self, expr: ExprId) -> (ExprId, bool) {
         if self.cur().kind == TokenKind::Comma {
-            self.bump();
+            let comma = self.bump();
+            // Even before v0.17 the final comma could be elided.
+            if !self.config.allow_list_newlines
+                && comma.is_elided_comma()
+                && !matches!(
+                    self.cur().kind,
+                    TokenKind::RBracket | TokenKind::KwFor | TokenKind::KwIf
+                )
+            {
+                self.error(
+                    self.cur().span,
+                    "missing ',' before newline in list literal",
+                );
+            }
             (expr, true)
         } else if matches!(
             self.cur().kind,

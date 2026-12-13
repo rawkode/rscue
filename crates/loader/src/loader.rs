@@ -72,6 +72,10 @@ pub struct LoadOptions {
     /// Skip well-known dependency/build directories (`node_modules`, Cargo/Maven `target`,
     /// Zig `zig-out`/`zig-cache`) during recursive (`...`) wildcard walks.
     pub prune_build_dirs: bool,
+    /// Resolve local targets and explicit files in the working directory's
+    /// module, as the CUE CLI does. Library callers default to discovering
+    /// the module at the target, including for virtual filesystems.
+    pub use_working_module: bool,
 }
 
 impl Default for LoadOptions {
@@ -83,6 +87,7 @@ impl Default for LoadOptions {
             cache_roots: Vec::new(),
             writable_cache: None,
             prune_build_dirs: true,
+            use_working_module: false,
         }
     }
 }
@@ -1315,6 +1320,14 @@ where
         let primary_dir = spec.dirs[0].1.clone();
         for (_, d) in spec.dirs {
             if !self.registry.fs().is_dir(d) {
+                if session.options.use_working_module
+                    && let DirectoryLookup::Local(path) = spec.lookup
+                {
+                    return Err(LoaderError::PlainDiagnostic(format!(
+                        "cannot find package {}",
+                        go_quote(path, '"')
+                    )));
+                }
                 return Err(LoaderError::PackageNotFound {
                     target: spec.display_import_path.to_owned(),
                     reason: format!(
@@ -1504,6 +1517,15 @@ where
                 return Err(LoaderError::ModulePackageNotFound {
                     target: spec.display_import_path.to_owned(),
                     reason: missing_package_files(qualifier, excluded),
+                });
+            }
+            if session.options.use_working_module
+                && let DirectoryLookup::Local(path) = spec.lookup
+            {
+                return Err(if orphaned_files.is_empty() {
+                    unmatched_pattern(path)
+                } else {
+                    LoaderError::PlainDiagnostic(format!("no CUE files in {path}"))
                 });
             }
             return Err(LoaderError::NoCueFiles {
@@ -1866,19 +1888,62 @@ where
         Ok(idx)
     }
 
+    /// Local directories name packages within the working module. Named
+    /// files have no import path, so these checks do not apply to them.
+    fn local_module<SM: SourceMap>(
+        &self,
+        session: &LoadSession<'_, SM>,
+        dir: &Path,
+        target: &str,
+    ) -> Result<Option<ModuleContext>, LoaderError> {
+        if is_inside_cue_mod(dir) && !is_inside_cue_mod(session.working_dir) {
+            return Ok(None);
+        }
+        if !session.options.use_working_module {
+            return self.registry.find_module_root(dir);
+        }
+        let module = self.registry.find_module_root(session.working_dir)?;
+        if let Some(ctx) = &module
+            && ctx
+                .mod_file
+                .as_ref()
+                .is_some_and(|file| !file.module.is_empty())
+        {
+            let invalid = |reason| LoaderError::PlainDiagnostic(format!(
+                "cannot determine import path for {} ({reason})", go_quote(target, '"')
+            ));
+            if !dir.starts_with(&ctx.root) {
+                return Err(invalid("dir outside of root"));
+            }
+            // Only a module declaration establishes a different owner.
+            // Avoid parsing a nested module that we cannot load anyway.
+            if dir
+                .ancestors()
+                .take_while(|p| *p != ctx.root)
+                .any(|p| self.registry.fs().is_file(&p.join(MODULE_FILE)))
+            {
+                return Err(invalid("directory is in a nested module"));
+            }
+        }
+        Ok(module)
+    }
+
     fn load_wildcard_pattern<SM: SourceMap>(
         &mut self,
         session: &mut LoadSession<'_, SM>,
-        working_dir: &Path,
+        target: &str,
         pattern: &str,
         requested_pkg: Option<&str>,
     ) -> Result<(), LoaderError> {
         let before = pattern.split("...").next().unwrap_or("");
         let base_rel = rawarg::path(before);
-        let search_root = resolve_path(working_dir, &base_rel);
-        let mod_ctx = self.registry.find_module_root(&search_root)?;
+        let search_root = resolve_path(session.working_dir, &base_rel);
+        let mod_ctx = self.local_module(session, &search_root, target)?;
 
         if !self.registry.fs().is_dir(&search_root) {
+            if session.options.use_working_module {
+                return Err(unmatched_pattern(pattern));
+            }
             return Err(LoaderError::PackageNotFound {
                 target: pattern.to_owned(),
                 reason: format!(
@@ -2130,6 +2195,13 @@ enum DirectoryLookup<'a> {
     Module,
 }
 
+fn unmatched_pattern(target: &str) -> LoaderError {
+    LoaderError::PlainDiagnostic(format!(
+        "cue: {} matched no packages",
+        go_quote(target, '"')
+    ))
+}
+
 fn excluded_package(working_dir: &Path, target: &str, files: &mut [IgnoredFile]) -> LoaderError {
     files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     let mut message = format!("build constraints exclude all CUE files in {target}:");
@@ -2334,7 +2406,10 @@ where
         }
 
         if base_target.contains("...") {
-            self.load_wildcard_pattern(&mut session, &clean_wd, base_target, explicit_pkg)?;
+            self.load_wildcard_pattern(&mut session, target, base_target, explicit_pkg)?;
+            if options.use_working_module && session.result.roots.is_empty() {
+                return Err(unmatched_pattern(base_target));
+            }
             return Ok(session.result);
         }
 
@@ -2365,11 +2440,7 @@ where
                     "unknown file extension .{}", rawarg::decode(ext)
                 )));
             }
-            let mod_ctx = if is_inside_cue_mod(&resolved_dir) && !is_inside_cue_mod(&clean_wd) {
-                None
-            } else {
-                self.registry.find_module_root(&resolved_dir)?
-            };
+            let mod_ctx = self.local_module(&session, &resolved_dir, target)?;
             let bound = mod_ctx
                 .as_ref()
                 .map(|m| m.root.clone())
@@ -2591,7 +2662,9 @@ where
         let probe_dir = abs_files[0].parent().unwrap_or(&clean_wd);
         // Files explicitly named from outside cue.mod are ordinary source
         // files. Running a command from within cue.mod is still disallowed.
-        let mod_ctx = if is_inside_cue_mod(probe_dir) && !is_inside_cue_mod(&clean_wd) {
+        let mod_ctx = if options.use_working_module
+            || is_inside_cue_mod(probe_dir) && !is_inside_cue_mod(&clean_wd)
+        {
             self.registry.find_module_root(&clean_wd)?
         } else {
             self.registry.find_module_root(probe_dir)?

@@ -517,6 +517,8 @@ fn evaluate_inputs<F: FileSystem>(
 
     let mut source_map = InMemorySourceMap::new();
     let mut loader_diags = VecDiagnosticSink::new();
+    let mut options = req.eval_options.clone();
+    options.load_options.use_working_module = true;
     let mut base_loaded = if classified.cue_targets.is_empty() {
         loader.validate_working_module(&ctx.work_dir)
             .map_err(|err| CliError::Plain(err.to_string()))?;
@@ -528,7 +530,7 @@ fn evaluate_inputs<F: FileSystem>(
         loader.load_args(
             &ctx.work_dir,
             &refs,
-            &req.eval_options.effective_load_options(),
+            &options.effective_load_options(),
             &mut source_map,
             &mut loader_diags,
         )
@@ -549,7 +551,6 @@ fn evaluate_inputs<F: FileSystem>(
     if !schemas.is_empty() {
         interpret::attach(&schemas, &mut base_loaded, &mut source_map)?;
     }
-    let mut options = req.eval_options.clone();
     if !has_data {
         let mut batch = eval_loaded_cue_only(
             fs,

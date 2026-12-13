@@ -1633,3 +1633,61 @@ result: #Build & library.#Job
 "#
     );
 }
+
+#[test]
+fn explicit_files_and_directories_observe_different_module_boundaries() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("outer");
+    write(
+        &root,
+        "cue.mod/module.cue",
+        "module: \"example.com/outer@v0\"\nlanguage: version: \"v0.18.0\"\n",
+    );
+    write(&root, "child/cue.mod/module.cue", "not a valid module\n");
+    write(&root, "child/sub/app.cue", "package sub\nx: 1\n");
+    write(temp.path(), "sibling/app.cue", "package sibling\nx: 2\n");
+    for target in [
+        "./child",
+        "./child/sub:sub",
+        "./child/sub/...",
+        "../sibling",
+    ] {
+        let out = run(&root, "none", &["eval", target]);
+        assert!(!out.status.success(), "{target}");
+        let reason = if target.starts_with("..") {
+            "dir outside of root"
+        } else {
+            "directory is in a nested module"
+        };
+        assert_eq!(
+            String::from_utf8(out.stderr).unwrap(),
+            format!("cannot determine import path for {target:?} ({reason})\n")
+        );
+    }
+    for (path, value) in [("child/sub/app.cue", 1), ("../sibling/app.cue", 2)] {
+        let out = run(&root, "none", &["eval", path]);
+        assert!(out.status.success(), "{path}: {out:?}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!("x: {value}\n")
+        );
+    }
+}
+
+#[test]
+fn empty_folders_and_unmatched_patterns_are_distinguished_from_non_cue_files() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("empty")).unwrap();
+    write(root.path(), "data/input.json", "{}");
+    write(root.path(), "other/p.cue", "@if(hidden)\npackage p\n");
+    for (path, expected) in [
+        ("./empty:p", "cue: \"./empty\" matched no packages\n"),
+        ("./missing", "cannot find package \"./missing\"\n"),
+        ("./data", "no CUE files in ./data\n"),
+        ("./other/...", "cue: \"./other/...\" matched no packages\n"),
+    ] {
+        let out = run(root.path(), "none", &["eval", path]);
+        assert!(!out.status.success(), "{path}");
+        assert_eq!(String::from_utf8(out.stderr).unwrap(), expected, "{path}");
+    }
+}
