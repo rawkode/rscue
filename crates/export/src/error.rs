@@ -66,7 +66,7 @@ impl ExportError {
             Self::Incomplete { .. }
             | Self::RequiredField { .. }
             | Self::AmbiguousDisjunction { .. } => true,
-            Self::Bottom { kind, .. } => kind.is_incomplete(),
+            Self::Bottom { kind, .. } => kind.is_unresolved(),
             Self::InvalidTextType { .. }
             | Self::UnsupportedValue { .. }
             | Self::InvalidFormat(_)

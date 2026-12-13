@@ -246,7 +246,7 @@ pub(crate) fn resolve_concrete_view<'a>(
 }
 
 /// Verifies that skipped non-optional definitions or hidden fields do not contain hard
-/// `Bottom` errors (`Conflict`, `Cycle`, `UserError`, etc.), matching Go `cue export` semantics.
+/// `Bottom` errors (`Conflict`, `StructuralCycle`, `UserError`, etc.), matching Go `cue export` semantics.
 ///
 /// Incomplete schemas (`int`, `string`, `foo!`, `BottomKind::Incomplete`) inside definitions
 /// or hidden fields are allowed and skipped.
@@ -257,7 +257,7 @@ pub(crate) fn check_non_optional_bottoms<V: ValueView + ?Sized>(
     match value.kind() {
         ValueKind::Bottom => {
             if let Some(info) = value.bottom_info()
-                && info.kind.is_incomplete()
+                && info.kind.is_unresolved()
             {
                 return Ok(());
             }

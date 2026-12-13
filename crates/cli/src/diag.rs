@@ -300,7 +300,7 @@ fn collect_rec<'a>(
     match val.kind() {
         ValueKind::Bottom => {
             if let Some(info) = val.bottom_info() {
-                if info.kind.is_incomplete() {
+                if info.kind.is_unresolved() {
                     if in_exported_data {
                         let p = format_segments(path);
                         out.incomplete_errors

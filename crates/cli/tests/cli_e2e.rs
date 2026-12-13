@@ -892,3 +892,36 @@ nested: {
 }
 "#);
 }
+
+#[test]
+fn reference_cycles_are_incomplete_but_structural_cycles_are_errors() {
+    let dir = FixtureDir::new("cycle");
+    dir.write("refs.cue", "a: b\nb: a\n");
+    let result = run_rscue(dir.path(), &["eval", "refs.cue"]);
+    assert!(result.status.success(), "{:?}", result);
+    assert_eq!(String::from_utf8_lossy(&result.stdout), "a: _\nb: _\n");
+    for args in [
+        &["eval", "-c", "refs.cue"][..],
+        &["export", "refs.cue"],
+        &["vet", "-c", "refs.cue"],
+    ] {
+        assert!(!run_rscue(dir.path(), args).status.success(), "{args:?}");
+    }
+    assert!(
+        run_rscue(dir.path(), &["vet", "-c=false", "refs.cue"])
+            .status
+            .success()
+    );
+    dir.write("struct.cue", "a: {b:a}\n");
+    assert!(
+        !run_rscue(dir.path(), &["eval", "struct.cue"])
+            .status
+            .success()
+    );
+    dir.write("hidden.cue", "#S: {a: b, b: a}\nx: 1\n");
+    assert!(
+        run_rscue(dir.path(), &["export", "hidden.cue"])
+            .status
+            .success()
+    );
+}

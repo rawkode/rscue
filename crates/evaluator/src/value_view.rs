@@ -920,7 +920,7 @@ impl EvaluatedValue {
         let mut visited = FxHashSet::default();
         while let Some(node) = stack.pop() {
             match node {
-                EvalNode::Bottom(b) if !b.kind.is_incomplete() => {
+                EvalNode::Bottom(b) if !b.kind.is_unresolved() => {
                     if stop(b.as_info()) {
                         return true;
                     }

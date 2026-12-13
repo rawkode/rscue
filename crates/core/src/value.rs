@@ -52,6 +52,15 @@ impl BottomKind {
         matches!(self, Self::Incomplete | Self::NotConcrete)
     }
 
+    /// Whether a final value may be exposed as a partial CUE schema.
+    /// A reference cycle can be resolved by additional conjuncts, whereas a
+    /// structural cycle can never produce a finite value. During evaluation
+    /// these markers must remain distinct so cyclic operands can be retried.
+    #[inline]
+    pub const fn is_unresolved(self) -> bool {
+        self.is_incomplete() || matches!(self, Self::Cycle)
+    }
+
     /// Returns `true` if the error represents an evaluation cycle.
     #[inline]
     pub const fn is_cycle(self) -> bool {

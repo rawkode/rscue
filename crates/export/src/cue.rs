@@ -99,6 +99,12 @@ impl CueExporter {
             ValueKind::Bottom => {
                 if self.options.concrete_only {
                     Err(bottom_error(value, path))
+                } else if self.cli_layout
+                    && value
+                        .bottom_info()
+                        .is_some_and(|info| info.kind == rscue_core::BottomKind::Cycle)
+                {
+                    w.write_byte(b'_')
                 } else {
                     w.write_str("_|_")?;
                     if allow_trailing_comment
