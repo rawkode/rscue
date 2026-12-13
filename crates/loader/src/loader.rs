@@ -899,12 +899,19 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
         let published = self.mod_parser.parse_mod_file(&path, &source).ok()?;
         let major = import.major_version.as_deref();
         let declared = published.resolve_dep(&import.path, major).ok()??;
-        context
-            .mod_file.as_ref()?
+        let local = context.mod_file.as_ref()?;
+        // A replace-only entry has no version to select for an unqualified
+        // import. It is still present in local-module.cue. Preserve any
+        // error from loading its target instead of suggesting a missing dep.
+        let module = format!("{}@{}", declared.base_module, declared.major_version);
+        if local.dependency_for_major(&module).is_some() {
+            return None;
+        }
+        local
             .resolve_dep(&import.path, major)
             .ok()?
             .is_none()
-            .then_some(declared.module_key)
+            .then_some(module)
     }
 
     fn package_lookup_reason(
