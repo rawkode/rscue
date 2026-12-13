@@ -867,6 +867,29 @@ fn composite_validators_wait_for_data_and_recheck_every_merge() {
 }
 
 #[test]
+fn shared_labels_keep_the_ordering_edges_of_every_input_file() {
+    let dir = FixtureDir::new("shared-fields");
+    dir.write("a.cue", "y: 1\n#Mid: 1\nx: 1\n#End: 1\n");
+    dir.write("b.cue", "x: 1\na: 1\n");
+    dir.write("b.json", r#"{"x":1,"a":1}"#);
+    for input in ["b.cue", "b.json"] {
+        for files in [["a.cue", input], [input, "a.cue"]] {
+            let out = run_rscue(dir.path(), &["eval", files[0], files[1]]);
+            assert!(out.status.success(), "{:?}", out.stderr);
+            let text = String::from_utf8(out.stdout).unwrap();
+            let labels: Vec<_> = text.lines().map(|l| l.split_once(':').unwrap().0).collect();
+            assert_eq!(labels, ["y", "#Mid", "x", "#End", "a"], "{files:?}");
+            let out = run_rscue(
+                dir.path(),
+                &["export", "--out=json+compact", files[0], files[1]],
+            );
+            assert!(out.status.success(), "{:?}", out.stderr);
+            assert_eq!(out.stdout, b"{\"y\":1,\"x\":1,\"a\":1}\n", "{files:?}");
+        }
+    }
+}
+
+#[test]
 fn eval_aligns_adjacent_fields_and_compacts_nested_structs() {
     let dir = FixtureDir::new("eval-layout");
     dir.write("in.cue", r#"a: 1

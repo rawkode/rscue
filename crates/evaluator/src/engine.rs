@@ -6193,7 +6193,35 @@ fn install_hir_struct<R: StdlibRegistry>(
 
     let mut local_regular_labels: SmallVec<[LabelId; 8]> = SmallVec::new();
     let peer = order.comprehension && shares_reference_site(parent_env, state);
+    // Each file is a separate ordering chain. The HIR groups all conjuncts
+    // of a field together. Two files can share a label, so the merged field
+    // span cannot recover the ordering edges contributed by the second file.
     let first_chain = st_data.field_chains.len();
+    for &decl in state.hir.decl_list(st_hir.decls) {
+        let rscue_hir::HirDecl::Field { field, conjunct } = *state.hir.decl(decl) else {
+            continue;
+        };
+        let site = order
+            .reference
+            .unwrap_or_else(|| state.hir.field_conjunct(conjunct).span);
+        let label = state.hir.field(field).label;
+        if st_data.field_chains.len() > first_chain
+            && let Some(chain) = st_data.field_chains.last_mut()
+            && chain.file == site.file
+        {
+            chain.labels.push(label);
+            chain.pos = site.start;
+        } else {
+            st_data.field_chains.push(crate::graph::FieldChain {
+                file: site.file,
+                pos: site.start,
+                is_explicit: order.explicit,
+                is_comp: peer,
+                is_for: false,
+                labels: smallvec::smallvec![label],
+            });
+        }
+    }
     let field_count = state.hir.field_list(st_hir.fields).len();
     for f_idx in 0..field_count {
         let fid = state.hir.field_list(st_hir.fields)[f_idx];
@@ -6203,26 +6231,6 @@ fn install_hir_struct<R: StdlibRegistry>(
         };
         if hf_label.is_regular() {
             local_regular_labels.push(hf_label);
-            // The HIR merges a package into one struct. A declaration in
-            // another file starts a separate chain, with no ordering edge
-            // between the last label in one file and the first in the next.
-            let site = order.reference.unwrap_or(hf_span);
-            if st_data.field_chains.len() > first_chain
-                && let Some(chain) = st_data.field_chains.last_mut()
-                && chain.file == site.file
-            {
-                chain.labels.push(hf_label);
-                chain.pos = site.start;
-            } else {
-                st_data.field_chains.push(crate::graph::FieldChain {
-                    file: site.file,
-                    pos: site.start,
-                    is_explicit: order.explicit,
-                    is_comp: peer,
-                    is_for: false,
-                    labels: smallvec::smallvec![hf_label],
-                });
-            }
         }
         let mut has_none = false;
         let mut has_req = false;
@@ -6937,7 +6945,6 @@ fn merge_struct_data_into_vertex<R, B, C, CD, DR>(
         let labels: SmallVec<[LabelId; 8]> = other
             .fields
             .iter()
-            .filter(|f| f.label.is_regular())
             .map(|f| f.label)
             .collect();
         if !labels.is_empty() {

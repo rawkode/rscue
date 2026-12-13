@@ -491,7 +491,7 @@ pub struct ClosedSet {
     pub span: Span,
 }
 
-/// Ordered regular field chain from a single struct literal or comprehension yield,
+/// Ordered field chain from a single struct literal or comprehension yield,
 /// used by CUE's topological field merge sort (`toposort_fields`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FieldChain {
@@ -508,7 +508,7 @@ pub struct FieldChain {
 pub struct StructData {
     pub fields: Vec<FieldSlot>,
     pub field_index: Option<Box<FxHashMap<LabelId, usize>>>,
-    /// Ordered regular field chains per conjunct/comprehension for CUE's topological field merge sort.
+    /// Ordered field chains per conjunct/comprehension for CUE's topological field merge sort.
     pub field_chains: SmallVec<[FieldChain; 1]>,
     /// Optional export permutation of `fields` indices produced by `toposort_fields`
     /// (Go CUE uses insertion order for comprehension iteration and toposort order for export).
@@ -586,24 +586,17 @@ impl StructData {
         if self.field_chains.len() <= 1 {
             return Vec::new();
         }
-        let mut reg_orig_indices: SmallVec<[usize; 16]> = SmallVec::new();
-        let mut non_reg_orig_indices: SmallVec<[usize; 8]> = SmallVec::new();
-        for (orig_idx, f) in self.fields.iter().enumerate() {
-            if f.label.is_regular() {
-                reg_orig_indices.push(orig_idx);
-            } else {
-                non_reg_orig_indices.push(orig_idx);
-            }
-        }
-        let n = reg_orig_indices.len();
+        // Definitions and hidden labels participate in the source order too.
+        // Visibility is decided when the result is rendered.
+        let n = self.fields.len();
         if n <= 1 {
             return Vec::new();
         }
 
         let mut lbl_to_idx: FxHashMap<LabelId, usize> =
             FxHashMap::with_capacity_and_hasher(n, Default::default());
-        for (i, &orig_idx) in reg_orig_indices.iter().enumerate() {
-            lbl_to_idx.insert(self.fields[orig_idx].label, i);
+        for (i, f) in self.fields.iter().enumerate() {
+            lbl_to_idx.insert(f.label, i);
         }
 
         let mut chains: SmallVec<[&FieldChain; 8]> = self.field_chains.iter().collect();
@@ -620,6 +613,10 @@ impl StructData {
             }
         };
 
+        // Checking a label against the entire prefix is quadratic on large
+        // generated structs. Tag each node with the last chain it occurred in.
+        let mut visited_by = vec![0usize; n];
+        let mut chain_id = 0;
         let mut node_file: Vec<Option<FileId>> = vec![None; n];
         let mut previous: SmallVec<[usize; 4]> = SmallVec::new();
         let mut prev_file: Option<FileId> = None;
@@ -652,20 +649,20 @@ impl StructData {
 
             let mut next_prev: SmallVec<[usize; 4]> = SmallVec::new();
             for chain in batch {
-                let mut seen_in_chain: SmallVec<[usize; 8]> = SmallVec::new();
+                chain_id += 1;
                 let mut first_in_chain: Option<usize> = None;
                 let mut last: Option<usize> = None;
                 for &lbl in &chain.labels {
                     let Some(&cur) = lbl_to_idx.get(&lbl) else {
                         continue;
                     };
-                    if seen_in_chain.contains(&cur) {
+                    if visited_by[cur] == chain_id {
                         continue;
                     }
                     if !batch_explicit && node_file[cur] == Some(chain.file) {
                         continue;
                     }
-                    seen_in_chain.push(cur);
+                    visited_by[cur] = chain_id;
                     node_file[cur] = Some(chain.file);
                     if first_in_chain.is_none() {
                         first_in_chain = Some(cur);
@@ -768,8 +765,8 @@ impl StructData {
         for (sid, comp) in tj.sccs.iter_mut().enumerate() {
             comp.sort_by(|&a, &b| {
                 interner
-                    .resolve(self.fields[reg_orig_indices[a]].label)
-                    .cmp(interner.resolve(self.fields[reg_orig_indices[b]].label))
+                    .resolve(self.fields[a].label)
+                    .cmp(interner.resolve(self.fields[b].label))
             });
             for &u in comp.iter() {
                 node_to_scc[u] = sid;
@@ -792,7 +789,7 @@ impl StructData {
         let scc_key = |sid: usize| -> Vec<&str> {
             tj.sccs[sid]
                 .iter()
-                .map(|&u| interner.resolve(self.fields[reg_orig_indices[u]].label))
+                .map(|&u| interner.resolve(self.fields[u].label))
                 .collect()
         };
 
@@ -821,21 +818,11 @@ impl StructData {
             }
         }
 
-        let mut seen = vec![false; n];
-        let mut out = Vec::with_capacity(self.fields.len());
-        for u in ordered {
-            if !seen[u] {
-                seen[u] = true;
-                out.push(reg_orig_indices[u]);
-            }
+        debug_assert_eq!(ordered.len(), n);
+        if ordered.iter().copied().eq(0..n) {
+            return Vec::new();
         }
-        for (i, &orig_idx) in reg_orig_indices.iter().enumerate() {
-            if !seen[i] {
-                out.push(orig_idx);
-            }
-        }
-        out.extend(non_reg_orig_indices);
-        out
+        ordered
     }
 
     pub fn iter_export_fields(&self) -> impl Iterator<Item = &FieldSlot> {

@@ -3051,7 +3051,6 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
             let labels: SmallVec<[LabelId; 8]> = sa
                 .fields
                 .iter()
-                .filter(|f| f.label.is_regular())
                 .map(|f| f.label)
                 .collect();
             if !labels.is_empty() {
@@ -3071,7 +3070,6 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
             let labels: SmallVec<[LabelId; 8]> = sb
                 .fields
                 .iter()
-                .filter(|f| f.label.is_regular())
                 .map(|f| f.label)
                 .collect();
             if !labels.is_empty() {
