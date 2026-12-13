@@ -19,7 +19,7 @@ use smallvec::SmallVec;
 
 use crate::error::BottomPayload;
 use crate::eval_ops::{
-    CompYield, comprehension_tests_bottom, current_allow_siblings, eval_expr_with_policies,
+    CompYield, InlineSelection, comprehension_tests_bottom, current_allow_siblings, eval_expr_with_policies,
     eval_universe, expand_comprehension_raw, expand_comprehension_with_policies, lookup_let_slot,
     materialize_regular_for_disjunction, materialize_vertex_with_policies, resolve_tag_attr_value,
     walk_env_depth,
@@ -100,6 +100,7 @@ pub struct EngineState<'hir, R> {
     pub diagnostics: Vec<Diagnostic>,
     pub active_expand: SmallVec<[VertexId; 8]>,
     pub(crate) active_disjunctions: SmallVec<[HirExprId; 4]>,
+    pub(crate) inline_selections: SmallVec<[InlineSelection; 4]>,
     pub(crate) deferred_references: SmallVec<[(VertexId, VertexId); 4]>,
     pub eval_depth: usize,
     pub expr_depth: usize,
@@ -225,6 +226,7 @@ impl<'hir, R: StdlibRegistry>
                 diagnostics: Vec::new(),
                 active_expand: SmallVec::new(),
                 active_disjunctions: SmallVec::new(),
+                inline_selections: SmallVec::new(),
                 deferred_references: SmallVec::new(),
                 eval_depth: 0,
                 expr_depth: 0,
@@ -291,6 +293,7 @@ impl<'hir, R: StdlibRegistry>
                 diagnostics: snapshot.diagnostics.clone(),
                 active_expand: SmallVec::new(),
                 active_disjunctions: SmallVec::new(),
+                inline_selections: SmallVec::new(),
                 deferred_references: SmallVec::new(),
                 eval_depth: 0,
                 expr_depth: 0,
@@ -1062,6 +1065,36 @@ fn hash_env_lexical<R>(mut env_id: EnvId, state: &EngineState<'_, R>, h: &mut Fx
                 2u8.hash(h);
                 f.hir_struct.map(|s| s.raw()).hash(h);
                 f.pkg_id.raw().hash(h);
+                // A template may be instantiated from several iterations of
+                // the same comprehension. Its lexical declaration is shared
+                // but the actual argument changes at each iteration.
+                if let Some(vid) = f.vertex
+                    && state.arena.vertex(vid).conjuncts.len() > 1
+                {
+                    for c in &state.arena.vertex(vid).conjuncts {
+                        let frame = state.arena.env(c.env);
+                        if frame.kind == ScopeKind::ComprehensionClause
+                            || frame.parent.is_some_and(|p| {
+                                state.arena.env(p).kind == ScopeKind::ComprehensionClause
+                            })
+                        {
+                            c.env.raw().hash(h);
+                        }
+                    }
+                }
+                // Distinguish recursion bounded by a concrete counter.
+                for (_, source) in &f.lets {
+                    if let SlotSource::LetExpr {
+                        cached: Some(vid), ..
+                    } = source
+                        && let VertexValue::Int {
+                            concrete: Some(value),
+                            ..
+                        } = &state.arena.vertex(*vid).value
+                    {
+                        value.hash(h);
+                    }
+                }
             }
             ScopeKind::PackageRoot => {
                 3u8.hash(h);
@@ -2090,6 +2123,15 @@ where
     CD: CycleDetector,
     DR: DefaultResolver,
 {
+    if (state.arena.vertex(lhs).state == EvalState::Evaluating && cycle_detector.is_evaluating(lhs))
+        || (state.arena.vertex(rhs).state == EvalState::Evaluating
+            && cycle_detector.is_evaluating(rhs))
+    {
+        return state.arena.alloc_val(
+            VertexValue::bottom(BottomKind::StructuralCycle, "structural cycle", span),
+            span,
+        );
+    }
     if lhs == rhs {
         eval_vertex_with_policies(
             lhs,
@@ -3119,13 +3161,15 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                     // Referencing a structural ancestor directly from a
                     // materialized child creates an infinite value. A temporary
                     // argument struct may still read that ancestor's siblings.
-                    if matches!(
-                        state.hir.expr(*eid),
-                        HirExpr::Ref {
-                            reference: ResolvedRef::Let { .. } | ResolvedRef::SelfValue { .. },
-                            ..
+                    if let HirExpr::Ref { reference, .. } = state.hir.expr(*eid)
+                        && cycle_detector.is_visiting_struct(ev)
+                        && match reference {
+                            ResolvedRef::Let { .. } | ResolvedRef::SelfValue { .. } => true,
+                            ResolvedRef::Field { .. } => {
+                                crate::eval_ops::scope_contains_vertex(c.env, ev, &state.arena)
+                            }
+                            _ => false,
                         }
-                    ) && cycle_detector.is_visiting_struct(ev)
                         && state
                             .arena
                             .env(c.env)
@@ -3177,6 +3221,7 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                 let before_e = extra_vals.len();
                 let unwrapped = !target_is_field_ref
                     && !target_has_pg
+                    && !cycle_detector.is_evaluating(target)
                     && try_unwrap_vertex_recipes(
                         target,
                         c.close_mode,
@@ -3923,7 +3968,9 @@ where
                 // fields collected so far instead of creating another copy
                 // with fresh let slots on each lookup.
                 if !label.is_definition()
-                    && state.arena.vertex(slot_v).state == EvalState::StructExpanding
+                    && (state.arena.vertex(slot_v).state == EvalState::StructExpanding
+                        || cycle_detector.is_visiting_struct(slot_v)
+                            && crate::eval_ops::scope_contains_vertex(env, slot_v, &state.arena))
                 {
                     return false;
                 }
@@ -6830,7 +6877,12 @@ fn merge_struct_data_into_vertex<R, B, C, CD, DR>(
                 } else {
                     state.arena.vertex_mut(cv).conjuncts.extend(lhs_conjs);
                 }
-                if rhs_conjs.is_empty() || !other_groups.is_empty() {
+                // Replaying an active argument would give it a fresh identity
+                // at each recursive call. Keep the pending vertex as a link.
+                if rhs_conjs.is_empty()
+                    || !other_groups.is_empty()
+                    || cycle_detector.is_evaluating(other_val)
+                {
                     state.arena.vertex_mut(cv).conjuncts.push(Conjunct {
                         env: fallback_env,
                         source: ConjunctSource::Vertex(other_val),
@@ -6850,8 +6902,18 @@ fn merge_struct_data_into_vertex<R, B, C, CD, DR>(
                 existing.constraint == FieldConstraint::Required;
         } else {
             let isolated_vid = if other_groups.is_empty() {
-                let isolated_v = state.arena.vertex(f.value).clone();
-                state.arena.alloc_vertex(isolated_v)
+                // A projection may point back into the receiver, including
+                // a field being added by a comprehension. Keep that identity
+                // until the enclosing lookup completes.
+                if (!state.inline_selections.is_empty()
+                    || state.arena.vertex(f.value).state == EvalState::StructExpanding)
+                    && cycle_detector.is_evaluating(f.value)
+                {
+                    f.value
+                } else {
+                    let isolated_v = state.arena.vertex(f.value).clone();
+                    state.arena.alloc_vertex(isolated_v)
+                }
             } else {
                 attach_parent_groups_to_vertex(f.value, &other_groups, state, span)
             };

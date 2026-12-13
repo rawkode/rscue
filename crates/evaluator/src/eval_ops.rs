@@ -1,6 +1,9 @@
 //! Expression evaluation, operators, stdlib/universe calls, comprehensions,
 //! and demand-driven deep materialization for `CueEvalEngine`.
 
+mod inline;
+pub(crate) use inline::InlineSelection;
+
 use std::sync::Arc;
 
 use rscue_core::{
@@ -283,6 +286,30 @@ where
                     default_resolver,
                 )
             };
+            let inline = match InlineSelection::check(
+                expr_id,
+                base,
+                base_vid,
+                env,
+                cycle_detector.current_vertex(),
+                state,
+            ) {
+                Ok(Some(selection)) => {
+                    state.inline_selections.push(selection);
+                    true
+                }
+                Ok(None) => false,
+                Err(kind) => {
+                    let message = if kind == BottomKind::Cycle {
+                        "reference cycle detected"
+                    } else {
+                        "structural cycle"
+                    };
+                    return state
+                        .arena
+                        .alloc_val(VertexValue::bottom(kind, message, span), span);
+                }
+            };
             let res = eval_struct_field_lookup(
                 base_vid,
                 label,
@@ -295,6 +322,17 @@ where
                 cycle_detector,
                 default_resolver,
             );
+            if inline {
+                state.inline_selections.pop();
+                if cycle_detector.current_vertex() == Some(res)
+                    && matches!(&state.arena.vertex(res).value, VertexValue::Bottom(b) if b.kind == BottomKind::Cycle)
+                {
+                    return state.arena.alloc_val(
+                        VertexValue::bottom(BottomKind::StructuralCycle, "structural cycle", span),
+                        span,
+                    );
+                }
+            }
             if label.is_definition() && let Some(closed) = close_implicit_list(res, span, &mut state.arena) {
                 return closed;
             }
@@ -387,10 +425,9 @@ where
             }
             if !label.is_definition()
                 && let VertexValue::Struct(ref st) = state.arena.vertex(res).value
-                && has_inherited_closed_recursive(st, &state.arena)
+                && let Some(cloned) =
+                    strip_inherited_closed(&st.clone(), &mut state.arena, &mut Default::default())
             {
-                let mut cloned = (**st).clone();
-                strip_inherited_closed_recursive(&mut cloned, &mut state.arena);
                 return state.arena.alloc_val(VertexValue::struct_val(cloned), span);
             }
             res
@@ -4631,7 +4668,7 @@ fn materialize_regular_for_disjunction_inner<R, B, C, CD, DR>(
 // Helper Functions
 // ============================================================================
 
-fn scope_contains_vertex(env: EnvId, vertex: VertexId, arena: &EvalArena) -> bool {
+pub(crate) fn scope_contains_vertex(env: EnvId, vertex: VertexId, arena: &EvalArena) -> bool {
     let mut current = Some(env);
     while let Some(id) = current {
         let frame = arena.env(id);
@@ -4692,6 +4729,15 @@ where
         .find_map(|(s, src)| (*s == slot).then(|| src.clone()));
     match src {
         Some(SlotSource::Vertex(vid)) => {
+            if state.arena.env(env).kind == ScopeKind::ComprehensionClause
+                && state.arena.vertex(vid).state == EvalState::Evaluating
+                && cycle_detector.is_evaluating(vid)
+            {
+                return state.arena.alloc_val(
+                    VertexValue::bottom(BottomKind::StructuralCycle, "structural cycle", span),
+                    span,
+                );
+            }
             eval_vertex_with_policies(
                 vid,
                 state,
@@ -5198,32 +5244,42 @@ fn resolve_builtin_tag_var(var: &str) -> Option<String> {
     }
 }
 
-fn has_inherited_closed_recursive(st: &StructData, arena: &EvalArena) -> bool {
+// Inline selectors may cross a cycle even if the projected result is a
+// scalar. Only copy the paths that actually lose inherited closedness.
+fn strip_inherited_closed(
+    st: &StructData,
+    arena: &mut EvalArena,
+    visited: &mut rustc_hash::FxHashMap<VertexId, Option<VertexId>>,
+) -> Option<StructData> {
+    let mut result = None;
     if st.closed_sets.iter().any(|cs| cs.from_enclosing_def) {
-        return true;
+        let mut copy = st.clone();
+        copy.closed_sets.retain(|cs| !cs.from_enclosing_def);
+        copy.is_closed = !copy.closed_sets.is_empty();
+        result = Some(copy);
     }
-    st.fields.iter().any(|f| {
-        f.label.is_regular()
-            && matches!(&arena.vertex(f.value).value, VertexValue::Struct(sub) if has_inherited_closed_recursive(sub, arena))
-    })
-}
-
-fn strip_inherited_closed_recursive(st: &mut StructData, arena: &mut EvalArena) {
-    st.closed_sets.retain(|cs| !cs.from_enclosing_def);
-    st.is_closed = !st.closed_sets.is_empty();
-    for f in &mut st.fields {
+    for (idx, f) in st.fields.iter().enumerate() {
         if !f.label.is_regular() {
             continue;
         }
-        if let VertexValue::Struct(sub_arc) = &arena.vertex(f.value).value
-            && has_inherited_closed_recursive(sub_arc, arena)
-        {
-            let mut sub = (**sub_arc).clone();
-            strip_inherited_closed_recursive(&mut sub, arena);
-            let span = arena.vertex(f.value).span;
-            f.value = arena.alloc_val(VertexValue::struct_val(sub), span);
+        let VertexValue::Struct(child) = &arena.vertex(f.value).value else {
+            continue;
+        };
+        let next = if let Some(&prev) = visited.get(&f.value) {
+            prev
+        } else {
+            visited.insert(f.value, None);
+            let next = strip_inherited_closed(&child.clone(), arena, visited).map(|sub| {
+                arena.alloc_val(VertexValue::struct_val(sub), arena.vertex(f.value).span)
+            });
+            visited.insert(f.value, next);
+            next
+        };
+        if let Some(next) = next {
+            result.get_or_insert_with(|| st.clone()).fields[idx].value = next;
         }
     }
+    result
 }
 
 pub(crate) fn apply_inherited_closed_to_value(

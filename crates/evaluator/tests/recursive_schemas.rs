@@ -313,3 +313,100 @@ fn validators_check_every_distinct_recursive_child() {
         assert!(evaluate(&invalid).has_errors(), "{invalid}");
     }
 }
+
+#[test]
+fn structural_reentry_stops_even_when_each_call_builds_a_new_receiver() {
+    for source in [
+        "f: {x: _, let X = x, out: (X & {x: X}).out}\nout: (f & {x: f}).out",
+        "f: {n: _, let N = n, out: {r: (f & {n: N}).out.r}}\nout: (f & {n: 1}).out",
+        "f: n: (f & {n: {}}).n\nf: n: {}\n[string]: {n: {}}\nf: [string]: {}",
+        "x: {y: x & {for k, v in y.y {(k): v}}}",
+        "a: [string]: b: a\na: c: b: c: b: c: {}",
+    ] {
+        let result = evaluate(source);
+        let errors = result.value.collect_errors();
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.kind == BottomKind::StructuralCycle),
+            "{source} {errors:?}"
+        );
+    }
+
+    // A scalar dependency can still receive a concrete value later.
+    let result =
+        evaluate("g: {x: _, let X = x, out: {r: (X & {x:X}).out.r + 1}}\ny: (g & {x:g}).out");
+    assert!(!result.has_errors(), "{:?}", result.value.collect_errors());
+}
+
+#[test]
+fn inline_calls_can_recur_on_changing_bindings() {
+    let source = r#"
+        _count: {
+            n: int
+            let N = n
+            out: [if N > 0 {(_count & {n: N-1}).out + 1}, if N == 0 {0}][0]
+        }
+        _inc: {n: int, out: n+1}
+        count: (_count & {n: 12}).out
+        nested: (_inc & {n: (_inc & {n: 3}).out}).out
+    "#;
+    assert_eq!(export(source), json!({"count":12,"nested":5}));
+    let copy = r#"
+        #Copy: {
+            param: {...}
+            result: {for k, v in param {(k): (#Copy & {param: v}).result}}
+        } | {
+            param: [...]
+            result: [for v in param {(#Copy & {param: v}).result}]
+        } | {
+            param: number
+            result: param
+        }
+        _foo: #Copy
+        _foo: param: a: [{b: [{c: [{d: 134}]}]}]
+        out: _foo.result
+    "#;
+    assert_eq!(
+        export(copy),
+        json!({"out":{"a":[{"b":[{"c":[{"d":134}]}]}]}})
+    );
+}
+
+#[test]
+fn inline_projections_can_inspect_an_ancestor_without_forcing_their_own_result() {
+    let source = r#"
+        #Lookup: {
+            input: {...}
+            output: [for _, v in input if v.show != _|_ {v}]
+        }
+        root: {
+            self: show: true
+            others: (#Lookup & {input: root}).output
+        }
+        scalar: {p: {x: p, y: 1}}.p.x.y
+    "#;
+    assert_eq!(
+        export(source),
+        json!({"root":{"self":{"show":true},"others":[{"show":true}]},"scalar":1})
+    );
+}
+
+#[test]
+fn inline_selection_follows_separate_bindings_across_comprehension_iterations() {
+    let source = r#"
+        #Exporter: {
+            #conf~(CONF): {...}
+            _imports: [...]
+            _values: [...]
+            out: [
+                for v in _values {v},
+                for item in _imports for v in ({#conf: CONF} & item.#export).out {v},
+            ]
+        }
+        _leaf: #export: #Exporter & {_values: [1, 2]}
+        _branch: #export: #Exporter & {_imports: [_leaf], _values: [0]}
+        out: (#Exporter & {_imports: [_branch]}).out
+    "#;
+    assert_eq!(export(source), json!({"out":[0,1,2]}));
+}
