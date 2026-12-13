@@ -60,3 +60,13 @@ with TemporaryDirectory() as tmp:
     compare(f"chain-{width}", ["export", "wide.cue", "order.cue"])
     Path("order.cue").write_text("package w\n" + "".join(f"{x}: int\n" for x in reversed(labels)))
     compare(f"cycle-{width}", ["export", "wide.cue", "order.cue"])
+
+    # All conditions depend on the same set of sibling comprehensions.
+    # Put the writers first so the benchmark also runs on older evaluators.
+    count = 1024
+    Path("shared.cue").write_text(
+        "gate: *false | bool\n"
+        + "if true {gate: true}\n" * count
+        + "".join(f"if gate {{out{i}: 1}}\n" for i in range(count))
+    )
+    compare(f"shared-condition-{count}", ["export", "shared.cue"])
