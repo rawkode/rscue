@@ -3,6 +3,7 @@
 pub mod args;
 pub mod commands;
 pub mod diag;
+mod environment;
 pub mod error;
 pub mod output;
 pub mod target;
@@ -178,6 +179,15 @@ where
         work_dir
     };
 
+    // fmt and cmd also consume the parsed values, so they read the
+    // environment themselves at command entry.
+    if !matches!(cli.command, Command::Fmt(_) | Command::Cmd(_))
+        && let Err(reason) = environment::read()
+    {
+        let _ = stderr.write_str(&format!("{reason}\n"));
+        let _ = stderr.flush();
+        return 1;
+    }
     let cmd = build_command(cli);
     let terminal = renderer.is_none() && std::io::stderr().is_terminal();
     let process_renderer = diag::CommandRenderer {

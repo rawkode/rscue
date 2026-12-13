@@ -21,6 +21,7 @@ impl CliCommand for FmtCommand {
     }
 
     fn execute(&self, ctx: &mut CliContext<'_>) -> Result<i32, CliError> {
+        let flags = crate::environment::read().map_err(plain)?;
         let args = &self.0;
         if let Some(version) = &args.language_version {
             if args.files {
@@ -28,13 +29,9 @@ impl CliCommand for FmtCommand {
             }
             cueversion::check_language_version(version).map_err(plain)?;
         }
-        let align = !std::env::var("CUE_EXPERIMENT")
-            .unwrap_or_default()
-            .split(',')
-            .any(|e| matches!(e, "formatv2=0" | "formatv2=false" | "noformatv2"));
         let options = Options {
             simplify: args.simplify,
-            align,
+            align: flags.format_v2,
             ..Options::default()
         };
         let mut changes = Changes::default();

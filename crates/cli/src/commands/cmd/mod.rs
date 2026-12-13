@@ -37,14 +37,7 @@ impl CliCommand for CmdCommand {
     }
     fn execute(&self, ctx: &mut CliContext<'_>) -> Result<i32, CliError> {
         let args = &self.0;
-        if std::env::var("CUE_EXPERIMENT").is_ok_and(|s| {
-            s.split(',')
-                .any(|item| matches!(item.trim(), "cmdreferencepkg=0" | "cmdreferencepkg=false"))
-        }) {
-            return Err(plain(
-                "cannot disable stable experiment \"cmdreferencepkg\"",
-            ));
-        }
+        let flags = crate::environment::read().map_err(plain)?;
         let classified = checked_inputs(&ctx.work_dir, &args.inputs, &OsFileSystem)?;
         let mut sources = Sources::load(
             ctx,
@@ -100,6 +93,7 @@ impl CliCommand for CmdCommand {
             schema: &schema,
             plan: &plan,
             sources: &sources,
+            debug: flags.tools_flow,
         }
         .run(ctx, &command, None)?;
         ctx.stdout.flush()?;
@@ -112,6 +106,7 @@ struct Workflow<'a> {
     schema: &'a CompiledSchema<'a>,
     plan: &'a Plan,
     sources: &'a Sources,
+    debug: bool,
 }
 
 impl Workflow<'_> {
@@ -125,6 +120,7 @@ impl Workflow<'_> {
             schema,
             plan,
             sources,
+            debug,
         } = *self;
         let mut results = Value::Struct(MaterializedStruct::new());
         let mut completed = HashSet::<Path>::new();
@@ -132,8 +128,6 @@ impl Workflow<'_> {
             put(&mut results, command, vec![("request".into(), request)])?;
             completed.insert(command.to_owned());
         }
-        let debug = std::env::var("CUE_DEBUG")
-            .is_ok_and(|s| s.split(',').any(|part| part == "toolsflow=1"));
         let mut environment = None;
         loop {
             let value = schema.with_session(|session| session.validate(&results, Span::dummy()))?;
