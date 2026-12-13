@@ -4,7 +4,7 @@ use rscue_evaluator::{EvalOptions, TagBinding};
 use rscue_export::{AnyExporter, CueExporter, CueOptions, ExportFormat, JsonOptions};
 
 use super::render::{BatchRenderPlan, output_target, render_batch};
-use crate::args::ExportArgs;
+use crate::args::{ExportArgs, OutputFormatArg};
 use crate::error::CliError;
 use crate::target::{EvalRequest, execute_eval_request};
 use crate::traits::{CliCommand, CliContext, ExecutionMode};
@@ -36,11 +36,12 @@ impl CliCommand for ExportCommand {
         ctx: &mut CliContext<'_>,
         mode: ExecutionMode,
     ) -> Result<i32, CliError> {
-        let (format, outfile) = output_target(
+        let (encoding, outfile) = output_target(
             self.args.out,
             self.args.outfile.as_deref(),
-            ExportFormat::Json,
+            OutputFormatArg::Json,
         )?;
+        let format = ExportFormat::from(encoding);
         let eval_options = EvalOptions {
             fallback_language_version: Some(super::sources::fallback_version(
                 self.args.language_version.as_deref(),
@@ -82,7 +83,7 @@ impl CliCommand for ExportCommand {
             },
         )?;
 
-        let mut plan = BatchRenderPlan::new(format, true);
+        let mut plan = BatchRenderPlan::new(encoding, true);
         match format {
             ExportFormat::Cue => {
                 plan.exporter = AnyExporter::Cue(
@@ -90,7 +91,7 @@ impl CliCommand for ExportCommand {
                 );
             }
             ExportFormat::Json => {
-                let options = if self.args.compact {
+                let options = if self.args.compact || encoding == OutputFormatArg::JsonCompact {
                     JsonOptions::compact().with_trailing_newline(true)
                 } else {
                     JsonOptions::pretty()

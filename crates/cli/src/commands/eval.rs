@@ -4,7 +4,7 @@ use rscue_evaluator::{EvalOptions, TagBinding};
 use rscue_export::{AnyExporter, CueExporter, CueOptions, ExportFormat};
 
 use super::render::{BatchRenderPlan, output_target, render_batch};
-use crate::args::EvalArgs;
+use crate::args::{EvalArgs, OutputFormatArg};
 use crate::error::CliError;
 use crate::target::{EvalRequest, execute_eval_request};
 use crate::traits::{CliCommand, CliContext, ExecutionMode};
@@ -36,11 +36,12 @@ impl CliCommand for EvalCommand {
         ctx: &mut CliContext<'_>,
         mode: ExecutionMode,
     ) -> Result<i32, CliError> {
-        let (format, outfile) = output_target(
+        let (encoding, outfile) = output_target(
             self.args.out,
             self.args.outfile.as_deref(),
-            ExportFormat::Cue,
+            OutputFormatArg::Cue,
         )?;
+        let format = ExportFormat::from(encoding);
         let require_concrete = self.args.is_concrete() || format.requires_concrete();
 
         let eval_options = EvalOptions {
@@ -57,7 +58,7 @@ impl CliCommand for EvalCommand {
             include_tests: self.args.tests,
             include_tools: self.args.tools,
             concrete: require_concrete,
-            all_definitions: self.args.all || self.args.show_hidden,
+            all_definitions: !self.args.is_concrete() && (self.args.all || self.args.show_hidden),
             expression: None,
             package_name: self.args.package.clone(),
             skip_teardown: mode == ExecutionMode::OneShot,
@@ -76,28 +77,16 @@ impl CliCommand for EvalCommand {
             },
         )?;
 
-        let mut plan = BatchRenderPlan::new(format, require_concrete);
+        let mut plan = BatchRenderPlan::new(encoding, require_concrete);
         if format == ExportFormat::Cue {
-            let mut options = if self.args.all {
-                CueOptions::all()
+            let options = if self.args.is_concrete() {
+                CueOptions::export()
             } else {
                 CueOptions::eval()
-            };
-            if self.args.show_hidden {
-                options = options.with_hidden(true);
+                    .with_hidden(self.args.all || self.args.show_hidden)
+                    .with_optional(self.args.all || self.args.show_optional)
             }
-            if self.args.show_optional {
-                options = options.with_optional(true);
-            }
-            if self.args.show_attributes {
-                options = options.with_attributes(true);
-            }
-            if self.args.is_concrete() {
-                options = options.with_concrete_only(true);
-                if !self.args.all {
-                    options = options.with_definitions(false);
-                }
-            }
+            .with_attributes(self.args.show_attributes);
             plan.exporter = AnyExporter::Cue(
                 CueExporter::new(options.with_resolve_defaults(true)).with_cli_layout(true),
             );

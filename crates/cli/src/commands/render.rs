@@ -4,7 +4,9 @@ use rayon::prelude::*;
 
 use rscue_core::{Diagnostic, Severity, rawarg};
 use rscue_evaluator::EvaluatedValue;
-use rscue_export::{AnyExporter, ExportError, ExportFormat};
+use rscue_export::{
+    AnyExporter, ExportError, ExportFormat, JsonExporter, JsonOptions, YamlExporter, YamlOptions,
+};
 
 use super::mod_common::plain;
 use super::sources::{OutputKind, write_output_with};
@@ -19,17 +21,17 @@ use crate::traits::CliContext;
 pub(super) fn output_target(
     requested: Option<OutputFormatArg>,
     path: Option<&Path>,
-    default: ExportFormat,
-) -> Result<(ExportFormat, Option<&Path>), CliError> {
+    default: OutputFormatArg,
+) -> Result<(OutputFormatArg, Option<&Path>), CliError> {
     if let Some((encoding, name)) = path.and_then(Path::to_str).and_then(|p| p.split_once(':'))
         && encoding.len() > 1
         && !encoding.contains(['/', '\\'])
     {
-        let format = encoding.parse::<ExportFormat>().map_err(plain)?;
+        let format = OutputFormatArg::parse(encoding).map_err(plain)?;
         return Ok((format, Some(Path::new(name))));
     }
     if let Some(format) = requested {
-        return Ok((format.into(), path));
+        return Ok((format, path));
     }
     let Some(name) = path.filter(|p| *p != Path::new("-")) else {
         return Ok((default, path));
@@ -40,10 +42,26 @@ pub(super) fn output_target(
             name.as_os_str()
         )));
     };
-    let format = ext
-        .parse()
+    let format = OutputFormatArg::parse(ext)
         .map_err(|_| plain(format!("unknown file extension .{ext}")))?;
     Ok((format, path))
+}
+
+pub(super) fn exporter(encoding: OutputFormatArg) -> AnyExporter {
+    match encoding {
+        OutputFormatArg::JsonCompact => AnyExporter::Json(JsonExporter::new(
+            JsonOptions::compact().with_trailing_newline(true),
+        )),
+        OutputFormatArg::YamlUnindented => AnyExporter::Yaml(YamlExporter::new(
+            YamlOptions::new().with_indent_sequences(false),
+        )),
+        _ => AnyExporter::from_format(encoding.into()),
+    }
+}
+
+pub(super) fn compact_cue(text: &str) -> Result<String, CliError> {
+    rscue_parser::format::compact_source(text)
+        .map_err(|diag| plain(format!("cannot compact CUE output: {}", diag[0].message)))
 }
 
 pub(super) struct BatchRenderPlan<'a> {
@@ -51,17 +69,19 @@ pub(super) struct BatchRenderPlan<'a> {
     pub package_header: Option<&'a str>,
     pub expression_headers: bool,
     require_concrete: bool,
+    compact_cue: bool,
     separator: &'static [u8],
 }
 
 impl BatchRenderPlan<'_> {
-    pub(super) fn new(format: ExportFormat, require_concrete: bool) -> Self {
+    pub(super) fn new(encoding: OutputFormatArg, require_concrete: bool) -> Self {
         Self {
-            exporter: AnyExporter::from_format(format),
+            exporter: exporter(encoding),
+            compact_cue: encoding == OutputFormatArg::CueCompact,
             package_header: None,
             expression_headers: false,
             require_concrete,
-            separator: match format {
+            separator: match ExportFormat::from(encoding) {
                 ExportFormat::Cue => b"// ---\n",
                 ExportFormat::Yaml => b"---\n",
                 _ => b"",
@@ -123,6 +143,10 @@ pub(super) fn render_batch(
     let mut buffers = Vec::with_capacity(rendered.len());
     for item in rendered {
         match item.exported {
+            Ok(bytes) if plan.compact_cue => {
+                let text = std::str::from_utf8(&bytes).map_err(plain)?;
+                buffers.push(compact_cue(text)?.into_bytes());
+            }
             Ok(bytes) => buffers.push(bytes),
             Err(err) => {
                 let diag = export_error_to_diagnostic(&err);

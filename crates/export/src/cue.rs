@@ -262,7 +262,9 @@ impl CueExporter {
         }
         align_fields(&mut layout);
 
-        let visible_patterns = if self.options.concrete_only {
+        // CLI evaluation displays actual fields. Keep patterns in the
+        // schema-preserving library output used by def and trim.
+        let visible_patterns = if self.cli_layout || self.options.concrete_only {
             0
         } else {
             value.pattern_constraint_len()
@@ -371,7 +373,9 @@ impl CueExporter {
     )> {
         if value.kind() != ValueKind::Struct
             || (self.options.include_attributes && !value.struct_attrs().is_empty())
-            || (!self.options.concrete_only && value.pattern_constraint_len() != 0)
+            || (!self.cli_layout
+                && !self.options.concrete_only
+                && value.pattern_constraint_len() != 0)
         {
             return None;
         }
@@ -418,7 +422,9 @@ impl CueExporter {
         // Braced structs, multiline strings, and lists with multiline elements
         // start a new alignment group on either side.
         let multiline = match child.kind() {
-            ValueKind::Struct => child.struct_len() > 0 || child.pattern_constraint_len() > 0,
+            ValueKind::Struct => {
+                child.struct_len() > 0 || (!self.cli_layout && child.pattern_constraint_len() > 0)
+            }
             ValueKind::String => child.as_str().is_some_and(can_use_cue_multiline),
             ValueKind::List => self.list_layout(child) != ListLayout::Inline,
             _ => false,

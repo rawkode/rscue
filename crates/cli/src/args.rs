@@ -20,15 +20,42 @@ pub enum OutputFormatArg {
     #[value(alias = "txt")]
     Text,
     Binary,
+    #[value(skip)]
+    CueCompact,
+    #[value(skip)]
+    JsonCompact,
+    #[value(skip)]
+    YamlUnindented,
+}
+
+impl OutputFormatArg {
+    pub(crate) fn parse(value: &str) -> Result<Self, String> {
+        let mut parts = value.split('+');
+        let name = parts.next().unwrap_or_default();
+        let base = Self::from_str(name, true)?;
+        let mut output = base;
+        for part in parts {
+            let (tag, value) = part.split_once('=').unwrap_or((part, "true"));
+            let enabled = pflag_bool(value).map_err(|err| format!("{tag} {err}"))?;
+            output = match (base, tag) {
+                (Self::Cue, "compact") if enabled => Self::CueCompact,
+                (Self::Json, "compact") if enabled => Self::JsonCompact,
+                (Self::Yaml, "indentSequences") if !enabled => Self::YamlUnindented,
+                (Self::Cue | Self::Json, "compact") | (Self::Yaml, "indentSequences") => base,
+                _ => return Err(format!("field {tag:?} not allowed for encoding {name:?}")),
+            };
+        }
+        Ok(output)
+    }
 }
 
 impl From<OutputFormatArg> for ExportFormat {
     #[inline]
     fn from(arg: OutputFormatArg) -> Self {
         match arg {
-            OutputFormatArg::Cue => ExportFormat::Cue,
-            OutputFormatArg::Json => ExportFormat::Json,
-            OutputFormatArg::Yaml => ExportFormat::Yaml,
+            OutputFormatArg::Cue | OutputFormatArg::CueCompact => ExportFormat::Cue,
+            OutputFormatArg::Json | OutputFormatArg::JsonCompact => ExportFormat::Json,
+            OutputFormatArg::Yaml | OutputFormatArg::YamlUnindented => ExportFormat::Yaml,
             OutputFormatArg::Toml => ExportFormat::Toml,
             OutputFormatArg::Text => ExportFormat::Text,
             OutputFormatArg::Binary => ExportFormat::Binary,
@@ -661,8 +688,8 @@ pub struct EvalArgs {
     #[arg(short = 'T', long = "inject-vars")]
     pub inject_vars: bool,
 
-    /// Output format (`cue`, `json`, `yaml`, `text`).
-    #[arg(long = "out", value_name = "FMT", ignore_case = true)]
+    /// Encoding (default cue). Supports json+compact, cue+compact and yaml+indentSequences=false.
+    #[arg(long = "out", value_name = "FMT", value_parser = OutputFormatArg::parse)]
     pub out: Option<OutputFormatArg>,
 
     /// Show optional and hidden fields as well as definitions.
@@ -742,8 +769,8 @@ pub struct ExportArgs {
     #[arg(long)]
     pub language_version: Option<String>,
 
-    /// Output format (`json` default, `yaml`, `cue`, `text`).
-    #[arg(long = "out", value_name = "FMT", ignore_case = true)]
+    /// Encoding (default json). Supports json+compact, cue+compact and yaml+indentSequences=false.
+    #[arg(long = "out", value_name = "FMT", value_parser = OutputFormatArg::parse)]
     pub out: Option<OutputFormatArg>,
 
     /// Use Go-style HTML escaping (`<`, `>`, `&`, `\u2028`, `\u2029`) in JSON output.

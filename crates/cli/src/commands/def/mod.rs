@@ -5,13 +5,13 @@ use std::path::Path;
 
 use rscue_core::{OsFileSystem, Severity, SourceMap, ValueView};
 use rscue_evaluator::{EvalOptions, TagBinding};
-use rscue_export::{AnyExporter, CueExporter, CueOptions, ExportFormat, Exporter};
+use rscue_export::{CueExporter, CueOptions, ExportFormat, Exporter};
 use rscue_parser::format::{Options, format_source};
 
 use super::mod_common::plain;
 use super::schema;
 use super::sources::{Sources, write_output};
-use crate::args::DefArgs;
+use crate::args::{DefArgs, OutputFormatArg};
 use crate::diag::collect_value_diagnostics;
 use crate::error::CliError;
 use crate::target::{EvalRequest, classify_inputs, execute_eval_request};
@@ -38,10 +38,25 @@ impl CliCommand for DefCommand {
         let format = encoding
             .or_else(|| outfile.and_then(Path::extension).and_then(|e| e.to_str()))
             .unwrap_or("cue");
+        let encoding = if format.starts_with("jsonschema") || format.starts_with("openapi") {
+            None
+        } else {
+            Some(OutputFormatArg::parse(format).map_err(plain)?)
+        };
+        let format = encoding
+            .map(|e| ExportFormat::from(e).as_str())
+            .unwrap_or(format);
+        let prepare = |text: String| {
+            if encoding == Some(OutputFormatArg::CueCompact) {
+                super::render::compact_cue(&text)
+            } else {
+                Ok(text)
+            }
+        };
         if format == "cue"
             && let Some(text) = super::proto::definition(&ctx.work_dir, &args.inputs, data)?
         {
-            write_output(ctx, outfile, data.force, text.as_bytes())?;
+            write_output(ctx, outfile, data.force, prepare(text)?.as_bytes())?;
             return Ok(0);
         }
         let opts = EvalOptions {
@@ -54,7 +69,7 @@ impl CliCommand for DefCommand {
         if format == "cue"
             && let Some(result) = schema::decode(&ctx.work_dir, &args.inputs, data)?
         {
-            write_output(ctx, outfile, data.force, result.as_bytes())?;
+            write_output(ctx, outfile, data.force, prepare(result)?.as_bytes())?;
             return Ok(0);
         }
         let classified = classify_inputs(&ctx.work_dir, &args.inputs, &OsFileSystem);
@@ -103,9 +118,9 @@ impl CliCommand for DefCommand {
                 } else if format.starts_with("jsonschema") || format.starts_with("openapi") {
                     schema::encode(&sources, root, selector, format)?
                 } else {
-                    encode(format, value)?
+                    encode(encoding, value)?
                 };
-                append(&mut output, format, &text);
+                append(&mut output, format, &prepare(text)?);
             }
         } else {
             let batch = execute_eval_request(
@@ -135,14 +150,14 @@ impl CliCommand for DefCommand {
                 });
             }
             for (_, val) in batch.items {
-                let mut text = encode(format, &val)?;
+                let mut text = encode(encoding, &val)?;
                 if format == "cue" {
                     if let Some(pkg) = &data.package {
                         text = format!("package {pkg}\n\n{text}");
                     }
                     text = formatted(&text)?;
                 }
-                append(&mut output, format, &text);
+                append(&mut output, format, &prepare(text)?);
             }
         }
         write_output(ctx, outfile, data.force, &output)?;
@@ -178,16 +193,12 @@ fn cue(value: &dyn ValueView, braces: bool) -> Result<String, CliError> {
     Ok(CueExporter::new(options).export_to_string(value)?)
 }
 
-fn encode(format: &str, value: &dyn ValueView) -> Result<String, CliError> {
-    let output = match format {
-        "cue" => return cue(value, false),
-        "json" => ExportFormat::Json,
-        "yml" | "yaml" => ExportFormat::Yaml,
-        "toml" => ExportFormat::Toml,
-        "txt" | "text" => ExportFormat::Text,
-        _ => return Err(plain(format!("unknown output format {format:?}"))),
-    };
-    Ok(AnyExporter::from_format(output).export_to_string(value)?)
+fn encode(encoding: Option<OutputFormatArg>, value: &dyn ValueView) -> Result<String, CliError> {
+    let encoding = encoding.ok_or_else(|| plain("schema output requires a CUE package"))?;
+    if ExportFormat::from(encoding) == ExportFormat::Cue {
+        return cue(value, false);
+    }
+    Ok(super::render::exporter(encoding).export_to_string(value)?)
 }
 
 fn placed(
