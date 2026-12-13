@@ -703,7 +703,9 @@ fn failed_late_export_leaves_destination_untouched() {
     dir.write("out.json", "original");
     let result = run_rscue(
         dir.path(),
-        &["export", "-e", "x", "-e", "y", "-o", "out.json", "s.cue"],
+        &[
+            "export", "-e", "x", "-e", "y", "--force", "-o", "out.json", "s.cue",
+        ],
     );
     assert!(!result.status.success());
     assert_eq!(
@@ -924,4 +926,106 @@ fn reference_cycles_are_incomplete_but_structural_cycles_are_errors() {
             .status
             .success()
     );
+}
+
+#[test]
+fn output_files_infer_their_encoding_and_require_explicit_replacement() {
+    let dir = FixtureDir::new("outfile");
+    dir.write("input.cue", "x: 1\n");
+    for command in ["eval", "export"] {
+        for (name, expected) in [
+            ("out.yml", "x: 1\n"),
+            ("out.json", "{\n    \"x\": 1\n}\n"),
+            ("json:other.yml", "{\n    \"x\": 1\n}\n"),
+        ] {
+            let path = dir.path().join(name.split(':').next_back().unwrap());
+            let first = run_rscue(dir.path(), &[command, "input.cue", "-o", name]);
+            assert!(first.status.success(), "{first:?}");
+            assert!(first.stdout.is_empty());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+            std::fs::write(&path, "retain").unwrap();
+            let second = run_rscue(dir.path(), &[command, "input.cue", "-o", name]);
+            assert!(!second.status.success());
+            assert!(String::from_utf8_lossy(&second.stderr).contains("file already exists"));
+            assert_eq!(std::fs::read(&path).unwrap(), b"retain");
+            let forced = run_rscue(dir.path(), &[command, "input.cue", "-o", name, "-f"]);
+            assert!(forced.status.success(), "{forced:?}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+            std::fs::remove_file(&path).unwrap();
+        }
+        let absent = run_rscue(
+            dir.path(),
+            &[command, "-o", "missing/file.json", "input.cue"],
+        );
+        assert!(!absent.status.success());
+        assert!(!dir.path().join("missing").exists());
+    }
+}
+
+#[test]
+fn only_one_concurrent_export_can_create_the_same_file() {
+    let dir = FixtureDir::new("outfile-race");
+    dir.write("first.cue", "first: 1\n");
+    dir.write("second.cue", "second: 2\n");
+    for force in [false, true] {
+        let path = if force { "force.yml" } else { "normal.yml" };
+        let barrier = std::sync::Barrier::new(2);
+        let barrier = &barrier;
+        let dir = &dir;
+        let results = std::thread::scope(|scope| {
+            ["first.cue", "second.cue"]
+                .map(|file| {
+                    scope.spawn(move || {
+                        let mut args = vec!["export", "-o", path, file];
+                        if force {
+                            args.push("--force");
+                        }
+                        barrier.wait();
+                        run_rscue(dir.path(), &args)
+                    })
+                })
+                .map(|child| child.join().unwrap())
+        });
+        assert_eq!(
+            results.iter().filter(|r| r.status.success()).count(),
+            if force { 2 } else { 1 },
+            "{results:?}"
+        );
+        for failed in results.iter().filter(|r| !r.status.success()) {
+            assert!(String::from_utf8_lossy(&failed.stderr).contains("file already exists"));
+        }
+        let written = std::fs::read_to_string(dir.path().join(path)).unwrap();
+        let winner = match written.as_str() {
+            "first: 1\n" => 0,
+            "second: 2\n" => 1,
+            _ => panic!("incomplete output {written:?}"),
+        };
+        assert!(results[winner].status.success());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn forced_output_preserves_permissions_and_rejects_symlinks() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = FixtureDir::new("outfile-mode");
+    dir.write("input.cue", "x: 1\n");
+    let path = dir.write("out.yaml", "original\n");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+    symlink(&path, dir.path().join("link.yaml")).unwrap();
+    let link = run_rscue(dir.path(), &["export", "-fo", "link.yaml", "input.cue"]);
+    assert!(!link.status.success());
+    assert!(dir.path().join("link.yaml").is_symlink());
+    assert_eq!(std::fs::read(&path).unwrap(), b"original\n");
+    let file = run_rscue(dir.path(), &["export", "-fo", "out.yaml", "input.cue"]);
+    assert!(file.status.success(), "{file:?}");
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    let dev = run_rscue(
+        dir.path(),
+        &["export", "--out", "json", "-o", "/dev/null", "input.cue"],
+    );
+    assert!(dev.status.success(), "{dev:?}");
 }

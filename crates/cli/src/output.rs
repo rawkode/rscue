@@ -82,10 +82,14 @@ impl FileSink {
     pub fn create(path: impl AsRef<Path>) -> Result<Self, CliError> {
         let p = path.as_ref().to_path_buf();
         let file = File::create(&p)?;
-        Ok(Self {
-            path: p,
+        Ok(Self::from_file(p, file))
+    }
+
+    pub(crate) fn from_file(path: PathBuf, file: File) -> Self {
+        Self {
+            path,
             writer: BufWriter::new(file),
-        })
+        }
     }
 
     /// Returns the destination file path.

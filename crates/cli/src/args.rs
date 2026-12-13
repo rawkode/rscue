@@ -662,7 +662,7 @@ pub struct EvalArgs {
     pub inject_vars: bool,
 
     /// Output format (`cue`, `json`, `yaml`, `text`).
-    #[arg(long = "out", value_name = "FMT", default_value = "cue", ignore_case = true)]
+    #[arg(long = "out", value_name = "FMT", ignore_case = true)]
     pub out: Option<OutputFormatArg>,
 
     /// Show optional and hidden fields as well as definitions.
@@ -695,6 +695,10 @@ pub struct EvalArgs {
     /// Display field and struct attributes (`@attr(...)`).
     #[arg(short = 'A', long = "show-attributes")]
     pub show_attributes: bool,
+
+    /// Replace an existing regular output file.
+    #[arg(short = 'f', long)]
+    pub force: bool,
 
     /// Output file path or `-` for stdout.
     #[arg(short = 'o', long = "outfile", value_name = "PATH")]
@@ -739,7 +743,7 @@ pub struct ExportArgs {
     pub language_version: Option<String>,
 
     /// Output format (`json` default, `yaml`, `cue`, `text`).
-    #[arg(long = "out", value_name = "FMT", default_value = "json", ignore_case = true)]
+    #[arg(long = "out", value_name = "FMT", ignore_case = true)]
     pub out: Option<OutputFormatArg>,
 
     /// Use Go-style HTML escaping (`<`, `>`, `&`, `\u2028`, `\u2029`) in JSON output.
@@ -767,6 +771,10 @@ pub struct ExportArgs {
     /// Inject system variables in tags.
     #[arg(short = 'T', long = "inject-vars")]
     pub inject_vars: bool,
+
+    /// Replace an existing regular output file.
+    #[arg(short = 'f', long)]
+    pub force: bool,
 
     /// Output file path or `-` for stdout.
     #[arg(short = 'o', long = "outfile", value_name = "PATH")]

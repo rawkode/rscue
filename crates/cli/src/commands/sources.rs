@@ -1,6 +1,5 @@
 //! Package files for source-preserving commands. Resolve imports and build
 //! constraints through the regular loader and reuse its graph for trial edits.
-use std::io::Write;
 use std::path::Path;
 
 use rscue_core::{FileId, InMemorySourceMap, Severity, SourceFile, SourceMap, VecDiagnosticSink};
@@ -14,8 +13,9 @@ use tempfile::NamedTempFile;
 use super::mod_common::plain;
 use crate::diag::collect_value_diagnostics;
 use crate::error::{CliError, path_error};
+use crate::output::FileSink;
 use crate::target::stdin::WithStdin;
-use crate::traits::CliContext;
+use crate::traits::{CliContext, OutputSink};
 
 pub(super) fn fallback_version(version: Option<&str>) -> Result<String, CliError> {
     let version = version.unwrap_or(cueversion::LANGUAGE_VERSION);
@@ -123,13 +123,51 @@ pub(super) fn write_output(
     force: bool,
     bytes: &[u8],
 ) -> Result<(), CliError> {
+    write_output_with(ctx, path, force, OutputKind::Regular, |sink| {
+        sink.write_bytes(bytes)
+    })
+}
+
+/// Generated filenames must never accidentally target a named pipe.
+pub(super) enum OutputKind {
+    Regular,
+    Explicit,
+}
+
+/// Stage regular files beside their destination. A parallel command can
+/// create the destination after the metadata check, so commit with a
+/// no-clobber operation whenever the caller did not request replacement.
+pub(super) fn write_output_with(
+    ctx: &mut CliContext<'_>,
+    path: Option<&Path>,
+    force: bool,
+    _kind: OutputKind,
+    emit: impl FnOnce(&mut dyn OutputSink) -> Result<(), CliError>,
+) -> Result<(), CliError> {
     let Some(name) = path.filter(|p| *p != Path::new("-")) else {
-        ctx.stdout.write_bytes(bytes)?;
+        emit(ctx.stdout)?;
         return ctx.stdout.flush();
     };
     let path = ctx.work_dir.join(name);
     let err = |msg: &str| plain(format!("error writing {:?}: {msg}", name.as_os_str()));
     let existing = match path.symlink_metadata() {
+        #[cfg(unix)]
+        Ok(metadata)
+            if {
+                use std::os::unix::fs::FileTypeExt;
+                let kind = metadata.file_type();
+                matches!(_kind, OutputKind::Explicit) && (kind.is_fifo() || kind.is_char_device())
+            } =>
+        {
+            // A pipe or device is a stream. Never create, truncate or replace it.
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .map_err(|e| path_error("open", name, e))?;
+            let mut sink = FileSink::from_file(path, file);
+            emit(&mut sink)?;
+            return sink.flush();
+        }
         Ok(_) if !force => return Err(err("file already exists")),
         Ok(metadata) if !metadata.is_file() => return Err(err("not a regular file")),
         Ok(metadata) if metadata.permissions().readonly() => return Err(err("permission denied")),
@@ -137,17 +175,26 @@ pub(super) fn write_output(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(path_error("stat", name, e)),
     };
-    let mut temp = NamedTempFile::new_in(path.parent().unwrap_or(&ctx.work_dir))
+    let temp = NamedTempFile::new_in(path.parent().unwrap_or(&ctx.work_dir))
         .map_err(|e| path_error("create temporary file for", name, e))?;
-    temp.write_all(bytes)?;
+    let (file, temp) = temp.into_parts();
+    let mut sink = FileSink::from_file(path.clone(), file);
+    emit(&mut sink)?;
+    sink.flush()?;
+    drop(sink);
     if let Some(mode) = existing {
-        temp.as_file().set_permissions(mode)?;
+        std::fs::set_permissions(&temp, mode)?;
     }
     if force {
         temp.persist(&path)
     } else {
         temp.persist_noclobber(&path)
     }
-    .map_err(|e| path_error("write", name, e.error))?;
-    Ok(())
+    .map_err(|e| {
+        if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+            err("file already exists")
+        } else {
+            path_error("write", name, e.error)
+        }
+    })
 }

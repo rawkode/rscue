@@ -6,11 +6,45 @@ use rscue_core::{Diagnostic, Severity, rawarg};
 use rscue_evaluator::EvaluatedValue;
 use rscue_export::{AnyExporter, ExportError, ExportFormat};
 
+use super::mod_common::plain;
+use super::sources::{OutputKind, write_output_with};
+use crate::args::OutputFormatArg;
 use crate::diag::{CollectedValidation, collect_value_diagnostics, export_error_to_diagnostic};
 use crate::error::CliError;
-use crate::output::FileSink;
 use crate::target::EvalBatch;
-use crate::traits::{CliContext, OutputSink};
+use crate::traits::CliContext;
+
+/// An explicit encoding takes precedence over a suffix. An unqualified
+/// stdout target uses the command default.
+pub(super) fn output_target(
+    requested: Option<OutputFormatArg>,
+    path: Option<&Path>,
+    default: ExportFormat,
+) -> Result<(ExportFormat, Option<&Path>), CliError> {
+    if let Some((encoding, name)) = path.and_then(Path::to_str).and_then(|p| p.split_once(':'))
+        && encoding.len() > 1
+        && !encoding.contains(['/', '\\'])
+    {
+        let format = encoding.parse::<ExportFormat>().map_err(plain)?;
+        return Ok((format, Some(Path::new(name))));
+    }
+    if let Some(format) = requested {
+        return Ok((format.into(), path));
+    }
+    let Some(name) = path.filter(|p| *p != Path::new("-")) else {
+        return Ok((default, path));
+    };
+    let Some(ext) = name.extension().and_then(|ext| ext.to_str()) else {
+        return Err(plain(format!(
+            "no encoding specified for file {:?}",
+            name.as_os_str()
+        )));
+    };
+    let format = ext
+        .parse()
+        .map_err(|_| plain(format!("unknown file extension .{ext}")))?;
+    Ok((format, path))
+}
 
 pub(super) struct BatchRenderPlan<'a> {
     pub exporter: AnyExporter,
@@ -48,6 +82,7 @@ pub(super) fn render_batch(
     plan: &BatchRenderPlan<'_>,
     all_errors: bool,
     outfile: Option<&Path>,
+    force: bool,
 ) -> Result<(), CliError> {
     let mut errors: Vec<Diagnostic> = batch
         .diagnostics
@@ -96,30 +131,24 @@ pub(super) fn render_batch(
             }
         }
     }
-    let mut file;
-    let sink: &mut dyn OutputSink = match outfile {
-        Some(path) if path != Path::new("-") => {
-            file = FileSink::create(ctx.work_dir.join(path))?;
-            &mut file
+    write_output_with(ctx, outfile, force, OutputKind::Explicit, |sink| {
+        if let Some(package) = plan.package_header {
+            sink.write_str("package ")?;
+            sink.write_bytes(&rawarg::to_bytes(package))?;
+            sink.write_str("\n\n")?;
         }
-        _ => ctx.stdout,
-    };
-    if let Some(package) = plan.package_header {
-        sink.write_str("package ")?;
-        sink.write_bytes(&rawarg::to_bytes(package))?;
-        sink.write_str("\n\n")?;
-    }
-    for (index, ((label, _), bytes)) in batch.items.iter().zip(buffers).enumerate() {
-        if plan.expression_headers {
-            sink.write_str("// ")?;
-            sink.write_str(label)?;
-            sink.write_str("\n")?;
-        } else if index > 0 {
-            sink.write_bytes(plan.separator)?;
+        for (index, ((label, _), bytes)) in batch.items.iter().zip(buffers).enumerate() {
+            if plan.expression_headers {
+                sink.write_str("// ")?;
+                sink.write_str(label)?;
+                sink.write_str("\n")?;
+            } else if index > 0 {
+                sink.write_bytes(plan.separator)?;
+            }
+            sink.write_bytes(&bytes)?;
         }
-        sink.write_bytes(&bytes)?;
-    }
-    sink.flush()
+        Ok(())
+    })
 }
 
 fn render_item(

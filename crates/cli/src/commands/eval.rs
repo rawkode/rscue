@@ -3,7 +3,7 @@
 use rscue_evaluator::{EvalOptions, TagBinding};
 use rscue_export::{AnyExporter, CueExporter, CueOptions, ExportFormat};
 
-use super::render::{BatchRenderPlan, render_batch};
+use super::render::{BatchRenderPlan, output_target, render_batch};
 use crate::args::EvalArgs;
 use crate::error::CliError;
 use crate::target::{EvalRequest, execute_eval_request};
@@ -36,7 +36,11 @@ impl CliCommand for EvalCommand {
         ctx: &mut CliContext<'_>,
         mode: ExecutionMode,
     ) -> Result<i32, CliError> {
-        let format = self.args.output_format();
+        let (format, outfile) = output_target(
+            self.args.out,
+            self.args.outfile.as_deref(),
+            ExportFormat::Cue,
+        )?;
         let require_concrete = self.args.is_concrete() || format.requires_concrete();
 
         let eval_options = EvalOptions {
@@ -108,7 +112,8 @@ impl CliCommand for EvalCommand {
             &batch,
             &plan,
             self.all_errors,
-            self.args.outfile.as_deref(),
+            outfile,
+            self.args.force,
         )?;
         Ok(0)
     }

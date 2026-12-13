@@ -3,7 +3,7 @@
 use rscue_evaluator::{EvalOptions, TagBinding};
 use rscue_export::{AnyExporter, CueExporter, CueOptions, ExportFormat, JsonOptions};
 
-use super::render::{BatchRenderPlan, render_batch};
+use super::render::{BatchRenderPlan, output_target, render_batch};
 use crate::args::ExportArgs;
 use crate::error::CliError;
 use crate::target::{EvalRequest, execute_eval_request};
@@ -36,7 +36,11 @@ impl CliCommand for ExportCommand {
         ctx: &mut CliContext<'_>,
         mode: ExecutionMode,
     ) -> Result<i32, CliError> {
-        let format = self.args.output_format();
+        let (format, outfile) = output_target(
+            self.args.out,
+            self.args.outfile.as_deref(),
+            ExportFormat::Json,
+        )?;
         let eval_options = EvalOptions {
             fallback_language_version: Some(super::sources::fallback_version(
                 self.args.language_version.as_deref(),
@@ -103,7 +107,8 @@ impl CliCommand for ExportCommand {
             &batch,
             &plan,
             self.all_errors,
-            self.args.outfile.as_deref(),
+            outfile,
+            self.args.force,
         );
         if mode == ExecutionMode::OneShot {
             std::mem::forget(batch);
