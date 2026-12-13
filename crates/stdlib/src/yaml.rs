@@ -421,15 +421,21 @@ impl<'a, R: Record> YamlParser<'a, R> {
         }
 
         self.records.value(self.src, self.pos);
-        // A quoted first key starts a mapping just as a plain key does.
-        // Check before consuming properties belonging to the key.
+        let start = self.pos;
+        let (tag, anchor) = self.parse_properties()?;
+        // Tags can annotate the first key of a block mapping. Only look
+        // for a key separator after the properties, outside flow values
+        // and quotes. A colon in e.g. !!str "a: b" belongs to the value.
         if ctx == NodeCtx::Block
-            && self.starts_quoted_or_tagged_key()
+            && tag.is_some()
+            && anchor.is_none()
+            && !matches!(self.peek(), Some(b'[' | b'{'))
+            && !self.is_seq_entry_start()
             && self.line_is_block_mapping()
         {
+            self.pos = start;
             return self.parse_block_map(self.current_col());
         }
-        let (tag, anchor) = self.parse_properties()?;
 
         if ctx == NodeCtx::Block {
             self.skip_spaces_and_comment();
@@ -443,7 +449,7 @@ impl<'a, R: Record> YamlParser<'a, R> {
                     || self.starts_doc_marker(b"...")
                     || self.line_indent()? < min_indent
                 {
-                    let empty = apply_tag(tag.as_deref(), MaterializedValue::Null, false, self)?;
+                    let empty = apply_tag(tag.as_deref(), None, self)?;
                     if let Some(name) = anchor {
                         self.anchors.insert(name, empty.clone());
                     }
@@ -482,15 +488,15 @@ impl<'a, R: Record> YamlParser<'a, R> {
             Some(b'{') => self.parse_flow_map()?,
             Some(b'"') => {
                 let s = self.parse_double_quoted()?;
-                apply_tag(tag.as_deref(), MaterializedValue::string(s), true, self)?
+                apply_tag(tag.as_deref(), Some(s), self)?
             }
             Some(b'\'') => {
                 let s = self.parse_single_quoted()?;
-                apply_tag(tag.as_deref(), MaterializedValue::string(s), true, self)?
+                apply_tag(tag.as_deref(), Some(s), self)?
             }
             Some(b'|' | b'>') if ctx == NodeCtx::Block => {
                 let s = self.parse_block_scalar(min_indent)?;
-                apply_tag(tag.as_deref(), MaterializedValue::string(s), true, self)?
+                apply_tag(tag.as_deref(), Some(s), self)?
             }
             _ => {
                 if ctx == NodeCtx::Flow {
@@ -515,12 +521,12 @@ impl<'a, R: Record> YamlParser<'a, R> {
     ) -> Result<MaterializedValue, ValidatorError> {
         self.skip_blank_and_comment_lines()?;
         if self.at_eof() || self.starts_doc_marker(b"---") || self.starts_doc_marker(b"...") {
-            return apply_tag(tag, MaterializedValue::Null, false, self);
+            return apply_tag(tag, None, self);
         }
 
         let indent = self.current_col();
         if indent < min_indent {
-            return apply_tag(tag, MaterializedValue::Null, false, self);
+            return apply_tag(tag, None, self);
         }
 
         // Block sequence `- ...`
@@ -548,13 +554,7 @@ impl<'a, R: Record> YamlParser<'a, R> {
         if tag.is_none() || tag == Some("!") {
             return interpret_plain_scalar(&raw);
         }
-        apply_tag(tag, MaterializedValue::string(raw), false, self)
-    }
-
-    fn starts_quoted_or_tagged_key(&self) -> bool {
-        matches!(self.peek(), Some(b'"' | b'\''))
-            || self.src[self.pos..].starts_with("!!str ")
-            || self.src[self.pos..].starts_with("!!merge ")
+        apply_tag(tag, Some(raw), self)
     }
 
     fn mapping_key(&mut self, ctx: NodeCtx) -> Result<(String, bool), ValidatorError> {
@@ -1389,57 +1389,38 @@ fn apply_merge_key(st: &mut MaterializedStruct, val: MaterializedValue) -> Resul
 
 fn apply_tag(
     tag: Option<&str>,
-    val: MaterializedValue,
-    _quoted: bool,
+    spelling: Option<String>,
     parser: &YamlParser<'_, impl Record>,
 ) -> Result<MaterializedValue, ValidatorError> {
     let Some(tag) = tag else {
-        return Ok(val);
+        return Ok(spelling.map_or(MaterializedValue::Null, MaterializedValue::string));
     };
+    let s = spelling.unwrap_or_default();
     match tag {
-        "!!str" | "tag:yaml.org,2002:str" => match val {
-            MaterializedValue::String(_) => Ok(val),
-            MaterializedValue::Null => Ok(MaterializedValue::string("")),
-            MaterializedValue::Bool(Some(b)) => Ok(MaterializedValue::string(b.to_string())),
-            MaterializedValue::Int(Some(i)) => Ok(MaterializedValue::string(i.to_string())),
-            MaterializedValue::Float(Some(f)) => Ok(MaterializedValue::string(f.to_string())),
-            other => Ok(other),
-        },
+        "!!str" | "tag:yaml.org,2002:str" | "!" | "!!timestamp" | "tag:yaml.org,2002:timestamp" => {
+            Ok(MaterializedValue::string(s))
+        }
         "!!null" | "tag:yaml.org,2002:null" => Ok(MaterializedValue::Null),
         "!!bool" | "tag:yaml.org,2002:bool" => Ok(MaterializedValue::bool(matches!(
-            val.as_str(),
-            Some("true" | "True" | "TRUE")
+            s.as_str(),
+            "true" | "True" | "TRUE"
         ))),
-        "!!int" | "tag:yaml.org,2002:int" => match val {
-            MaterializedValue::Int(_) => Ok(val),
-            MaterializedValue::String(Some(ref s)) => parse_yaml_int(s)
-                .map(|i| MaterializedValue::Int(Some(i)))
-                .ok_or_else(|| parser.err(format!("invalid !!int value {s:?}"))),
-            _ => Err(parser.err("invalid !!int value")),
-        },
-        "!!float" | "tag:yaml.org,2002:float" => match val {
-            // CUE decodes !!float on an integer literal as "number & n".
-            // This preserves its integer spelling and type, including YAML octals.
-            MaterializedValue::Float(_) | MaterializedValue::Int(Some(_)) => Ok(val),
-            MaterializedValue::String(Some(ref s)) => parse_yaml_int(s)
-                .map(|i| MaterializedValue::Int(Some(i)))
-                .or_else(|| parse_yaml_float(s).map(|f| MaterializedValue::Float(Some(f))))
-                .ok_or_else(|| parser.err(format!("invalid !!float value {s:?}"))),
-            _ => Err(parser.err("invalid !!float value")),
-        },
+        "!!int" | "tag:yaml.org,2002:int" => parse_yaml_int(&s)
+            .map(|i| MaterializedValue::Int(Some(i)))
+            .ok_or_else(|| parser.err(format!("invalid !!int value {s:?}"))),
+        // CUE decodes !!float on an integer literal as "number & n".
+        // Preserve its integer spelling and type, including YAML octals.
+        "!!float" | "tag:yaml.org,2002:float" => parse_yaml_int(&s)
+            .map(|i| MaterializedValue::Int(Some(i)))
+            .or_else(|| parse_yaml_float(&s).map(|f| MaterializedValue::Float(Some(f))))
+            .ok_or_else(|| parser.err(format!("invalid !!float value {s:?}"))),
         "!!binary" | "tag:yaml.org,2002:binary" => {
-            let s = match val {
-                MaterializedValue::String(Some(s)) => s,
-                MaterializedValue::Null => String::new(),
-                _ => return Err(parser.err("!!binary expects base64 string")),
-            };
             let cleaned: String = s.chars().filter(|c| !c.is_whitespace()).collect();
             let decoded = BASE64_STD
                 .decode(cleaned.as_bytes())
                 .map_err(|e| parser.err(format!("invalid !!binary base64: {e}")))?;
             Ok(MaterializedValue::bytes(decoded))
         }
-        "!" | "!!timestamp" | "tag:yaml.org,2002:timestamp" => Ok(val),
         _ => Err(parser.err(format!("cannot unmarshal tag {tag:?}"))),
     }
 }

@@ -101,3 +101,27 @@ fn explicit_yaml_tags_use_the_original_spelling() {
             .contains("cannot unmarshal tag")
     );
 }
+
+#[test]
+fn tagged_scalars_and_flow_values_keep_their_own_colons() {
+    for input in [
+        "!!str \"a: b\"",
+        "!!str 'a: b'",
+        "!<tag:yaml.org,2002:str> \"a: b\"",
+    ] {
+        assert_eq!(decode(input).as_str(), Some("a: b"), "{input}");
+    }
+    let m = decode("v: !!str {a: 1}");
+    assert_eq!(
+        m.lookup_field("v")
+            .unwrap()
+            .lookup_field("a")
+            .unwrap()
+            .as_int()
+            .unwrap()
+            .to_string(),
+        "1"
+    );
+    let m = decode("!<tag:yaml.org,2002:str> <<: literal");
+    assert_eq!(m.lookup_field("<<").unwrap().as_str(), Some("literal"));
+}
