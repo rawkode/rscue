@@ -992,7 +992,19 @@ where
                     );
                 }
             }
-            let _ = close_mode;
+            // A plain field reference may return a previously materialized
+            // value. Treat its outer boundary as if the literal were inlined.
+            // Descend only when a nested field is actually selected.
+            if !label.is_definition()
+                && !close_mode.is_closed()
+                && let VertexValue::Struct(ref st) = state.arena.vertex(res).value
+                && st.closed_sets.iter().any(|cs| cs.from_enclosing_def)
+            {
+                let mut cloned = (**st).clone();
+                cloned.closed_sets.retain(|cs| !cs.from_enclosing_def);
+                cloned.is_closed = !cloned.closed_sets.is_empty();
+                return state.arena.alloc_val(VertexValue::struct_val(cloned), span);
+            }
             res
         }
         ResolvedRef::Let { depth, slot } => {
@@ -3707,7 +3719,26 @@ where
                 env: yenv,
                 close_mode: ycm,
             } => {
-                let st_span = state.hir.hir_struct(struct_id).span;
+                let st = state.hir.hir_struct(struct_id);
+                // An identity comprehension yields an existing value. Replaying its
+                // declarations under a fresh literal would split its closed sets.
+                if st.decls.len() == 1
+                    && st.attrs.is_empty()
+                    && !st.closed_hash
+                    && let [expr] = state.hir.expr_list(st.embeddings)
+                    && let HirExpr::Ref {
+                        reference: ResolvedRef::Let { depth, slot },
+                        ..
+                    } = state.hir.expr(*expr)
+                    && let Some(distance) = depth.checked_sub(1)
+                    && let Some(scope) = walk_env_depth(yenv, distance, &state.arena)
+                    && let Some((_, SlotSource::Vertex(v))) =
+                        state.arena.env(scope).lets.iter().find(|(s, _)| s == slot)
+                {
+                    out.push(*v);
+                    continue;
+                }
+                let st_span = st.span;
                 let vid = state.arena.alloc_vertex(Vertex::new(st_span));
                 eval_struct_recipes_with_policies(
                     vid,

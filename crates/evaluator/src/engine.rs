@@ -3523,6 +3523,10 @@ where
                             pending.push(*lhs);
                             continue;
                         }
+                        HirExpr::Ref {
+                            reference: ResolvedRef::Universe(rscue_hir::UniverseSymbol::Top),
+                            ..
+                        } => continue,
                         HirExpr::Struct { .. } => {
                             local_literals.push(recipes.len());
                             CloseMode::InheritedClosed { allow_embedding_siblings }
@@ -3958,13 +3962,12 @@ where
     let vertex = state.arena.vertex(vid);
     let named_definition = vertex.is_definition;
     let conjuncts = vertex.conjuncts.clone();
-    let repeated_literals = named_definition
-        && conjuncts.len() > 1
-        && conjuncts.iter().all(|c| match c.source {
-            ConjunctSource::Struct(_) => true,
-            ConjunctSource::Expr(eid) => matches!(state.hir.expr(eid), HirExpr::Struct { .. }),
-            _ => false,
-        });
+    let is_literal = |source: &ConjunctSource, hir: &HirArena| match *source {
+        ConjunctSource::Struct(_) => true,
+        ConjunctSource::Expr(eid) => matches!(hir.expr(eid), HirExpr::Struct { .. }),
+        _ => false,
+    };
+    let repeated_literals = conjuncts.len() > 1 && conjuncts.iter().all(|c| is_literal(&c.source, state.hir));
     if conjuncts.is_empty() {
         state.active_expand.pop();
         if matches!(state.arena.vertex(vid).value, VertexValue::Struct(_))
@@ -4007,14 +4010,23 @@ where
         } else {
             base_cm
         };
-        if repeated_literals
+        if conjuncts.len() > 1
             && let CloseMode::RecursiveClosed { allow_embedding_siblings } = eff_cm
         {
-            eff_cm = CloseMode::DefinitionPart {
-                definition: vid,
-                allow_embedding_siblings,
-                inherited: false,
-            };
+            // A selected field can acquire several declarations through a
+            // pattern. A reference closes their union just like a named
+            // definition. A referenced definition keeps its own stricter set.
+            if repeated_literals {
+                eff_cm = CloseMode::DefinitionPart {
+                    definition: vid,
+                    allow_embedding_siblings,
+                    inherited: false,
+                };
+            } else if is_literal(&c.source, state.hir) {
+                eff_cm = CloseMode::InheritedClosed {
+                    allow_embedding_siblings,
+                };
+            }
         }
         match &c.source {
             ConjunctSource::Struct(sid) => {
@@ -4026,6 +4038,17 @@ where
                 recipes.push((*sid, c.env, eff_cm, use_span, false, false));
             }
             ConjunctSource::Expr(eid) => {
+                if conjuncts.len() > 1
+                    && matches!(
+                        state.hir.expr(*eid),
+                        HirExpr::Ref {
+                            reference: ResolvedRef::Universe(rscue_hir::UniverseSymbol::Top),
+                            ..
+                        }
+                    )
+                {
+                    continue;
+                }
                 let before_r2 = recipes.len();
                 let root_expr = match state.hir.expr(*eid) {
                     // The reference closes the alias again at its own definition boundary.
@@ -4112,7 +4135,7 @@ where
         }
     }
     state.active_expand.pop();
-    true
+    recipes.len() > before_r || extra_vals.len() > before_e
 }
 
 // ============================================================================
@@ -4561,6 +4584,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                         let mut cur_ocs = emb.owner_cs;
                         while let Some(ocs) = cur_ocs {
                             if let Some(owner) = s.closed_sets.get_mut(ocs) {
+                                owner.is_open |= state.hir.hir_struct(sid).has_ellipsis;
                                 for &lbl in &added_fields {
                                     if !owner.allowed_fields.contains(&lbl) {
                                         owner.allowed_fields.push(lbl);
@@ -5957,9 +5981,9 @@ fn install_hir_struct<R: StdlibRegistry>(
         CloseMode::DefinitionPart { definition, .. } if !st_hir.closed_hash => Some(definition),
         _ => None,
     };
-    let my_owner_cs = if (st_hir.closed_hash || cm.is_closed())
-        && (!st_hir.has_ellipsis || definition.is_some())
-    {
+    // Retain an explicit tail so another declaration of this definition
+    // can see it even when the open literal contributes no fields.
+    let my_owner_cs = if st_hir.closed_hash || cm.is_closed() {
         let idx = st_data.closed_sets.len();
         let mut pgs: SmallVec<[EnvId; 2]> = SmallVec::new();
         for &g in &state.active_parent_groups {
@@ -6764,7 +6788,7 @@ fn check_struct_closedness_with_policies<R, B, C, CD, DR>(
                 }
             }
             existing.patterns.extend(cs.patterns.iter().copied());
-            if cs.definition.is_some() {
+            if cs.definition.is_some() || st.has_ellipsis {
                 existing.is_open |= cs.is_open;
             }
             continue;
@@ -6777,6 +6801,11 @@ fn check_struct_closedness_with_policies<R, B, C, CD, DR>(
             && let Some(de) = cs.def_env
         {
             for sib in &snapshot {
+                // An open child from an independent definition cannot
+                // grant new labels to this closed child.
+                if sib.is_open && sib.from_enclosing_def && sib.def_env != Some(de) {
+                    continue;
+                }
                 if sib.conjunct_env == Some(de)
                     || (cs.conjunct_env.is_some() && sib.conjunct_env == cs.conjunct_env)
                     || cs.closed_group.is_some_and(|cg| {
@@ -6804,6 +6833,9 @@ fn check_struct_closedness_with_policies<R, B, C, CD, DR>(
                         }
                     }
                     cs.patterns.extend(sib.patterns.iter().copied());
+                    // Disjunction splitting also sets is_open temporarily.
+                    // Only a real ellipsis can open another declaration.
+                    cs.is_open |= st.has_ellipsis && sib.is_open && !sib.from_enclosing_def;
                 }
             }
         }

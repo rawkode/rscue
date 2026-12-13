@@ -341,3 +341,99 @@ fn an_embedded_default_participates_in_an_outer_disjunction_intersection() {
         json!({"number":1,"object":{"a":1}}),
     );
 }
+
+#[test]
+fn a_refinement_keeps_the_fields_of_a_referenced_definition() {
+    assert_eq!(
+        export(
+            "#Config: {pod: _, purpose?: string}
+            #Workload: {
+                #config: #Config
+                let cfg = #config & {pod: {ready: true}}
+                out: cfg.pod
+            }
+            x: (#Workload & {#config: {}}).out",
+        ),
+        json!({"x":{"ready":true}})
+    );
+    assert_eq!(
+        export(
+            r#"#Workflow~(Y): #Step: (Y.steps & {x: {}}).x
+            #Workflow: null | {steps: [string]: {uses?: string}}
+            out: #Workflow.#Step & {uses: "build"}"#,
+        ),
+        json!({"out":{"uses":"build"}})
+    );
+    for extension in ["#Base\n#Alias: {}", "{}\n#Alias: #Base", "#Base & {}"] {
+        let schema = format!("#Base: {{x?: int}}\n#Alias: {extension}");
+        assert_eq!(
+            export(&format!("{schema}\nout: #Alias & {{x: 1}}")),
+            json!({"out":{"x":1}})
+        );
+        assert!(evaluate(&format!("{schema}\nout: #Alias & {{y: 1}}")).has_errors());
+    }
+}
+
+#[test]
+fn an_explicit_tail_opens_the_owning_declaration_only() {
+    for base in [
+        "#A: {x?: int, ...}\n#B: #A\n#B: {}",
+        "#A: {x?: int, ...}\n#B: {#A}",
+        "#B: {x?: int}\n#B: {...}",
+    ] {
+        assert_eq!(
+            export(&format!("{base}\nout: #B & {{y: true}}")),
+            json!({"out":{"y":true}})
+        );
+    }
+    for closed in [
+        "#A & #Open",
+        "#A\n#B: #Open",
+        "#A & {nest: {b?: int, ...}}",
+        "#A\n#B: {nest: {b?: int, ...}}",
+    ] {
+        let schema =
+            format!("#A: {{nest: {{a?: int}}}}\n#Open: {{nest: {{b?: int, ...}}}}\n#B: {closed}");
+        let valid = format!("{schema}\nout: #B & {{nest: {{a: 1}}}}");
+        assert_eq!(export(&valid), json!({"out":{"nest":{"a":1}}}));
+        for field in ["b", "c"] {
+            let invalid = format!("{schema}\nout: #B & {{nest: {{{field}: 1}}}}");
+            assert!(evaluate(&invalid).has_errors(), "{invalid}");
+        }
+    }
+}
+
+#[test]
+fn an_identity_comprehension_preserves_the_source_field_constraints() {
+    let schema = r#"
+        #Container: {env: [string]: {v: int, name: *"default" | string}}
+        #All: {#Items: [_]: #Container, items: [for c in #Items {c}]}
+    "#;
+    let valid = format!("{schema}out: {{#All, #Items: {{item: {{env: key: {{v: 1}}}}}}}}");
+    assert_eq!(
+        export(&valid),
+        json!({"out":{"items":[{"env":{"key":{"v":1, "name":"default"}}}]}})
+    );
+    let bad = valid.replace("v: 1", "v: 1, extra: true");
+    assert!(evaluate(&bad).has_errors());
+}
+
+#[test]
+fn regular_field_references_drop_only_inherited_closedness() {
+    assert_eq!(
+        export(
+            "#X: {
+                _a: foo: true
+                _a: _ | close({y!: z?: _})
+                _b: _a & {y: {}}
+                concrete: _b.y
+            }
+            {#X}",
+        ),
+        json!({"concrete":{}})
+    );
+    for base in ["{x?: int} & _", "_ & {x?: int}", "{x?: int}\n#A: _"] {
+        let source = format!("#A: {base}\nout: #A & {{other: 1}}");
+        assert!(evaluate(&source).has_errors(), "{source}");
+    }
+}
