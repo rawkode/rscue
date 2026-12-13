@@ -33,7 +33,11 @@ impl CommandRenderer<'_> {
                 let relative = relative_path(self.cwd, &path);
                 let path = relative.as_deref().unwrap_or(path.as_ref());
                 let text = rawarg::decode(path.as_os_str());
-                if path.is_absolute() || path.starts_with("..") || path.starts_with(".") {
+                if path == Path::new("-")
+                    || path.is_absolute()
+                    || path.starts_with("..")
+                    || path.starts_with(".")
+                {
                     Cow::Owned(text.into_owned())
                 } else {
                     Cow::Owned(format!("./{text}"))

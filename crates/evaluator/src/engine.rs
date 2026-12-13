@@ -546,6 +546,11 @@ where
                 _ => {}
             }
         }
+        let span = if bound.span.is_dummy() {
+            span
+        } else {
+            bound.span
+        };
         self.bound_checker
             .check_bound(bound, val, &mut self.state.arena, span)
     }
@@ -1059,7 +1064,17 @@ where
         default_resolver,
         unifier,
     };
-    unifier.unify_values(lhs, rhs, lhs_vid, rhs_vid, span, &mut bridge)
+    let mut result = unifier.unify_values(lhs, rhs, lhs_vid, rhs_vid, span, &mut bridge);
+    if let VertexValue::Bottom(err) = &mut result
+        && err.kind == BottomKind::Conflict
+        && !lhs.is_bottom()
+        && !rhs.is_bottom()
+        && err.related().is_empty()
+        && err.relative_path().is_none()
+    {
+        diagnostics::conflict(err, (lhs, lhs_vid), (rhs, rhs_vid), state);
+    }
+    result
 }
 
 #[inline]
@@ -4392,6 +4407,7 @@ struct PendingComp {
 
 mod choices;
 mod comprehensions;
+mod diagnostics;
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn eval_struct_recipes_with_policies<R, B, C, CD, DR>(

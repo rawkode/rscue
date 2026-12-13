@@ -74,17 +74,45 @@ pub struct BottomInfo<'a> {
     pub kind: BottomKind,
     /// Path inside a failed alternative, relative to the enclosing value.
     pub relative_path: Option<&'a str>,
+    /// Other declarations or references that contributed to this error.
+    pub related: &'a [Span],
     pub message: Cow<'a, str>,
     pub span: Span,
     pub code: Option<Cow<'a, str>>,
+}
+
+/// Sparse context for a bottom that involves multiple fields or sources.
+/// Shared across the evaluation graph and frozen values.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BottomContext {
+    pub relative_path: Option<String>,
+    pub related: Vec<Span>,
+}
+
+impl BottomInfo<'_> {
+    /// Materialize the diagnostic independently of its source value.
+    pub fn into_owned(self) -> BottomData {
+        let context = (self.relative_path.is_some() || !self.related.is_empty()).then(|| {
+            Arc::new(BottomContext {
+                relative_path: self.relative_path.map(str::to_owned),
+                related: self.related.to_vec(),
+            })
+        });
+        BottomData {
+            kind: self.kind,
+            context,
+            message: self.message.into_owned(),
+            span: self.span,
+            code: self.code.map(Cow::into_owned),
+        }
+    }
 }
 
 /// Owned diagnostic payload stored inside [`MaterializedValue::Bottom`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BottomData {
     pub kind: BottomKind,
-    /// Path inside a failed alternative, relative to the enclosing value.
-    pub relative_path: Option<Arc<str>>,
+    pub context: Option<Arc<BottomContext>>,
     pub message: String,
     pub span: Span,
     pub code: Option<String>,
@@ -95,7 +123,7 @@ impl BottomData {
     pub fn new(kind: BottomKind, message: impl Into<String>) -> Self {
         Self {
             kind,
-            relative_path: None,
+            context: None,
             message: message.into(),
             span: Span::dummy(),
             code: None,
@@ -119,7 +147,14 @@ impl BottomData {
     pub fn as_info(&self) -> BottomInfo<'_> {
         BottomInfo {
             kind: self.kind,
-            relative_path: self.relative_path.as_deref(),
+            relative_path: self
+                .context
+                .as_ref()
+                .and_then(|ctx| ctx.relative_path.as_deref()),
+            related: self
+                .context
+                .as_ref()
+                .map_or(&[], |ctx| ctx.related.as_slice()),
             message: Cow::Borrowed(&self.message),
             span: self.span,
             code: self.code.as_deref().map(Cow::Borrowed),

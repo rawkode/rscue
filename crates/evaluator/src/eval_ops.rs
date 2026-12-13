@@ -1903,17 +1903,19 @@ where
                     span,
                 );
             }
-            state.arena.alloc_val(
-                VertexValue::bottom(
-                    BottomKind::EvalError,
-                    format!(
-                        "index out of range [{uidx}] with length {}",
-                        list.elems.len()
-                    ),
-                    span,
+            let mut err = BottomPayload::new(
+                BottomKind::EvalError,
+                format!(
+                    "index out of range [{uidx}] with length {}",
+                    list.elems.len()
                 ),
-                span,
-            )
+                state.hir.expr(index).span(),
+            );
+            let source = state.arena.vertex(base_vid);
+            if !source.conjuncts.is_empty() && !source.span.is_dummy() {
+                err.context_mut().related.push(source.span);
+            }
+            state.arena.alloc_val(VertexValue::Bottom(err), span)
         }
         VertexValue::Top
         | VertexValue::Bound(_)

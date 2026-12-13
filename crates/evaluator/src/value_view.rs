@@ -1512,6 +1512,7 @@ pub enum ArenaView<'a> {
         kind: BottomKind,
         message: &'a str,
         relative_path: Option<&'a str>,
+        related: &'a [Span],
         span: Span,
     },
     Null,
@@ -1558,7 +1559,8 @@ impl<'a> ArenaView<'a> {
             VertexValue::Bottom(b) => Self::Bottom {
                 kind: b.kind,
                 message: &b.message,
-                relative_path: b.relative_path.as_deref(),
+                relative_path: b.relative_path(),
+                related: b.related(),
                 span: b.span,
             },
             VertexValue::Null => Self::Null,
@@ -1727,6 +1729,7 @@ impl<'a> ArenaView<'a> {
                         kind: BottomKind::Incomplete,
                         message: "uncalled builtin function",
                         relative_path: None,
+                        related: &[],
                         span: Span::dummy(),
                     }
                 }
@@ -1735,6 +1738,7 @@ impl<'a> ArenaView<'a> {
                 kind: BottomKind::Incomplete,
                 message: "uncalled builtin reference",
                 relative_path: None,
+                related: &[],
                 span: Span::dummy(),
             },
         }
@@ -1869,10 +1873,12 @@ impl ValueView for ArenaView<'_> {
                 kind,
                 message,
                 relative_path,
+                related,
                 span,
             } => Some(BottomInfo {
                 kind: *kind,
                 relative_path: *relative_path,
+                related,
                 message: std::borrow::Cow::Borrowed(message),
                 span: *span,
                 code: None,

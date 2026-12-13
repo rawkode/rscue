@@ -509,13 +509,7 @@ pub fn materialize_view(v: &dyn ValueView) -> Result<MaterializedValue, Validato
         ValueKind::Top => Ok(MaterializedValue::Top),
         ValueKind::Bottom => {
             let data = if let Some(info) = v.bottom_info() {
-                BottomData {
-                    kind: info.kind,
-                    relative_path: info.relative_path.map(Into::into),
-                    message: info.message.into_owned(),
-                    span: info.span,
-                    code: info.code.map(|c| c.into_owned()),
-                }
+                info.into_owned()
             } else {
                 BottomData::new(BottomKind::Conflict, "bottom")
             };

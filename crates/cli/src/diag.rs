@@ -241,6 +241,9 @@ pub fn bottom_info_to_diagnostic(path: &str, info: &BottomInfo<'_>) -> Diagnosti
         &info.message
     };
     let mut diag = Diagnostic::error(info.span, format_path_message(path, message));
+    for &span in info.related {
+        diag = diag.with_secondary_span(span);
+    }
     if let Some(code) = &info.code {
         diag = diag.with_code(code.as_ref().to_string());
     }
@@ -461,7 +464,10 @@ fn format_segments(segs: &[PathSeg]) -> String {
             PathSeg::Field(name) => rscue_core::diag::push_field(&mut out, name),
             PathSeg::Index(idx) => {
                 use std::fmt::Write;
-                let _ = write!(out, "[{idx}]");
+                if !out.is_empty() {
+                    out.push('.');
+                }
+                let _ = write!(out, "{idx}");
             }
         }
     }

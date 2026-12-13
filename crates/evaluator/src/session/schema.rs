@@ -137,6 +137,9 @@ impl SchemaSession<'_, '_> {
                 span,
                 caller_env: None,
             });
+            // CUE checks incoming data against the package. Use the same
+            // operand order as a mixed CUE/data command-line evaluation.
+            vertex.conjuncts.rotate_right(1);
             engine.eval_vertex(target);
             engine.materialize_recursive(target);
         }

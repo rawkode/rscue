@@ -2153,13 +2153,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> Unifier for CueUn
                 let _ = ops;
                 VertexValue::bottom(
                     BottomKind::Conflict,
-                    format!(
-                        "conflicting values {} and {} (mismatched types {} and {})",
-                        diagnostic_value(lhs),
-                        diagnostic_value(rhs),
-                        kind_label(lhs),
-                        kind_label(rhs)
-                    ),
+                    type_conflict(lhs, rhs),
                     span,
                 )
             }
@@ -3579,10 +3573,10 @@ pub(crate) fn extract_deepest_hard_bottom(
             && let Some(interner) = interner
         {
             let mut path = format_hard_bottom_path(&segs, interner);
-            if let Some(relative) = &bot.relative_path {
+            if let Some(relative) = bot.relative_path() {
                 rscue_core::diag::push_relative_path(&mut path, relative);
             }
-            bot.relative_path = Some(path.into());
+            bot.context_mut().relative_path = Some(path);
             if bot.kind == BottomKind::NotAllowedField && bot.message.starts_with("field '") {
                 bot.message = "field not allowed".into();
             }
@@ -3796,6 +3790,16 @@ fn bytes_literal(bytes: &[u8]) -> String {
     }
     text.push('\'');
     text
+}
+
+pub(crate) fn type_conflict(lhs: &VertexValue, rhs: &VertexValue) -> String {
+    format!(
+        "conflicting values {} and {} (mismatched types {} and {})",
+        diagnostic_value(lhs),
+        diagnostic_value(rhs),
+        kind_label(lhs),
+        kind_label(rhs)
+    )
 }
 
 /// Display concrete operands in errors without forcing lazy fields or references.

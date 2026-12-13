@@ -1242,3 +1242,39 @@ fn eval_ignore_keeps_errors_in_cue_only() {
     let out = run_rscue(dir.path(), &["eval", "-e", "nested", "in.cue"]);
     assert_eq!(out.stdout, b"other: {}\n");
 }
+
+#[test]
+fn conflicts_retain_relevant_declarations_and_reference_sites() {
+    let dir = FixtureDir::new("conflict-spans");
+    for (input, expected) in [
+        (
+            "x: 1\nx: 2",
+            "x: conflicting values 2 and 1:\n    ./f.cue:1:4\n    ./f.cue:2:4\n",
+        ),
+        (
+            "x: int & >1 & <6 & 7",
+            "x: invalid value 7 (out of bound <6):\n    ./f.cue:1:15\n    ./f.cue:1:20\n",
+        ),
+        (
+            "a: 1\nb: 2\nx: {q: a & b}",
+            "x.q: conflicting values 2 and 1:\n    ./f.cue:1:4\n    ./f.cue:2:4\n    ./f.cue:3:8\n    ./f.cue:3:12\n",
+        ),
+        (
+            "a: {x: int}\nb: a & {x:\"s\"}",
+            "b.x: conflicting values \"s\" and int (mismatched types string and int):\n    ./f.cue:1:8\n    ./f.cue:2:4\n    ./f.cue:2:11\n",
+        ),
+        (
+            "x:[1,2]\nx:[1,3]",
+            "x.1: conflicting values 3 and 2:\n    ./f.cue:1:6\n    ./f.cue:2:6\n",
+        ),
+        (
+            "m:[1,2]\nx:m[3]",
+            "x: index out of range [3] with length 2:\n    ./f.cue:2:5\n    ./f.cue:1:1\n",
+        ),
+    ] {
+        dir.write("f.cue", input);
+        let out = run_rscue(dir.path(), &["eval", "f.cue"]);
+        assert!(!out.status.success(), "{input}");
+        assert_eq!(String::from_utf8(out.stderr).unwrap(), expected, "{input}");
+    }
+}
