@@ -264,6 +264,37 @@ pub enum FieldPresence {
     Required,
 }
 
+/// Leading line comments attached to a field, including their comment markers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldDoc {
+    pub text: String,
+    /// Whether a blank line separated the group from the preceding declaration.
+    pub blank_before: bool,
+}
+
+impl FieldDoc {
+    /// Collect contiguous line comments immediately before a declaration.
+    pub fn before(source: &str, start: u32) -> Option<Self> {
+        let prefix = source.get(..start as usize)?.trim_end_matches([' ', '\t']);
+        let mut previous = prefix.strip_suffix('\n')?.split('\n').rev().map(str::trim);
+        let first = previous.next()?.strip_prefix("//")?;
+        let mut lines = vec![first];
+        let mut blank_before = false;
+        for line in previous {
+            let Some(body) = line.strip_prefix("//") else {
+                blank_before = line.is_empty();
+                break;
+            };
+            lines.push(body);
+        }
+        lines.reverse();
+        Some(Self {
+            text: format!("//{}", lines.join("\n//")),
+            blank_before,
+        })
+    }
+}
+
 /// Metadata describing a field within a CUE struct.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FieldInfo {
@@ -519,6 +550,12 @@ pub trait ValueView {
     /// Known children remain accessible, but the struct cannot be exported as data.
     #[inline]
     fn pending_fields(&self) -> Option<BottomInfo<'_>> {
+        None
+    }
+
+    /// Documentation for this field, when retained from a source declaration.
+    #[inline]
+    fn field_documentation(&self, _index: usize) -> Option<&FieldDoc> {
         None
     }
 

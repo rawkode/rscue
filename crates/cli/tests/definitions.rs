@@ -696,3 +696,65 @@ data: {
         "{generated}"
     );
 }
+
+#[test]
+fn cue_output_preserves_leading_comments_on_their_fields_only_for_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    std::fs::write(
+        cwd.join("doc.cue"),
+        r#"package example
+// A value
+a: 1
+longer: 2
+// The group
+group: {
+    // Nested
+    x: 2
+}
+// Shorthand
+last: child: 3
+// Second description
+a: 1
+"#,
+    )
+    .unwrap();
+    let export = |args: &[&str]| String::from_utf8(success(run(cwd, args))).unwrap();
+    let output = export(&["export", "--out", "cue", "doc.cue"]);
+    assert_eq!(
+        output,
+        "// A value\n//\n// Second description\na:      1\nlonger: 2\n// The group\ngroup: {\n\t// Nested\n\tx: 2\n}\nlast: {\n\t// Shorthand\n\tchild: 3\n}\n"
+    );
+    assert_eq!(
+        export(&["export", "--out", "cue", "-e", "group", "doc.cue"]),
+        "// Nested\nx: 2\n"
+    );
+    assert!(!export(&["eval", "doc.cue"]).contains("//"));
+    assert!(!export(&["export", "doc.cue"]).contains("//"));
+}
+
+#[test]
+fn cue_export_groups_local_comments_before_unique_inherited_comments() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    std::fs::write(
+        cwd.join("doc.cue"),
+        r#"package example
+#S: {
+    // Shared
+    x: int
+}
+v: #S & {
+    // Local
+    x: 1
+    // Local
+    x: 1
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        success(run(cwd, &["export", "--out", "cue", "doc.cue"])),
+        b"v: {\n\t// Local\n\t//\n\t// Shared\n\tx: 1\n}\n"
+    );
+}

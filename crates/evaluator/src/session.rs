@@ -78,6 +78,8 @@ pub struct EvalOptions {
     /// Freeze root values only as far as data exporters (JSON/YAML/text) need: optional
     /// field values and pattern constraints are omitted from the result.
     pub export_data_only: bool,
+    /// Retain source comments for CUE exporters that request field documentation.
+    pub retain_field_docs: bool,
 }
 
 impl EvalOptions {
@@ -529,6 +531,14 @@ impl CueEvaluator {
 
         tags::validate(&options.tags, loaded, &parsed_files_by_id)?;
 
+        let mut docs = docs::SourceDocs::default();
+        if options.retain_field_docs {
+            for (&id, (file, arena)) in &parsed_files_by_id {
+                if let Some(src) = source_map.get_file(id) {
+                    docs::collect(&mut docs, file, arena, src.source());
+                }
+            }
+        }
 
         // Compile all loaded packages into one shared HirArena with distinct PkgIds
         let mut hir = HirArena::for_syntax(parsed_files_by_id.values().map(|(_, arena)| arena));
@@ -576,9 +586,11 @@ impl CueEvaluator {
             std::mem::forget(parsed_files_by_id);
         }
 
+        let docs = docs::bind(&hir, docs);
         Ok((linked, Program {
             hir,
             packages: compiled_pkgs,
+            docs,
             selectors,
         }))
     }
@@ -606,6 +618,7 @@ impl CueEvaluator {
         let Program {
             mut hir,
             packages: compiled_pkgs,
+            docs,
             selectors,
         } = program;
         let total_source_bytes: usize = loaded
@@ -631,6 +644,7 @@ impl CueEvaluator {
                 options,
                 &all_diags,
                 &source_map,
+                &docs,
                 workers,
             )?;
             if options.skip_teardown {
@@ -681,6 +695,7 @@ impl CueEvaluator {
                             &engine.state,
                             &mut memo,
                             false,
+                            &docs,
                         );
                         let selection = if found {
                             selection::origin(
@@ -716,6 +731,7 @@ impl CueEvaluator {
                     &engine.state,
                     &mut memo,
                     options.export_data_only,
+                    &docs,
                 );
                 let eval_val = EvaluatedValue::with_diagnostics(node, Arc::clone(&shared));
                 let key = loaded.packages[ridx].import_path.clone();
@@ -770,6 +786,7 @@ impl CueEvaluator {
         options: &EvalOptions,
         all_diags: &[Diagnostic],
         sources: &InMemorySourceMap,
+        docs: &FieldDocs,
         workers: usize,
     ) -> Result<Vec<(String, EvaluatedValue)>, EvalError> {
         let n = loaded.roots.len();
@@ -830,6 +847,7 @@ impl CueEvaluator {
                     &engine.state,
                     &mut memo,
                     options.export_data_only,
+                    docs,
                 );
                 let item = (
                     loaded.packages[ridx].import_path.clone(),
@@ -871,6 +889,8 @@ impl CueEvaluator {
     }
 }
 
+mod docs;
+pub(crate) use docs::FieldDocs;
 mod schema;
 mod selection;
 mod tags;
@@ -879,6 +899,7 @@ pub use schema::{CompiledSchema, SchemaSession};
 
 struct Program {
     hir: HirArena,
+    docs: FieldDocs,
     packages: Vec<CompiledPkg>,
     selectors: Vec<String>,
 }

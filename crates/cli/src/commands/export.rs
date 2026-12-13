@@ -61,6 +61,7 @@ impl CliCommand for ExportCommand {
             expression: None,
             package_name: self.args.package.clone().filter(|_| !self.args.force),
             skip_teardown: mode == ExecutionMode::OneShot,
+            retain_field_docs: encoding == OutputFormatArg::Cue,
             export_data_only: matches!(
                 format,
                 ExportFormat::Json
@@ -92,7 +93,8 @@ impl CliCommand for ExportCommand {
                 plan.package_header = self.args.package.as_deref().filter(|pkg| !pkg.is_empty());
                 plan.exporter = AnyExporter::Cue(
                     CueExporter::new(CueOptions::export().with_use_tabs(true))
-                        .with_cli_layout(true),
+                        .with_cli_layout(true)
+                        .with_documentation(encoding != OutputFormatArg::CueCompact),
                 );
             }
             ExportFormat::Json => {

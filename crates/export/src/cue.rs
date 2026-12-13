@@ -22,6 +22,7 @@ pub struct CueExporter {
     options: CueOptions,
     cli_layout: bool,
     inline_errors: bool,
+    documentation: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -39,6 +40,7 @@ impl CueExporter {
             options,
             cli_layout: false,
             inline_errors: false,
+            documentation: false,
         }
     }
 
@@ -47,6 +49,12 @@ impl CueExporter {
     /// to retain explicit `close` calls when serializing schemas.
     pub const fn with_cli_layout(mut self, enabled: bool) -> Self {
         self.cli_layout = enabled;
+        self
+    }
+
+    /// Emit field documentation when the source provides it.
+    pub const fn with_documentation(mut self, enabled: bool) -> Self {
+        self.documentation = enabled;
         self
     }
 
@@ -312,7 +320,9 @@ impl CueExporter {
                 });
             }
             if align {
-                layout.push(self.field_layout(&info, child)?);
+                let mut row = self.field_layout(&info, child)?;
+                row.starts_group = self.documentation && value.field_documentation(i).is_some();
+                layout.push(row);
             }
             visible_fields += 1;
         }
@@ -418,6 +428,18 @@ impl CueExporter {
             if need_newline {
                 w.write_byte(b'\n')?;
             }
+            if self.documentation
+                && let Some(doc) = value.field_documentation(i)
+            {
+                if doc.blank_before && need_newline {
+                    w.write_byte(b'\n')?;
+                }
+                for line in doc.text.lines() {
+                    self.write_indent(w, inner_depth)?;
+                    w.write_str(line)?;
+                    w.write_byte(b'\n')?;
+                }
+            }
             need_newline = true;
             self.write_indent(w, inner_depth)?;
 
@@ -469,7 +491,10 @@ impl CueExporter {
                 continue;
             };
             if self.should_include_field(&info) {
-                if field.is_some() || (self.options.concrete_only && info.is_required) {
+                if field.is_some()
+                    || (self.options.concrete_only && info.is_required)
+                    || (self.documentation && value.field_documentation(i).is_some())
+                {
                     return None;
                 }
                 field = Some((info, child));
@@ -521,7 +546,11 @@ impl CueExporter {
         Ok(if multiline {
             FieldLayout::default()
         } else {
-            FieldLayout { width, labels: 1 }
+            FieldLayout {
+                width,
+                labels: 1,
+                starts_group: false,
+            }
         })
     }
 
@@ -908,6 +937,7 @@ enum ListLayout {
 
 #[derive(Default)]
 struct FieldLayout {
+    starts_group: bool,
     width: usize,
     labels: usize,
 }
@@ -915,7 +945,7 @@ struct FieldLayout {
 // Adjacent fields align only when they have the same shorthand depth. Turn
 // widths into padding in place to avoid buffering encoded field values.
 fn align_fields(rows: &mut [FieldLayout]) {
-    for group in rows.chunk_by_mut(|a, b| a.labels == b.labels) {
+    for group in rows.chunk_by_mut(|a, b| !b.starts_group && a.labels == b.labels) {
         let width = group.iter().map(|row| row.width).max().unwrap_or_default();
         for row in group {
             row.width = width - row.width;

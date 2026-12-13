@@ -280,21 +280,9 @@ fn comment_groups(text: &str) -> Vec<String> {
 }
 
 fn doc_before(text: &str, start: u32) -> String {
-    let prefix = &text[..start as usize];
-    let Some((before, line)) = prefix.rsplit_once('\n') else {
-        return String::new();
-    };
-    if !line.trim().is_empty() {
-        return String::new();
-    }
-    let mut doc: Vec<_> = before
-        .split('\n')
-        .rev()
-        .map(str::trim)
-        .take_while(|s| s.starts_with("//"))
-        .collect();
-    doc.reverse();
-    doc.join("\n")
+    rscue_core::FieldDoc::before(text, start)
+        .map(|doc| doc.text)
+        .unwrap_or_default()
 }
 
 struct Entry {

@@ -1289,6 +1289,23 @@ impl HirArena {
         self.data.field_conjuncts.get_slice(range)
     }
 
+    /// Declaration span and expression of each static or dynamic field.
+    /// This includes all conjuncts when a label occurs more than once.
+    pub fn field_values(&self) -> impl Iterator<Item = (Span, HirExprId)> + '_ {
+        self.data
+            .field_conjuncts
+            .as_slice()
+            .iter()
+            .map(|c| (c.span, c.value))
+            .chain(
+                self.data
+                    .dynamic_fields
+                    .as_slice()
+                    .iter()
+                    .map(|d| (d.span, d.value)),
+            )
+    }
+
     #[inline]
     pub fn alloc_dynamic_field(&mut self, df: HirDynamicField) -> HirDynamicFieldId {
         Arc::make_mut(&mut self.data).dynamic_fields.alloc(df)

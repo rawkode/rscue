@@ -146,6 +146,7 @@ impl SchemaSession<'_, '_> {
             &engine.state,
             &mut FxHashMap::default(),
             false,
+            &schema.program.docs,
         );
         EvaluatedValue::with_diagnostics(node, Arc::clone(&schema.diagnostics))
     }

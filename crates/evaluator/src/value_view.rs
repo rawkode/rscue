@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use rscue_core::{
     Attr, BottomData, BottomInfo, BottomKind, BoundOp, CueFloat, CueInt, CueNumericOps,
-    Diagnostic, FieldInfo, FxInterner, IncompleteExpression, Interner, NumericOps, Span, Spanned, ValidatorConstraint,
+    Diagnostic, FieldDoc, FieldInfo, FxInterner, IncompleteExpression, Interner, NumericOps, Span, Spanned, ValidatorConstraint,
     ValidatorError, ValueKind, ValueView,
 };
 use rscue_hir::HirArena;
@@ -348,12 +348,13 @@ pub(crate) fn format_float_cue(f: &CueFloat) -> String {
     s
 }
 
-/// Sparse diagnostic state, shared only by structs with unresolved fields.
+/// Sparse source metadata for structs with documentation or unresolved fields.
 /// Entries use the same ordering as the frozen fields.
 #[derive(Clone, Debug, Default)]
 pub struct StructDiagnostics {
     pending: Option<Arc<BottomData>>,
     incomplete: Vec<(usize, Span)>,
+    docs: Vec<(usize, Arc<FieldDoc>)>,
 }
 
 // ============================================================================
@@ -603,6 +604,18 @@ impl ValueView for EvalNode {
             return None;
         };
         Some(diags.pending.as_ref()?.as_info())
+    }
+
+    fn field_documentation(&self, index: usize) -> Option<&FieldDoc> {
+        let Self::Struct {
+            diagnostics: Some(diags),
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let i = diags.docs.binary_search_by_key(&index, |&(i, _)| i).ok()?;
+        Some(&diags.docs[i].1)
     }
 
     fn incomplete_field_span(&self, index: usize) -> Option<Span> {
@@ -859,6 +872,10 @@ impl ValueView for EvalValueView<'_> {
     fn incomplete_field_span(&self, index: usize) -> Option<Span> {
         self.node.incomplete_field_span(index)
     }
+
+    fn field_documentation(&self, index: usize) -> Option<&FieldDoc> {
+        self.node.field_documentation(index)
+    }
     #[inline]
     fn struct_len(&self) -> usize {
         self.node.struct_len()
@@ -1109,6 +1126,10 @@ impl ValueView for EvaluatedValue {
     fn incomplete_field_span(&self, index: usize) -> Option<Span> {
         self.root.incomplete_field_span(index)
     }
+
+    fn field_documentation(&self, index: usize) -> Option<&FieldDoc> {
+        self.root.field_documentation(index)
+    }
     #[inline]
     fn struct_len(&self) -> usize {
         self.root.struct_len()
@@ -1226,6 +1247,7 @@ pub fn freeze_value(
 struct Origin<'a> {
     hir: &'a HirArena,
     sources: Option<&'a dyn rscue_core::DynSourceMap>,
+    docs: &'a crate::session::FieldDocs,
 }
 
 impl Origin<'_> {
@@ -1258,9 +1280,11 @@ pub(crate) fn freeze_evaluated<R>(
     state: &crate::engine::EngineState<'_, R>,
     memo: &mut FxHashMap<VertexId, Arc<EvalNode>>,
     export_only: bool,
+    docs: &crate::session::FieldDocs,
 ) -> Arc<EvalNode> {
     let origin = Origin {
         hir: state.hir,
+        docs,
         sources: state.sources,
     };
     freeze_vertex_impl(
@@ -1513,6 +1537,7 @@ fn freeze_contents(
                 &order
             };
             let mut incomplete = Vec::new();
+            let mut docs = Vec::new();
             let top_node = export_only.then(|| Arc::new(EvalNode::Top));
             for (idx, slot) in st.iter_export_fields_with(iter_order).enumerate() {
                 let label_str = interner.resolve(slot.label).to_string();
@@ -1548,6 +1573,11 @@ fn freeze_contents(
                 } else {
                     freeze_vertex_impl(slot.value, arena, interner, memo, export_only, origin)
                 };
+                if let Some(origin) = origin
+                    && let Some(doc) = origin.docs.for_field(arena, slot.value)
+                {
+                    docs.push((fields.len(), doc));
+                }
                 if let Some(origin) = origin
                     && !is_optional
                     && !is_definition
@@ -1598,10 +1628,14 @@ fn freeze_contents(
             EvalNode::Struct {
                 fields,
                 field_index,
-                diagnostics: (!incomplete.is_empty() || st.pending_fields.is_some()).then(|| {
+                diagnostics: (!docs.is_empty()
+                    || !incomplete.is_empty()
+                    || st.pending_fields.is_some())
+                .then(|| {
                     Arc::new(StructDiagnostics {
                         pending: st.pending_fields.clone(),
                         incomplete,
+                        docs,
                     })
                 }),
                 patterns,
