@@ -1,0 +1,155 @@
+//! Consolidate a CUE package without discarding its schema expressions.
+mod document;
+
+use std::path::Path;
+
+use rscue_core::{OsFileSystem, Severity, ValueView};
+use rscue_evaluator::{EvalOptions, TagBinding};
+use rscue_export::{AnyExporter, CueExporter, CueOptions, ExportFormat, Exporter};
+use rscue_parser::format::{Options, format_source};
+
+use super::mod_common::plain;
+use super::schema;
+use super::sources::{Sources, write_output};
+use crate::args::DefArgs;
+use crate::diag::collect_value_diagnostics;
+use crate::error::CliError;
+use crate::target::{EvalRequest, classify_inputs, execute_eval_request};
+use crate::traits::{CliCommand, CliContext};
+
+pub struct DefCommand(pub DefArgs);
+
+impl CliCommand for DefCommand {
+    fn name(&self) -> &'static str {
+        "def"
+    }
+
+    fn execute(&self, ctx: &mut CliContext<'_>) -> Result<i32, CliError> {
+        let args = &self.0;
+        let data = &args.data;
+        let (mut encoding, mut outfile) = (args.out.as_deref(), data.outfile.as_deref());
+        if let Some(raw) = outfile.and_then(Path::to_str)
+            && let Some((prefix, path)) = raw.split_once(':')
+            && prefix.len() > 1
+        {
+            encoding = Some(prefix);
+            outfile = Some(Path::new(path));
+        }
+        let format = encoding
+            .or_else(|| outfile.and_then(Path::extension).and_then(|e| e.to_str()))
+            .unwrap_or("cue");
+        let opts = EvalOptions {
+            tags: args.inject.iter().map(|s| TagBinding::parse(s)).collect(),
+            inject_vars: args.inject_vars,
+            fallback_language_version: data.language_version.clone(),
+            all_definitions: true,
+            ..Default::default()
+        };
+        if format == "cue"
+            && let Some(result) = schema::decode(&ctx.work_dir, &args.inputs, data)?
+        {
+            write_output(ctx, outfile, data.force, result.as_bytes())?;
+            return Ok(0);
+        }
+        let classified = classify_inputs(&ctx.work_dir, &args.inputs, &OsFileSystem);
+        let mut output = Vec::new();
+        if classified.data_files.is_empty() {
+            if !data.schemas.is_empty() {
+                return Err(plain("-d/--schema flag requires non-CUE input files"));
+            }
+            let sources = Sources::load(ctx, &classified.cue_targets, opts)?;
+            let checked = sources.evaluate(ctx, &args.expressions)?;
+            let width = args.expressions.len().max(1);
+            for (i, (_, value)) in checked.roots.iter().enumerate() {
+                let root = sources.graph.roots[i / width];
+                let selector = args.expressions.get(i % width).map(String::as_str);
+                let text = if format == "cue" {
+                    document::consolidate(&sources, root, selector, value, args)?
+                } else if format.starts_with("jsonschema") || format.starts_with("openapi") {
+                    schema::encode(&sources, root, selector, format)?
+                } else {
+                    encode(format, value)?
+                };
+                append(&mut output, format, &text);
+            }
+        } else {
+            let batch = execute_eval_request(
+                ctx,
+                &EvalRequest {
+                    inputs: &args.inputs,
+                    eval_options: &opts,
+                    expressions: &args.expressions,
+                    schemas: &data.schemas,
+                    independent_data_docs: data.merge == Some(false) || data.list,
+                    require_schema_for_data: false,
+                },
+            )?;
+            let mut errors: Vec<_> = batch
+                .diagnostics
+                .iter()
+                .filter(|d| d.severity == Severity::Error)
+                .cloned()
+                .collect();
+            for (_, value) in &batch.items {
+                errors.extend(collect_value_diagnostics(value, false).hard_errors);
+            }
+            if !errors.is_empty() {
+                ctx.emit_diagnostics(&errors, &batch.source_map)?;
+                return Err(CliError::Reported {
+                    count: errors.len(),
+                });
+            }
+            for (_, val) in batch.items {
+                let mut text = encode(format, &val)?;
+                if format == "cue" {
+                    if let Some(pkg) = &data.package {
+                        text = format!("package {pkg}\n\n{text}");
+                    }
+                    text = formatted(&text)?;
+                }
+                append(&mut output, format, &text);
+            }
+        }
+        write_output(ctx, outfile, data.force, &output)?;
+        Ok(0)
+    }
+}
+
+fn append(output: &mut Vec<u8>, format: &str, text: &str) {
+    if !output.is_empty() {
+        match format {
+            "cue" => output.extend_from_slice(b"// ---\n"),
+            "yaml" | "yml" => output.extend_from_slice(b"---\n"),
+            _ => {}
+        }
+    }
+    output.extend_from_slice(text.as_bytes());
+}
+
+fn formatted(text: &str) -> Result<String, CliError> {
+    format_source(
+        text,
+        Options {
+            simplify: true,
+            ..Options::default()
+        },
+    )
+    .map_err(|d| plain(format!("cannot format definition: {}", d[0].message)))
+}
+
+fn cue(value: &dyn ValueView, braces: bool) -> Result<String, CliError> {
+    let mut options = CueOptions::all().with_attributes(true);
+    options.top_level_braces = braces;
+    Ok(CueExporter::new(options).export_to_string(value)?)
+}
+
+fn encode(format: &str, value: &dyn ValueView) -> Result<String, CliError> {
+    let output = match format {
+        "cue" => return cue(value, false),
+        "json" => ExportFormat::Json,
+        "yml" | "yaml" => ExportFormat::Yaml,
+        "txt" | "text" => ExportFormat::Text,
+        _ => return Err(plain(format!("unknown output format {format:?}"))),
+    };
+    Ok(AnyExporter::from_format(output).export_to_string(value)?)
+}

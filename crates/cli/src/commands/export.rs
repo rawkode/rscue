@@ -38,6 +38,9 @@ impl CliCommand for ExportCommand {
     ) -> Result<i32, CliError> {
         let format = self.args.output_format();
         let eval_options = EvalOptions {
+            fallback_language_version: Some(super::sources::fallback_version(
+                self.args.language_version.as_deref(),
+            )?),
             tags: self
                 .args
                 .inject

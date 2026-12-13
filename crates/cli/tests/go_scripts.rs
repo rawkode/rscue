@@ -9,7 +9,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use clap::CommandFactory;
 use regex::Regex;
 use rscue_core::OsFileSystem;
 use rscue_loader::auth::Environment;
@@ -94,7 +93,16 @@ const KNOWN_GAPS: &[(&str, usize, &str)] = &[
 
 #[test]
 fn go_mod_scripts() {
-    run_scripts(|name| !name.starts_with("fmt") && !is_rewrite(name));
+    run_scripts(|name| !name.starts_with("fmt") && !is_rewrite(name) && !is_conversion(name));
+}
+
+fn is_conversion(name: &str) -> bool {
+    name.starts_with("def_") || name.starts_with("import_")
+}
+
+#[test]
+fn go_conversion_scripts() {
+    run_scripts(is_conversion);
 }
 
 fn is_rewrite(name: &str) -> bool {
@@ -195,15 +203,6 @@ impl Script {
             };
             if line.starts_with("skip ") {
                 return Ok(());
-            }
-            // These standalone smoke checks cover commands outside the module CLI scope.
-            if name == "registry_nocache"
-                && let Some(command @ "def") = line.strip_prefix("exec cue ")
-                    .and_then(|args| args.split_whitespace().next())
-                && rscue_cli::args::Cli::command().find_subcommand(command).is_none()
-            {
-                eprintln!("{name}:{number}: skipped unsupported `{line}`");
-                continue;
             }
             let result = script.command(line);
             let known_gap = KNOWN_GAPS

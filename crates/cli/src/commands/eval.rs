@@ -40,6 +40,9 @@ impl CliCommand for EvalCommand {
         let require_concrete = self.args.is_concrete() || format.requires_concrete();
 
         let eval_options = EvalOptions {
+            fallback_language_version: Some(super::sources::fallback_version(
+                self.args.language_version.as_deref(),
+            )?),
             tags: self
                 .args
                 .inject

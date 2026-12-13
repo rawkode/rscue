@@ -3,7 +3,7 @@
 use super::*;
 use std::io::BufRead;
 
-type Documents = Box<dyn Iterator<Item = Result<DataDocument, CliError>> + Send>;
+pub(super) type Documents = Box<dyn Iterator<Item = Result<DataDocument, CliError>> + Send>;
 
 pub(super) fn read(dir: &Path, spec: &DataFileSpec, fs: &impl FileSystem) -> Documents {
     if spec.format != DataFormat::JsonLines {

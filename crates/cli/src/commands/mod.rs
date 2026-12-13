@@ -3,6 +3,7 @@
 pub mod fmt;
 pub mod fix;
 pub mod trim;
+pub mod def;
 pub mod eval;
 pub mod export;
 pub mod login;
@@ -22,6 +23,7 @@ mod module_root;
 mod render;
 mod rewrite;
 mod sources;
+pub(crate) mod schema;
 mod migration;
 pub mod version;
 pub mod vet;
@@ -29,6 +31,7 @@ pub mod vet;
 pub use fmt::FmtCommand;
 pub use fix::FixCommand;
 pub use trim::TrimCommand;
+pub use def::DefCommand;
 pub use eval::EvalCommand;
 pub use export::ExportCommand;
 pub use login::LoginCommand;
@@ -56,6 +59,7 @@ pub fn build_command(cli: Cli) -> Box<dyn CliCommand> {
         Command::Fmt(args) => Box::new(FmtCommand(args)),
         Command::Fix(args) => Box::new(FixCommand(args)),
         Command::Trim(args) => Box::new(TrimCommand(args)),
+        Command::Def(args) => Box::new(DefCommand(args)),
         Command::Eval(args) => Box::new(EvalCommand::new(args, all_errors)),
         Command::Export(args) => Box::new(ExportCommand::new(args, all_errors)),
         Command::Vet(args) => Box::new(VetCommand::new(args, all_errors)),

@@ -56,6 +56,8 @@ pub struct Cli {
 /// Supported CLI subcommands.
 #[derive(Clone, Debug, Subcommand, PartialEq, Eq)]
 pub enum Command {
+    /// Print consolidated configuration and schemas.
+    Def(DefArgs),
     /// Remove redundant fields while preserving the evaluated output.
     Trim(TrimArgs),
     /// Rewrite CUE files to use newer syntax.
@@ -140,6 +142,69 @@ pub struct TrimArgs {
     #[arg(long)]
     pub trace: bool,
     /// CUE packages, files, or - for stdin.
+    pub inputs: Vec<String>,
+}
+
+/// Shared data placement and output flags for def and import.
+#[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
+pub struct ConversionArgs {
+    /// Overwrite existing regular output files.
+    #[arg(short = 'f', long)]
+    pub force: bool,
+    /// Language version for input outside a module.
+    #[arg(long)]
+    pub language_version: Option<String>,
+    /// Concatenate input objects into a list.
+    #[arg(long)]
+    pub list: bool,
+    /// Merge input objects. Enabled by default.
+    #[arg(long, num_args = 0..=1, require_equals=true, default_missing_value="true")]
+    pub merge: Option<bool>,
+    /// Output filename or - for stdout.
+    #[arg(short = 'o', long)]
+    pub outfile: Option<PathBuf>,
+    /// Package name for CUE output.
+    #[arg(short = 'p', long)]
+    pub package: Option<String>,
+    /// Place each data value under a CUE label or path.
+    #[arg(short = 'l', long = "path")]
+    pub paths: Vec<String>,
+    /// Select a schema for non-CUE values.
+    #[arg(short = 'd', long = "schema")]
+    pub schemas: Vec<String>,
+    /// Make source file and record information available to path expressions.
+    #[arg(long)]
+    pub with_context: bool,
+    /// Search path for imported Protocol Buffers.
+    #[arg(short = 'I', long = "proto_path")]
+    pub proto_paths: Vec<PathBuf>,
+    /// How to represent protocol buffer enums.
+    #[arg(long = "proto_enum", value_parser = ["int", "json"])]
+    pub proto_enum: Option<String>,
+}
+
+/// Arguments for `rscue def`.
+#[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
+pub struct DefArgs {
+    #[command(flatten)]
+    pub data: ConversionArgs,
+    /// Select one or more expressions from the configuration.
+    #[arg(short = 'e', long = "expression")]
+    pub expressions: Vec<String>,
+    /// Expand references to non-standard imports.
+    #[arg(long)]
+    pub inline_imports: bool,
+    /// Inject tag values.
+    #[arg(short = 't', long = "inject")]
+    pub inject: Vec<String>,
+    #[arg(short = 'T', long)]
+    pub inject_vars: bool,
+    #[arg(short = 'A', long)]
+    pub show_attributes: bool,
+    /// Output encoding. The default is CUE.
+    #[arg(long)]
+    pub out: Option<String>,
+    /// Package patterns, paths, or - for stdin.
     pub inputs: Vec<String>,
 }
 
@@ -405,6 +470,10 @@ impl std::fmt::Debug for LoginArgs {
 /// Arguments for `rscue eval`.
 #[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
 pub struct EvalArgs {
+    /// Fallback language version for files outside modules.
+    #[arg(long)]
+    pub language_version: Option<String>,
+
     /// Evaluate only these CUE expressions (repeatable).
     #[arg(short = 'e', long = "expression", value_name = "EXPR")]
     pub expressions: Vec<String>,
@@ -490,6 +559,10 @@ impl EvalArgs {
 /// Arguments for `rscue export`.
 #[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
 pub struct ExportArgs {
+    /// Fallback language version for files outside modules.
+    #[arg(long)]
+    pub language_version: Option<String>,
+
     /// Output format (`json` default, `yaml`, `cue`, `text`).
     #[arg(long = "out", value_name = "FMT", default_value = "json", ignore_case = true)]
     pub out: Option<OutputFormatArg>,
@@ -562,6 +635,10 @@ impl ExportArgs {
 /// Arguments for `rscue vet`.
 #[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
 pub struct VetArgs {
+    /// Fallback language version for files outside modules.
+    #[arg(long)]
+    pub language_version: Option<String>,
+
     /// Require the evaluation to be concrete (`-c=false` allows incomplete instances).
     #[arg(
         short = 'c',

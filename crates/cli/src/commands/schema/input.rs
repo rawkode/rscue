@@ -1,0 +1,695 @@
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use rscue_core::{decode_source, rawarg};
+use rscue_evaluator::{CueEvaluator, EvalOptions};
+use rscue_stdlib::{json_fmt::marshal_json, yaml::parse_yaml_documents};
+use serde_json::Value;
+
+use super::super::rewrite;
+use super::{CliError, definition, format, label, literal, plain, quoted};
+use crate::args::ConversionArgs;
+
+/// Return None for ordinary data files. Explicit schema qualifiers work
+/// independently of file extensions, including on stdin.
+pub(in crate::commands) fn decode(
+    cwd: &Path,
+    inputs: &[String],
+    args: &ConversionArgs,
+) -> Result<Option<String>, CliError> {
+    let mut mode = "";
+    let mut schemas = vec![];
+    let mut options = BTreeSet::new();
+    let mut unsupported = false;
+    for arg in inputs {
+        let mut name = arg.as_str();
+        if let Some((prefix, rest)) = name.split_once(':')
+            && matches!(prefix.split('+').next(), Some("openapi" | "jsonschema"))
+        {
+            mode = prefix;
+            name = rest;
+            options.extend(prefix.split('+').skip(1));
+            if name.is_empty() {
+                continue;
+            }
+        }
+        let path = if name == "-" {
+            Path::new("-").to_path_buf()
+        } else {
+            cwd.join(rawarg::path(name))
+        };
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default();
+        if mode.is_empty() && !matches!(ext, "json" | "yaml" | "yml") {
+            unsupported = true;
+            continue;
+        }
+        if mode.is_empty() && !path.is_file() {
+            return Ok(None);
+        }
+        let input = rewrite::input(&path)?;
+        let text = decode_source(&input.bytes);
+        let Some((data, openapi)) = read_schema(&text, name, mode, matches!(ext, "yaml" | "yml"))?
+        else {
+            return Ok(None);
+        };
+        schemas.push((data, openapi));
+    }
+    if schemas.is_empty() || unsupported {
+        return Ok(None);
+    }
+    convert(&schemas, args, options.contains("openOnlyWhenExplicit")).map(Some)
+}
+
+/// A $schema property can also point to an application-specific schema.
+fn is_meta_schema(uri: &str) -> bool {
+    let Some((_, rest)) = uri.split_once("://") else {
+        return false;
+    };
+    let Some((host, path)) = rest.split_once('/') else {
+        return false;
+    };
+    host.split(':').next() == Some("json-schema.org")
+        && path
+            .split(['?', '#'])
+            .next()
+            .and_then(|s| s.rsplit('/').next())
+            == Some("schema")
+}
+
+pub(crate) fn read_schema(
+    text: &str,
+    name: &str,
+    mode: &str,
+    yaml: bool,
+) -> Result<Option<(Value, bool)>, CliError> {
+    let options: BTreeSet<_> = mode.split('+').skip(1).collect();
+    if mode.is_empty() && !text.contains("$schema") && !text.contains("openapi") {
+        return Ok(None);
+    }
+    let data: Value = if options.contains("cue") {
+        let result = CueEvaluator::new().eval_source(text, &EvalOptions::default())?;
+        let json = rscue_export::export_json(&result.value)?;
+        serde_json::from_str(&json).map_err(plain)?
+    } else if options.contains("yaml") || yaml && !options.contains("json") {
+        let docs = parse_yaml_documents(text.as_bytes()).map_err(plain)?;
+        let first = docs.first().ok_or_else(|| plain("empty schema document"))?;
+        serde_json::from_str(&marshal_json(first).map_err(plain)?).map_err(plain)?
+    } else {
+        serde_json::from_str(text).map_err(plain)?
+    };
+    let openapi = mode.starts_with("openapi")
+        || mode.is_empty()
+            && data["openapi"]
+                .as_str()
+                .is_some_and(|version| version.starts_with("3."))
+            && data.pointer("/info/title").is_some_and(Value::is_string)
+            && data.pointer("/info/version").is_some_and(Value::is_string);
+    if mode.is_empty() && !openapi && !data["$schema"].as_str().is_some_and(is_meta_schema) {
+        return Ok(None);
+    }
+    let strict = Strict {
+        features: options.contains("strictFeatures") || options.contains("strict"),
+        keywords: options.contains("strictKeywords")
+            || options.contains("strict")
+            || openapi
+                && data["openapi"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("3.0")),
+    };
+    if strict.features || strict.keywords {
+        strict.check(&data, text, name, openapi)?;
+    }
+
+    Ok(Some((data, openapi)))
+}
+
+pub(crate) fn convert(
+    schemas: &[(Value, bool)],
+    args: &ConversionArgs,
+    explicit: bool,
+) -> Result<String, CliError> {
+    let mut context = Context {
+        imports: BTreeSet::new(),
+        explicit,
+    };
+    let mut sections = Vec::new();
+    let mut titles = vec![];
+    let mut info = vec![];
+    for (schema, openapi) in schemas {
+        if *openapi {
+            if let Some(title) = schema.pointer("/info/title").and_then(Value::as_str)
+                && args.package.is_some()
+            {
+                titles.push(comment(title));
+            }
+            if let Some(obj) = schema.get("info").and_then(Value::as_object) {
+                info.push(obj);
+            }
+            if let Some(defs) = schema
+                .pointer("/components/schemas")
+                .and_then(Value::as_object)
+            {
+                for (name, def) in defs {
+                    sections.push(format!(
+                        "{}: {}",
+                        definition(name),
+                        context.expression(def, true)?
+                    ));
+                }
+            }
+        } else {
+            let doc = description(schema);
+            if !doc.is_empty() {
+                titles.push(doc);
+            }
+            let mut value = context.expression(schema, !args.paths.is_empty())?;
+            if args.paths.is_empty() && value.starts_with('{') && value.ends_with('}') {
+                value = value[1..value.len() - 1].trim().to_owned();
+            }
+            for path in args.paths.iter().rev() {
+                let key = path.trim().trim_end_matches(':');
+                value = format!("{key}: {value}");
+            }
+            sections.push(value);
+            if let Some(defs) = schema
+                .get("$defs")
+                .or_else(|| schema.get("definitions"))
+                .and_then(Value::as_object)
+            {
+                for (name, def) in defs {
+                    let doc = description(def);
+                    let expr = context.expression(def, true)?;
+                    sections.push(format!(
+                        "{}{}: {expr}",
+                        if doc.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{doc}\n")
+                        },
+                        definition(name)
+                    ));
+                }
+            }
+        }
+    }
+    if !info.is_empty() {
+        let mut lines = vec![];
+        for k in ["title", "version", "description"] {
+            let values: Vec<_> = info
+                .iter()
+                .filter_map(|obj| obj.get(k)?.as_str())
+                .map(|v| format!("*{} | string", quoted(v)))
+                .collect();
+            if values.is_empty() {
+                continue;
+            }
+            let expr = if values.len() == 1 {
+                values[0].clone()
+            } else {
+                format!("({})", values.join(") & ("))
+            };
+            lines.push(format!("{k}: {expr}"));
+        }
+        if !lines.is_empty() {
+            sections.insert(0, format!("info: {{\n{}\n}}", lines.join("\n")));
+        }
+    }
+    let mut text = titles.join("\n//\n");
+    if !text.is_empty() {
+        text.push('\n');
+        if args.package.is_some() && !schemas[0].1 {
+            text.push('\n');
+        }
+    }
+    if let Some(package) = &args.package {
+        text.push_str(&format!("package {package}\n\n"));
+    }
+    if !context.imports.is_empty() {
+        for name in context.imports {
+            text.push_str(&format!("import \"{name}\"\n"));
+        }
+        text.push('\n');
+    }
+    text.push_str(&sections.join("\n"));
+    format(&text)
+}
+
+fn comment(text: &str) -> String {
+    text.lines()
+        .map(|s| {
+            if s.is_empty() {
+                "//".into()
+            } else {
+                format!("// {s}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn description(schema: &Value) -> String {
+    ["title", "description"]
+        .into_iter()
+        .filter_map(|k| schema.get(k)?.as_str())
+        .map(comment)
+        .collect::<Vec<_>>()
+        .join("\n//\n")
+}
+
+struct Context {
+    imports: BTreeSet<&'static str>,
+    explicit: bool,
+}
+impl Context {
+    fn expression(&mut self, schema: &Value, definition_context: bool) -> Result<String, CliError> {
+        if let Some(yes) = schema.as_bool() {
+            return Ok(if yes { "_" } else { "_|_" }.into());
+        }
+        if !schema.is_object() {
+            return Err(plain("expected a schema object or boolean"));
+        }
+        let mut terms = vec![];
+        if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
+            let Some(path) = ["#/$defs/", "#/definitions/", "#/components/schemas/"]
+                .iter()
+                .find_map(|p| reference.strip_prefix(*p))
+            else {
+                return Err(plain(format!("unsupported schema reference {reference:?}")));
+            };
+            let mut segments = path.split('/');
+            let mut target = definition(
+                &segments
+                    .next()
+                    .unwrap_or_default()
+                    .replace("~1", "/")
+                    .replace("~0", "~"),
+            );
+            for segment in segments.filter(|s| *s != "properties") {
+                target.push_str(&format!("[{}]", quoted(segment)));
+            }
+            terms.push(target);
+        }
+        if let Some(constant) = schema.get("const") {
+            terms.push(literal(constant, false));
+        }
+        if let Some(values) = schema.get("enum").and_then(Value::as_array) {
+            if values.is_empty() {
+                return Ok("_|_".into());
+            }
+            terms.push(
+                values
+                    .iter()
+                    .map(|v| literal(v, false))
+                    .collect::<Vec<_>>()
+                    .join(" | "),
+            );
+        }
+        for (key, op) in [("allOf", " & "), ("anyOf", " | "), ("oneOf", " | ")] {
+            if let Some(items) = schema.get(key).and_then(Value::as_array) {
+                let values = items
+                    .iter()
+                    .map(|v| self.expression(v, definition_context))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if key == "oneOf" {
+                    terms.push(format!("matchN(1, [{}])", values.join(", ")));
+                } else if !values.is_empty() {
+                    terms.push(values.join(op));
+                }
+            }
+        }
+        if let Some(test) = schema.get("if") {
+            let test = self.expression(test, definition_context)?;
+            let yes = self.expression(
+                schema.get("then").unwrap_or(&Value::Bool(true)),
+                definition_context,
+            )?;
+            let no = self.expression(
+                schema.get("else").unwrap_or(&Value::Bool(true)),
+                definition_context,
+            )?;
+            terms.push(format!("matchIf({test}, {yes}, {no})"));
+        }
+        if let Some(exclude) = schema.get("not") {
+            terms.push(format!("matchN(0, [{}])", self.expression(exclude, false)?));
+        }
+        if let Some(choices) = schema.get("type").and_then(Value::as_array) {
+            let mut values = vec![];
+            for choice in choices {
+                let mut sub = schema.clone();
+                sub["type"] = choice.clone();
+                values.push(self.expression(&sub, definition_context)?);
+            }
+            return Ok(values.join(" | "));
+        }
+        let ty = schema.get("type").and_then(Value::as_str);
+        let shape = match ty {
+            Some("object") => self.object(schema, definition_context)?,
+            Some("array") => {
+                let mut elems = vec![];
+                if let Some(prefix) = schema
+                    .get("prefixItems")
+                    .or_else(|| schema.get("items"))
+                    .and_then(Value::as_array)
+                {
+                    for item in prefix {
+                        elems.push(self.expression(item, false)?);
+                    }
+                }
+                let tail = schema
+                    .get("items")
+                    .filter(|v| !v.is_array())
+                    .or_else(|| schema.get("additionalItems"));
+                match tail {
+                    Some(Value::Bool(false)) => {}
+                    Some(item) if !item.is_boolean() => {
+                        elems.push(format!("...{}", self.expression(item, false)?))
+                    }
+                    _ => elems.push("...".into()),
+                }
+                let mut array = format!("[{}]", elems.join(", "));
+                for (k, func) in [("minItems", "MinItems"), ("maxItems", "MaxItems")] {
+                    if let Some(n) = schema.get(k).and_then(Value::as_u64) {
+                        self.imports.insert("list");
+                        array.push_str(&format!(" & list.{func}({n})"));
+                    }
+                }
+                if schema["uniqueItems"] == true {
+                    self.imports.insert("list");
+                    array.push_str(" & list.UniqueItems");
+                }
+                array
+            }
+            Some("integer" | "number") => {
+                let mut expr = numeric(schema, ty == Some("integer"));
+                if let Some(multiple) = schema.get("multipleOf") {
+                    if !multiple.as_f64().is_some_and(|v| v > 0.) {
+                        return Err(plain("multipleOf must be a positive number"));
+                    }
+                    self.imports.insert("math");
+                    expr.push_str(&format!(" & math.MultipleOf({multiple})"));
+                }
+                expr
+            }
+            Some("boolean") => "bool".into(),
+            Some("null") => "null".into(),
+            Some("string") => {
+                let mut parts = vec![];
+                if let Some(pattern) = schema.get("pattern").and_then(Value::as_str) {
+                    parts.push(format!("=~{}", quoted(pattern)));
+                }
+                for (k, func) in [("minLength", "MinRunes"), ("maxLength", "MaxRunes")] {
+                    if let Some(n) = schema.get(k).and_then(Value::as_u64) {
+                        self.imports.insert("strings");
+                        parts.push(format!("strings.{func}({n})"));
+                    }
+                }
+                if parts.is_empty() {
+                    "string".to_owned()
+                } else {
+                    parts.join(" & ")
+                }
+            }
+            Some(other) => return Err(plain(format!("unknown JSON Schema type {other:?}"))),
+            None if schema.get("properties").is_some()
+                || schema.get("required").is_some()
+                || schema.get("patternProperties").is_some()
+                || schema.get("additionalProperties").is_some() =>
+            {
+                format!(
+                    "null | bool | number | string | [...] | {}",
+                    self.object(schema, definition_context)?
+                )
+            }
+            None => String::new(),
+        };
+        if !shape.is_empty()
+            && (terms.is_empty() || schema.get("enum").is_none() && schema.get("const").is_none())
+        {
+            terms.push(shape);
+        }
+        let mut value = match terms.len() {
+            0 => "_".to_owned(),
+            1 => terms.pop().unwrap(),
+            _ => terms
+                .into_iter()
+                .map(|term| {
+                    if term.contains(" | ") {
+                        format!("({term})")
+                    } else {
+                        term
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" & "),
+        };
+        if schema["nullable"] == true {
+            value.push_str(" | null");
+        }
+        Ok(value)
+    }
+
+    fn object(&mut self, schema: &Value, in_definition: bool) -> Result<String, CliError> {
+        let mut lines = vec![];
+        for (key, name) in [("$schema", "schema"), ("$id", "id")] {
+            if let Some(v) = schema.get(key).and_then(Value::as_str) {
+                lines.push(format!("@jsonschema({name}={})", quoted(v)));
+            }
+        }
+        let required = schema.get("required").and_then(Value::as_array);
+        let mut seen = BTreeSet::new();
+        if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+            for (key, property) in properties {
+                let doc = description(property);
+                if !doc.is_empty() {
+                    if !lines.is_empty() {
+                        lines.push(String::new());
+                    }
+                    lines.push(doc);
+                }
+                let marker = if required.is_some_and(|r| r.iter().any(|v| v == key)) {
+                    "!"
+                } else {
+                    "?"
+                };
+                let expr = self.expression(property, in_definition)?;
+                lines.push(format!("{}{marker}: {expr}", label(key)));
+                seen.insert(key.as_str());
+            }
+        }
+        for key in required.into_iter().flatten().filter_map(Value::as_str) {
+            if !seen.contains(key) {
+                lines.push(format!("{}!: _", label(key)));
+            }
+        }
+        if let Some(patterns) = schema.get("patternProperties").and_then(Value::as_object) {
+            for (pattern, sub) in patterns {
+                lines.push(format!(
+                    "[=~{}]: {}",
+                    quoted(pattern),
+                    self.expression(sub, in_definition)?
+                ));
+            }
+        }
+        let extra = schema.get("additionalProperties");
+        match extra {
+            Some(v) if v.is_object() => {
+                let mut excluding: Vec<_> = seen.into_iter().map(regex::escape).collect();
+                let mut tests = vec![];
+                if !excluding.is_empty() {
+                    excluding.sort();
+                    tests.push(format!(
+                        "!~{}",
+                        quoted(&format!("^({})$", excluding.join("|")))
+                    ));
+                }
+                if let Some(patterns) = schema.get("patternProperties").and_then(Value::as_object) {
+                    tests.extend(patterns.keys().map(|p| format!("!~{}", quoted(p))));
+                }
+                let filter = if tests.is_empty() {
+                    "string".into()
+                } else {
+                    tests.join(" & ")
+                };
+                lines.push(format!(
+                    "[{filter}]: {}",
+                    self.expression(v, in_definition)?
+                ))
+            }
+            Some(Value::Bool(false)) => {}
+            None if self.explicit => {}
+            _ => lines.push("...".into()),
+        }
+        let body = if lines.len() <= 1 {
+            format!("{{{}}}", lines.join(""))
+        } else {
+            format!("{{\n{}\n}}", lines.join("\n"))
+        };
+        let mut expr = if extra.is_some_and(|v| v == false) {
+            format!("close({body})")
+        } else {
+            body
+        };
+        for (k, func) in [
+            ("minProperties", "MinFields"),
+            ("maxProperties", "MaxFields"),
+        ] {
+            if let Some(n) = schema.get(k).and_then(Value::as_u64) {
+                self.imports.insert("struct");
+                expr.push_str(&format!(" & struct.{func}({n})"));
+            }
+        }
+        Ok(expr)
+    }
+}
+
+fn numeric(schema: &Value, integer: bool) -> String {
+    let unsigned = integer
+        && schema.get("minimum").is_some_and(|v| v == 0)
+        && schema["exclusiveMinimum"] != true;
+    let mut terms = vec![
+        if unsigned {
+            "uint"
+        } else if integer {
+            "int"
+        } else {
+            "number"
+        }
+        .to_owned(),
+    ];
+    for (inclusive, exclusive, sign) in [
+        ("minimum", "exclusiveMinimum", ">"),
+        ("maximum", "exclusiveMaximum", "<"),
+    ] {
+        if let Some(limit) = schema.get(exclusive).filter(|v| v.is_number()) {
+            terms.push(format!("{sign}{limit}"));
+        } else if let Some(limit) = schema.get(inclusive).filter(|v| v.is_number()) {
+            if unsigned && inclusive == "minimum" {
+                continue;
+            }
+            let eq = if schema[exclusive] == true { "" } else { "=" };
+            terms.push(format!("{sign}{eq}{limit}"));
+        }
+    }
+    terms.join(" & ")
+}
+
+struct Strict {
+    features: bool,
+    keywords: bool,
+}
+
+impl Strict {
+    fn check(&self, schema: &Value, text: &str, path: &str, openapi: bool) -> Result<(), CliError> {
+        let mut queue = vec![];
+        if openapi {
+            if let Some(defs) = schema
+                .pointer("/components/schemas")
+                .and_then(Value::as_object)
+            {
+                queue.extend(defs.values());
+            }
+        } else {
+            queue.push(schema);
+        }
+        let mut errors = vec![];
+        while let Some(obj) = queue.pop() {
+            let Some(obj) = obj.as_object() else {
+                continue;
+            };
+            for (key, v) in obj {
+                let error = match key.as_str() {
+                    "properties" | "patternProperties" | "$defs" | "definitions" => {
+                        if let Some(map) = v.as_object() {
+                            queue.extend(map.values());
+                        }
+                        continue;
+                    }
+                    "anyOf" | "oneOf" | "allOf" | "prefixItems" => {
+                        if let Some(items) = v.as_array() {
+                            queue.extend(items);
+                        }
+                        continue;
+                    }
+                    "additionalProperties"
+                    | "additionalItems"
+                    | "items"
+                    | "if"
+                    | "then"
+                    | "else"
+                    | "not" => {
+                        queue.push(v);
+                        continue;
+                    }
+                    "type" | "title" | "description" | "default" | "examples" | "example"
+                    | "deprecated" | "readOnly" | "writeOnly" | "required" | "nullable"
+                    | "const" | "enum" | "format" | "pattern" | "minLength" | "maxLength"
+                    | "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum"
+                    | "minItems" | "maxItems" | "uniqueItems" | "$schema" | "$id" | "$ref"
+                    | "multipleOf" | "minProperties" | "maxProperties" | "$comment" => continue,
+                    "xml"
+                    | "$dynamicAnchor"
+                    | "$dynamicRef"
+                    | "$anchor"
+                    | "contains"
+                    | "unevaluatedProperties"
+                    | "unevaluatedItems"
+                    | "dependentSchemas"
+                    | "dependentRequired"
+                    | "discriminator"
+                    | "contentEncoding"
+                    | "contentMediaType"
+                    | "propertyNames"
+                    | "minContains"
+                    | "maxContains"
+                    | "externalDocs"
+                        if self.features =>
+                    {
+                        format!("keyword {key:?} not yet implemented")
+                    }
+                    "xml"
+                    | "$dynamicAnchor"
+                    | "$dynamicRef"
+                    | "$anchor"
+                    | "contains"
+                    | "unevaluatedProperties"
+                    | "unevaluatedItems"
+                    | "dependentSchemas"
+                    | "dependentRequired"
+                    | "discriminator"
+                    | "contentEncoding"
+                    | "contentMediaType"
+                    | "propertyNames"
+                    | "minContains"
+                    | "maxContains"
+                    | "externalDocs" => continue,
+                    _ if key.starts_with("x-") || !self.keywords => continue,
+                    _ => format!("unknown keyword {key:?}"),
+                };
+                let offset = text
+                    .find(&quoted(key))
+                    .map_or_else(|| text.find(key).unwrap_or(0), |i| i + 1);
+                let (row, col) = rscue_loader::syntax::line_column(text, offset);
+                let prefix = if path.starts_with(['.', '/']) || path == "-" {
+                    ""
+                } else {
+                    "./"
+                };
+                errors.push((offset, format!("{error}:\n    {prefix}{path}:{row}:{col}")));
+            }
+        }
+        if errors.is_empty() {
+            return Ok(());
+        }
+        errors.sort_by_key(|e| e.0);
+        Err(plain(
+            errors
+                .into_iter()
+                .map(|(_, s)| s)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ))
+    }
+}

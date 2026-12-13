@@ -18,11 +18,14 @@ path = "src/main.rs"
 clap.workspace = true
 mimalloc.workspace = true
 rayon.workspace = true
+regex.workspace = true
 rscue-core.workspace = true
 rscue-evaluator.workspace = true
 rscue-export.workspace = true
 rscue-loader = { workspace = true, features = ["memory-registry"] }
 rscue-parser.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
 tempfile.workspace = true
 similar.workspace = true
 rscue-stdlib.workspace = true
@@ -32,6 +35,4 @@ ctrlc.workspace = true
 unicode-width.workspace = true
 
 [dev-dependencies]
-regex.workspace = true
 rscue-loader = { workspace = true, features = ["test-support"] }
-serde_json.workspace = true

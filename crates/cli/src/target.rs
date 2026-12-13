@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 
 mod documents;
+mod interpret;
 pub(crate) mod stdin;
 use std::path::{Path, PathBuf};
 
@@ -98,14 +99,21 @@ pub fn classify_inputs<F: FileSystem>(
     inputs: &[String],
     fs: &F,
 ) -> ClassifiedInputs {
-    if inputs.is_empty() {
-        return ClassifiedInputs {
-            cue_targets: vec![".".to_string()],
-            data_files: Vec::new(),
-        };
-    }
+    classify_with_modes(work_dir, inputs, fs).0
+}
 
+// The parallel mode list distinguishes auto-detected, explicitly encoded,
+// and schema inputs without changing the public DataFileSpec API.
+fn classify_with_modes<'a, F: FileSystem>(
+    work_dir: &Path,
+    inputs: &'a [String],
+    fs: &F,
+) -> (ClassifiedInputs, Vec<Option<&'a str>>) {
     let mut out = ClassifiedInputs::default();
+    let mut modes = Vec::new();
+    if inputs.is_empty() {
+        out.cue_targets.push(".".to_string());
+    }
     let mut format = None;
     for raw in inputs {
         if let Some(prefix) = raw.strip_suffix(':')
@@ -115,40 +123,45 @@ pub fn classify_inputs<F: FileSystem>(
             continue;
         }
         let (format, path) = raw.split_once(':')
-            .and_then(|(prefix, rest)| input_encoding(prefix).map(|f| (Some(f),rest)))
-            .unwrap_or((format,raw));
-        match format {
-            Some(InputEncoding::Data(format)) => out.data_files.push(DataFileSpec {
-                path: rawarg::path(path).into_owned(),
-                format,
-            }),
-            Some(InputEncoding::Cue) => out.cue_targets.push(path.to_owned()),
-            None => {
-                if let Some(spec) = detect_data_file(work_dir, path, fs) {
-                    out.data_files.push(spec);
-                } else {
-                    out.cue_targets.push(path.to_owned());
-                }
+            .and_then(|(prefix, rest)| input_encoding(prefix).map(|f| (Some(f), rest)))
+            .unwrap_or((format, raw));
+        let (spec, mode) = match format {
+            Some(InputEncoding::Data(format)) => (DataFileSpec {
+                path: rawarg::path(path).into_owned(), format
+            }, None),
+            Some(InputEncoding::Schema(mode)) => {
+                let path = rawarg::path(path).into_owned();
+                let yaml = path.extension().is_some_and(|ext| ext == "yaml" || ext == "yml");
+                let format = if yaml { DataFormat::Yaml } else { DataFormat::Json };
+                (DataFileSpec {path, format}, Some(mode))
             }
-        }
+            None if let Some(spec) = detect_data_file(work_dir, path, fs) => (spec, Some("")),
+            _ => {
+                out.cue_targets.push(path.to_owned());
+                continue;
+            }
+        };
+        out.data_files.push(spec);
+        modes.push(mode);
     }
-    out
+    (out, modes)
 }
 
-/// A recognized qualifier is either explicit CUE or a data format. Separated
-/// qualifiers (`json: a b`) remain in effect until the next qualifier.
+/// Separated qualifiers (`json: a b`) remain in effect until the next qualifier.
 #[derive(Clone, Copy)]
-enum InputEncoding {
+enum InputEncoding<'a> {
     Cue,
     Data(DataFormat),
+    Schema(&'a str),
 }
 
-fn input_encoding(prefix: &str) -> Option<InputEncoding> {
+fn input_encoding(prefix: &str) -> Option<InputEncoding<'_>> {
     Some(match prefix {
         "cue" => InputEncoding::Cue,
         "json" => InputEncoding::Data(DataFormat::Json),
         "jsonl" | "ndjson" => InputEncoding::Data(DataFormat::JsonLines),
         "yaml" | "yml" => InputEncoding::Data(DataFormat::Yaml),
+        _ if matches!(prefix.split('+').next(), Some("jsonschema" | "openapi")) => InputEncoding::Schema(prefix),
         _ => return None,
     })
 }
@@ -211,8 +224,10 @@ pub fn parse_data_file<F: FileSystem>(
         path: spec.path.clone(),
         message: e.to_string(),
     })?;
-    let bytes = source.as_bytes();
+    parse_data_bytes(spec, source.as_bytes())
+}
 
+fn parse_data_bytes(spec: &DataFileSpec, bytes: &[u8]) -> Result<Vec<DataDocument>, CliError> {
     match spec.format {
         DataFormat::Json => {
             let val = unmarshal_json(bytes).map_err(|e| CliError::DataParse {
@@ -526,13 +541,10 @@ fn evaluate_inputs<F: FileSystem>(
             }
         }
     }
-    let classified = classify_inputs(&ctx.work_dir, req.inputs, fs);
-
+    let (classified, modes) = classify_with_modes(&ctx.work_dir, req.inputs, fs);
     let work_dir = ctx.work_dir.clone();
-    let mut input = classified
-        .data_files
-        .iter()
-        .flat_map(|spec| documents::read(&work_dir, spec, fs));
+    let (schemas, feeds) = interpret::prepare(&work_dir, &classified.data_files, &modes, fs)?;
+    let mut input = feeds.into_iter().flat_map(|feed| feed.read(&work_dir, fs));
     let first = input.next().transpose()?;
     let has_data = first.is_some();
     let documents = first.into_iter().map(Ok).chain(input);
@@ -545,6 +557,7 @@ fn evaluate_inputs<F: FileSystem>(
     if req.require_schema_for_data
         && has_data
         && classified.cue_targets.is_empty()
+        && schemas.is_empty()
         && req.schemas.is_empty()
     {
         return Err(CliError::Usage(
@@ -554,7 +567,7 @@ fn evaluate_inputs<F: FileSystem>(
 
     let mut source_map = InMemorySourceMap::new();
     let mut loader_diags = VecDiagnosticSink::new();
-    let base_loaded = if classified.cue_targets.is_empty() {
+    let mut base_loaded = if classified.cue_targets.is_empty() {
         loader.validate_working_module(&ctx.work_dir)
             .map_err(|err| CliError::Plain(err.to_string()))?;
         let package = req.eval_options.package_name.as_ref()
@@ -583,6 +596,9 @@ fn evaluate_inputs<F: FileSystem>(
         })?
     };
 
+    if !schemas.is_empty() {
+        interpret::attach(&schemas, &mut base_loaded, &mut source_map)?;
+    }
     let mut options = req.eval_options.clone();
     if !has_data {
         return eval_loaded_cue_only(
@@ -623,6 +639,7 @@ fn evaluate_inputs<F: FileSystem>(
                     let id = source_map.next_file_id();
                     let value = session.validate(&doc.value, rscue_core::Span::new(id, 0, 0));
                     if consume(&value) {
+                        interpret::report_type_conflict(&schemas, &value, &doc, &work_dir, fs)?;
                         let actual = source_map
                             .add_file(doc.display_name(), materialized_to_cue_expr(&doc.value));
                         debug_assert_eq!(id, actual);
@@ -703,6 +720,7 @@ fn evaluate_inputs<F: FileSystem>(
 
     // Merge all data documents into the primary root package.
     let mut merged_loaded = base_loaded;
+    let mut schema_input = None;
     for entry in documents {
         let doc = entry?;
         inject_data_doc(
@@ -712,9 +730,12 @@ fn evaluate_inputs<F: FileSystem>(
             &doc,
             pkg_name.as_deref(),
         );
+        if !schemas.is_empty() && req.expressions.is_empty() {
+            schema_input = Some(doc);
+        }
     }
 
-    eval_loaded_cue_only(
+    let batch = eval_loaded_cue_only(
         fs,
         ctx,
         evaluator,
@@ -723,7 +744,13 @@ fn evaluate_inputs<F: FileSystem>(
         loader_diags.into_diagnostics(),
         &options,
         req.expressions,
-    )
+    )?;
+    if let Some(doc) = schema_input
+        && let [(_, value)] = batch.items.as_slice()
+    {
+        interpret::report_type_conflict(&schemas, value, &doc, &work_dir, fs)?;
+    }
+    Ok(batch)
 }
 
 fn make_empty_loaded_result(package_name: Option<String>) -> LoadResult {

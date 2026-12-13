@@ -17,6 +17,12 @@ use crate::error::{CliError, path_error};
 use crate::target::stdin::WithStdin;
 use crate::traits::CliContext;
 
+pub(super) fn fallback_version(version: Option<&str>) -> Result<String, CliError> {
+    let version = version.unwrap_or(cueversion::LANGUAGE_VERSION);
+    cueversion::check_language_version(version).map_err(plain)?;
+    Ok(version.to_owned())
+}
+
 pub(super) struct Sources {
     pub graph: LoadResult,
     pub map: InMemorySourceMap,
@@ -29,9 +35,9 @@ impl Sources {
         inputs: &[String],
         mut options: EvalOptions,
     ) -> Result<Self, CliError> {
-        if let Some(ver) = options.language_version_override.as_deref() {
-            cueversion::check_language_version(ver).map_err(plain)?;
-        }
+        options.fallback_language_version = Some(fallback_version(
+            options.fallback_language_version.as_deref(),
+        )?);
         let fs = WithStdin::new(&ctx.work_dir);
         let mut loader = CuePackageLoader::new(
             CueModuleRegistry::new(
@@ -66,13 +72,6 @@ impl Sources {
             return Err(CliError::Reported {
                 count: diags.diagnostics().len(),
             });
-        }
-        if graph
-            .roots
-            .iter()
-            .any(|&i| graph.packages[i].module_root.is_some())
-        {
-            options.language_version_override = None;
         }
         Ok(Self {
             graph,

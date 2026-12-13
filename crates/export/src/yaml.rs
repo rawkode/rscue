@@ -252,7 +252,17 @@ impl YamlExporter {
         if can_use_block_scalar(s) {
             return self.write_block_scalar(w, s, parent_indent);
         }
-        if needs_yaml_quotes(s, false) {
+        if s.starts_with('#') && s.bytes().all(|b| b.is_ascii_graphic() || b == b' ') {
+            // A literal # at the start would introduce a YAML comment.
+            w.write_byte(b'\'')?;
+            for (i, part) in s.split('\'').enumerate() {
+                if i > 0 {
+                    w.write_str("''")?;
+                }
+                w.write_str(part)?;
+            }
+            w.write_byte(b'\'')
+        } else if needs_yaml_quotes(s, false) {
             write_yaml_double_quoted(w, s)
         } else {
             w.write_str(s)

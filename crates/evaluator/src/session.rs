@@ -65,6 +65,9 @@ pub struct EvalOptions {
     pub promote_float_bounds: bool,
     /// Optional explicit language version override (e.g. `"v0.14.1"`, `"v0.18.0"`).
     pub language_version_override: Option<String>,
+    /// Dialect for standalone inputs. A dependency always retains its own
+    /// module version. None keeps the embedding API's legacy defaults.
+    pub fallback_language_version: Option<String>,
     /// Underlying loader options (`build`, `cache_roots`, `parallel`, etc.).
     pub load_options: LoadOptions,
     /// Skip freeing evaluator arenas after evaluation. Intended for short-lived processes
@@ -375,7 +378,13 @@ impl CueEvaluator {
         for pkg in &loaded.packages {
             let allow_legacy = determine_allow_embedding_siblings(
                 pkg.module_root.as_deref(),
-                options.language_version_override.as_deref(),
+                options.language_version_override.as_deref().or_else(|| {
+                    if pkg.module_root.is_none() {
+                        options.fallback_language_version.as_deref()
+                    } else {
+                        None
+                    }
+                }),
                 fs,
                 &CueModFileParser,
                 &mut version_cache,

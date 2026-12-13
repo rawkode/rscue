@@ -29,7 +29,7 @@ impl CliCommand for TrimCommand {
         let args = &self.0;
         let options = EvalOptions {
             all_definitions: true,
-            language_version_override: args.language_version.clone(),
+            fallback_language_version: args.language_version.clone(),
             ..Default::default()
         };
         let targets: Vec<_> = args

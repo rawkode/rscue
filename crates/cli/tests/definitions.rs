@@ -1,0 +1,156 @@
+//! Verify the behavior of generated constraints, independently of their formatting.
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn run(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_rscue"))
+        .current_dir(dir)
+        .env("CUE_REGISTRY", "none")
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn success(output: Output) -> Vec<u8> {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+#[test]
+fn converted_conditionals_and_exclusive_unions_validate_documents() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    std::fs::write(
+        cwd.join("source.json"),
+        r#"{
+        "type": "object", "additionalProperties": false,
+        "properties": {
+            "kind": {"type": "string"},
+            "x": {"oneOf": [{"type":"string"}, {"type":"integer", "minimum":1}]}
+        },
+        "required": ["kind","x"],
+        "if": {"properties": {"kind": {"const":"a"}}},
+        "then": {"properties":{"x":{"type":"integer"}}},
+        "else": {"properties":{"x":{"type":"string"}}}
+    }"#,
+    )
+    .unwrap();
+    success(run(
+        cwd,
+        &[
+            "def",
+            "jsonschema:",
+            "source.json",
+            "-l",
+            "#S:",
+            "-o",
+            "schema.cue",
+        ],
+    ));
+    let generated = std::fs::read_to_string(cwd.join("schema.cue")).unwrap();
+    assert!(generated.contains("matchN(1,") && generated.contains("matchIf("));
+    for (data, valid) in [
+        (r#"{"kind":"a","x":2}"#, true),
+        (r#"{"kind":"b","x":"hello"}"#, true),
+        (r#"{"kind":"b","x":1}"#, false),
+        (r#"{"kind":"a","x":"hello"}"#, false),
+        (r#"{"kind":"a","x":-1}"#, false),
+        (r#"{"kind":"a","x":2,"extra":0}"#, false),
+        (r#"{"kind":"a"}"#, false),
+    ] {
+        std::fs::write(cwd.join("data.json"), data).unwrap();
+        for args in [
+            &["vet", "-d", "#S", "schema.cue", "data.json"][..],
+            &["vet", "jsonschema:", "source.json", "json:", "data.json"],
+            &["export", "data.json", "jsonschema:", "source.json"],
+        ] {
+            let out = run(cwd, args);
+            assert_eq!(
+                out.status.success(),
+                valid,
+                "{data} {args:?} {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            if valid && args[0] == "export" {
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
+                    serde_json::from_str::<serde_json::Value>(data).unwrap()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn explicit_data_qualifiers_and_application_schemas_stay_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    for (schema, args) in [
+        (
+            "https://json-schema.org/draft/2020-12/schema",
+            &["export", "json:", "file.json"][..],
+        ),
+        ("https://example.com/schema", &["export", "file.json"]),
+        (
+            "https://json-schema.org/draft/custom",
+            &["export", "file.json"],
+        ),
+    ] {
+        let doc = serde_json::json!({"$schema":schema, "openapi":"3.0","x": 123});
+        std::fs::write(cwd.join("file.json"), doc.to_string()).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&success(run(cwd, args))).unwrap();
+        assert_eq!(value, doc);
+    }
+}
+
+#[test]
+fn invalid_def_does_not_replace_an_existing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    std::fs::write(cwd.join("data.json"), r#"{"key":13}"#).unwrap();
+    std::fs::write(cwd.join("schema.cue"), "key: string").unwrap();
+    std::fs::write(cwd.join("out.cue"), "unchanged").unwrap();
+    assert!(
+        !run(
+            cwd,
+            &["def", "schema.cue", "data.json", "-f", "-o", "out.cue"]
+        )
+        .status
+        .success()
+    );
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("out.cue")).unwrap(),
+        "unchanged"
+    );
+}
+
+#[test]
+fn standalone_inputs_default_to_current_language_without_overriding_modules() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    std::fs::write(
+        cwd.join("main.cue"),
+        "package x\n#Schema: {a: int}\nrecord: {#Schema, a:1, extra:2}",
+    )
+    .unwrap();
+    let args = ["export", "--language-version", "v0.17.0", "main.cue"];
+    assert!(!run(cwd, &["export", "main.cue"]).status.success());
+    success(run(cwd, &args));
+    std::fs::create_dir(cwd.join("cue.mod")).unwrap();
+    std::fs::write(
+        cwd.join("cue.mod/module.cue"),
+        "module: \"example.org/x\"\nlanguage: version: \"v0.18.0\"",
+    )
+    .unwrap();
+    assert!(!run(cwd, &args).status.success());
+    std::fs::write(
+        cwd.join("cue.mod/module.cue"),
+        "module: \"example.org/x\"\nlanguage: version: \"v0.17.0\"",
+    )
+    .unwrap();
+    success(run(cwd, &["export", "main.cue"]));
+}
