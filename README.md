@@ -8,7 +8,7 @@ resolver and registry client run in Rust. They work without a Go CUE binary.
 
 - **Validate data.** Use `matchN` and `matchIf` in schemas, validate JSONL records with one compiled schema and inspect errors at the original input locations.
 - **Use shared modules.** Fetch a [Kubernetes schema from CUE Central](docs/modules.md#try-a-kubernetes-schema), use a private OCI registry or reuse a populated CUE cache offline.
-- **Convert formats.** Work with JSON, JSONL, YAML, TOML, text and binary data. Import JSON Schema, OpenAPI, Protobuf and Go declarations.
+- **Convert formats.** Work with JSON, JSONL, YAML, TOML, text and binary data. Generate CUE from JSON Schema, OpenAPI, Protobuf, Go declarations and [Kubernetes CRDs](docs/cli.md#generate-cue-from-kubernetes-crds).
 - **Maintain a project.** Format files, print definitions, trim redundant fields, migrate modules and connect an editor to the language server.
 - **Embed CUE.** Load a project from disk or a virtual filesystem and inspect evaluated values through borrowed Rust views.
 

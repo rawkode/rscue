@@ -59,6 +59,7 @@ Use `-j 1` on small runners to bound memory during release builds and tests.
 
 ```bash
 cargo clippy --locked --workspace --all-targets -j 1 -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps -j 1
 cargo test --locked --workspace -j 1
 cargo build --locked --release -p rscue-cli -j 1
 ```

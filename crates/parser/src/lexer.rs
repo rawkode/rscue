@@ -1,6 +1,6 @@
 //! High-performance zero-copy CUE lexer and token stream traits.
 //!
-//! Uses 256-byte ASCII lookup tables, SIMD [`memchr`] scanning for comments and
+//! Uses 256-byte ASCII lookup tables, SIMD [`memchr()`] scanning for comments and
 //! string bodies, zero-copy `&'src str` slices, CUE auto-comma insertion, and a
 //! quote stack for arbitrarily nested string/bytes interpolations.
 
