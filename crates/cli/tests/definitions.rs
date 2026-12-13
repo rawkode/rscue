@@ -222,3 +222,95 @@ fn selectors_forced_by_a_root_validator_still_consume_each_record() {
         }
     }
 }
+
+#[test]
+fn protobuf_enums_and_collections_round_trip_through_vet() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    std::fs::write(
+        cwd.join("user.proto"),
+        r#"
+        syntax = "proto3";
+        package site;
+        message User {
+            optional string user_id = 1;
+            repeated string groups = 2;
+            map<string,int32> weights = 3;
+            Status status = 4;
+        }
+        enum Status { UNKNOWN = 0; ACTIVE = 1; }
+    "#,
+    )
+    .unwrap();
+    success(run(
+        cwd,
+        &["import", "proto", "--proto_enum=json", "user.proto"],
+    ));
+    for (json, valid) in [
+        (
+            r#"{"userId":"u","groups":["admin"],"weights":{"a":2},"status":"ACTIVE"}"#,
+            true,
+        ),
+        (r#"{"status":"MISSING"}"#, false),
+        (r#"{"groups":[42]}"#, false),
+        (r#"{"weights":{"a":"strong"}}"#, false),
+    ] {
+        std::fs::write(cwd.join("doc.json"), json).unwrap();
+        let result = run(
+            cwd,
+            &["vet", "-d", "#User", "user_proto_gen.cue", "doc.json"],
+        );
+        assert_eq!(
+            result.status.success(),
+            valid,
+            "{json}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+}
+
+#[test]
+fn protobuf_conversion_checks_dependencies_before_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    std::fs::create_dir(cwd.join("cue.mod")).unwrap();
+    std::fs::write(
+        cwd.join("cue.mod/module.cue"),
+        "module: \"example.org/demo@v0\"\nlanguage: version: \"v0.18.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(cwd.join("user.proto"),"syntax=\"proto3\"; package demo; import \"data.proto\"; message User { data.Data value = 1; }").unwrap();
+    for bad in [
+        "syntax=\"proto3\"; package data; import \"user.proto\"; message Data {}",
+        "syntax=\"proto3\"; package data; option go_package=\"../bad/path\"; message Data {}",
+        "syntax=\"proto3\"; package data; message Other {}",
+    ] {
+        std::fs::write(cwd.join("data.proto"), bad).unwrap();
+        assert!(
+            !run(cwd, &["import", "proto", "user.proto"])
+                .status
+                .success(),
+            "{bad}"
+        );
+        assert!(!cwd.join("user_proto_gen.cue").exists());
+        assert!(!cwd.join("cue.mod/gen").exists());
+    }
+    std::fs::write(
+        cwd.join("data.proto"),
+        "syntax=\"proto3\"; package data; message Data { int32 count=1; }",
+    )
+    .unwrap();
+    success(run(cwd, &["import", "proto", "--dry-run", "user.proto"]));
+    assert!(!cwd.join("cue.mod/gen").exists());
+    success(run(cwd, &["import", "proto", "user.proto"]));
+    let generated = cwd.join("cue.mod/gen/googleapis.com/data/data_proto_gen.cue");
+    std::fs::write(&generated, "// edited").unwrap();
+    success(run(cwd, &["import", "proto", "-f", "user.proto"]));
+    assert_eq!(std::fs::read_to_string(&generated).unwrap(), "// edited");
+    success(run(cwd, &["import", "proto", "-Rf", "user.proto"]));
+    assert!(
+        std::fs::read_to_string(&generated)
+            .unwrap()
+            .contains("count?: int32")
+    );
+}

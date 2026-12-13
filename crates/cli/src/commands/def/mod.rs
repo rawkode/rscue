@@ -38,6 +38,12 @@ impl CliCommand for DefCommand {
         let format = encoding
             .or_else(|| outfile.and_then(Path::extension).and_then(|e| e.to_str()))
             .unwrap_or("cue");
+        if format == "cue"
+            && let Some(text) = super::proto::definition(&ctx.work_dir, &args.inputs, data)?
+        {
+            write_output(ctx, outfile, data.force, text.as_bytes())?;
+            return Ok(0);
+        }
         let opts = EvalOptions {
             tags: args.inject.iter().map(|s| TagBinding::parse(s)).collect(),
             inject_vars: args.inject_vars,

@@ -25,6 +25,8 @@ mod render;
 mod rewrite;
 mod sources;
 mod placement;
+mod proto;
+mod generated;
 pub(crate) mod schema;
 mod migration;
 pub mod version;

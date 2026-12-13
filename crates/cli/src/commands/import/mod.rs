@@ -41,6 +41,13 @@ impl CliCommand for ImportCommand {
             return Err(plain(format!("invalid package name {pkg:?}")));
         }
         let inputs = input::discover(&ctx.work_dir, args)?;
+        if inputs.iter().any(|input| input.mode == "proto") {
+            if inputs.iter().any(|input| input.mode != "proto") {
+                return Err(plain("cannot combine Protocol Buffers and data imports"));
+            }
+            let files = inputs.into_iter().map(|i| i.path).collect::<Vec<_>>();
+            return super::proto::import(ctx, args, &files);
+        }
         let paths = Placement::new(flags)?;
         let mut out = BTreeMap::<PathBuf, String>::new();
         for input in inputs {
