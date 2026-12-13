@@ -13,6 +13,7 @@ use crate::writer::FormatWriter;
 
 mod inline;
 
+const CLI_LINE_WIDTH: usize = 120;
 const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
 
 /// Canonical CUE exporter (`cue eval` / `--out cue`) supporting concrete data as well as
@@ -116,7 +117,7 @@ impl CueExporter {
             if let Some(conjunct) = partial.conjunct {
                 w.write_str(" & ")?;
                 if conjunct.kind() == ValueKind::List {
-                    return self.write_list(conjunct, w, depth, path, partial.ellipsis);
+                    return self.write_list(conjunct, w, depth, path, partial.ellipsis, None);
                 }
                 if conjunct.kind() == ValueKind::Struct && partial.ellipsis.is_some() {
                     return self.write_struct(
@@ -221,7 +222,7 @@ impl CueExporter {
             ValueKind::Struct => {
                 self.write_struct(value, w, depth, path, is_root, in_definition, StructLayout::Compact)
             }
-            ValueKind::List => self.write_list(value, w, depth, path, None),
+            ValueKind::List => self.write_list(value, w, depth, path, None, None),
             ValueKind::Bound => {
                 if self.options.concrete_only {
                     Err(incomplete_error(value, path))
@@ -297,6 +298,8 @@ impl CueExporter {
             Vec::new()
         };
 
+        let use_braces = !is_root || self.options.top_level_braces || emit_close;
+        let inner_depth = if use_braces { depth + 1 } else { depth };
         let mut visible_fields = 0usize;
         let mut layout = Vec::new();
         let align = self.cli_layout && value.struct_len() > 1;
@@ -320,7 +323,7 @@ impl CueExporter {
                 });
             }
             if align {
-                let mut row = self.field_layout(&info, child)?;
+                let mut row = self.field_layout(&info, child, inner_depth * self.options.indent)?;
                 row.starts_group = self.documentation && value.field_documentation(i).is_some();
                 layout.push(row);
             }
@@ -362,12 +365,9 @@ impl CueExporter {
             && let Some((info, child)) = self.singleton(value)
         {
             w.write_byte(b'{')?;
-            self.write_field(w, &info, child, depth, path, 0)?;
+            self.write_field(w, &info, child, depth, path, None)?;
             return w.write_byte(b'}');
         }
-        let use_braces = !is_root || self.options.top_level_braces || emit_close;
-        let inner_depth = if use_braces { depth + 1 } else { depth };
-
         if use_braces {
             if emit_close {
                 w.write_str("close({")?;
@@ -443,8 +443,7 @@ impl CueExporter {
             need_newline = true;
             self.write_indent(w, inner_depth)?;
 
-            let padding = rows.next().map_or(0, |row| row.width);
-            self.write_field(w, &info, child, inner_depth, path, padding)?;
+            self.write_field(w, &info, child, inner_depth, path, rows.next())?;
         }
 
         if style == StructLayout::WithEllipsis {
@@ -514,6 +513,7 @@ impl CueExporter {
         &self,
         info: &rscue_core::FieldInfo,
         child: &dyn ValueView,
+        column: usize,
     ) -> Result<FieldLayout, ExportError> {
         let mut width = if is_valid_unquoted_label(&info.label, info.label_kind) {
             info.label.chars().count()
@@ -526,7 +526,7 @@ impl CueExporter {
         if (!self.options.include_attributes || info.attrs.is_empty())
             && let Some((nested, value)) = self.singleton(child)
         {
-            let mut row = self.field_layout(&nested, value)?;
+            let mut row = self.field_layout(&nested, value, column + width + 2)?;
             if row.labels != 0 {
                 row.width += width + 2;
                 row.labels += 1;
@@ -535,22 +535,24 @@ impl CueExporter {
         }
         // Braced structs, multiline strings, and lists with multiline elements
         // start a new alignment group on either side.
+        let mut list = None;
         let multiline = match child.kind() {
             ValueKind::Struct => {
                 child.struct_len() > 0 || (!self.cli_layout && child.pattern_constraint_len() > 0)
             }
             ValueKind::String => child.as_str().is_some_and(can_use_cue_multiline),
-            ValueKind::List => self.list_layout(child) != ListLayout::Inline,
+            ValueKind::List => {
+                let layout = self.list_layout(child, column + width + 2)?;
+                list = Some(layout);
+                !matches!(layout, ListLayout::Inline { .. })
+            }
             _ => false,
         };
-        Ok(if multiline {
-            FieldLayout::default()
-        } else {
-            FieldLayout {
-                width,
-                labels: 1,
-                starts_group: false,
-            }
+        Ok(FieldLayout {
+            width: if multiline { 0 } else { width },
+            labels: usize::from(!multiline),
+            starts_group: false,
+            list,
         })
     }
 
@@ -561,8 +563,22 @@ impl CueExporter {
         child: &dyn ValueView,
         depth: usize,
         path: Option<&PathNode<'_>>,
-        padding: usize,
+        row: Option<FieldLayout>,
     ) -> Result<(), ExportError> {
+        // Single fields skip alignment but their labels still count toward
+        // the line limit. Measure the entire shorthand chain only once.
+        let row = match row {
+            Some(row) => row,
+            None if self.cli_layout
+                && matches!(child.kind(), ValueKind::List | ValueKind::Struct) =>
+            {
+                let mut row = self.field_layout(info, child, depth * self.options.indent)?;
+                row.width = 0;
+                row
+            }
+            None => FieldLayout::default(),
+        };
+        let padding = row.width;
         write_cue_label(w, &info.label, info.label_kind)?;
         match info.presence() {
             rscue_core::FieldPresence::Optional => w.write_byte(b'?')?,
@@ -584,19 +600,23 @@ impl CueExporter {
             && !has_attrs
             && let Some((nested, value)) = self.singleton(child)
         {
-            return self.write_field(w, &nested, value, depth, Some(&field_path), padding);
+            return self.write_field(w, &nested, value, depth, Some(&field_path), Some(row));
         }
         w.write_spaces(padding)?;
-        self.write_value(
-            child,
-            w,
-            depth,
-            Some(&field_path),
-            false,
-            info.label_kind.is_definition(),
-            true,
-            !has_attrs,
-        )?;
+        if let Some(layout) = row.list {
+            self.write_list(child, w, depth, Some(&field_path), None, Some(layout))?;
+        } else {
+            self.write_value(
+                child,
+                w,
+                depth,
+                Some(&field_path),
+                false,
+                info.label_kind.is_definition(),
+                true,
+                !has_attrs,
+            )?;
+        }
         if has_attrs {
             for attr in collect_dedup_attrs(&info.attrs) {
                 w.write_byte(b' ')?;
@@ -606,8 +626,15 @@ impl CueExporter {
         Ok(())
     }
 
-    fn list_layout<V: ValueView + ?Sized>(&self, value: &V) -> ListLayout {
-        let mut expand = false;
+    fn list_layout<V: ValueView + ?Sized>(
+        &self,
+        value: &V,
+        column: usize,
+    ) -> Result<ListLayout, ExportError> {
+        // Brackets and separators cost two columns per element. Measure
+        // scalars using their CUE encoders without buffering the output.
+        let mut width = LineWidth(column + 2 * value.list_len());
+        let mut expand = self.cli_layout && width.0 > CLI_LINE_WIDTH;
         let mut structs_only = true;
         let elements = (0..value.list_len()).filter_map(|i| value.list_elem(i));
         let tail = (!self.cli_layout && !self.options.concrete_only && value.list_is_open())
@@ -621,21 +648,28 @@ impl CueExporter {
             if self.cli_layout {
                 if elem.kind() != ValueKind::Struct {
                     structs_only = false;
-                    expand |= elem.as_str().is_some_and(can_use_cue_multiline);
+                    if !expand {
+                        width.add_scalar(elem)?;
+                        expand = width.0 > CLI_LINE_WIDTH
+                            || elem.as_str().is_some_and(can_use_cue_multiline);
+                    }
                 } else {
                     expand |= elem.struct_len() > 1 || elem.pattern_constraint_len() > 0;
                 }
             } else if element_prefers_multiline(elem) {
-                return ListLayout::Multiline;
+                return Ok(ListLayout::Multiline);
+            }
+            if expand && !structs_only {
+                return Ok(ListLayout::Multiline);
             }
         }
-        if !expand {
-            ListLayout::Inline
-        } else if structs_only {
+        Ok(if expand {
             ListLayout::Braced
         } else {
-            ListLayout::Multiline
-        }
+            ListLayout::Inline {
+                room: CLI_LINE_WIDTH.saturating_sub(width.0) as u8,
+            }
+        })
     }
 
     fn write_list<V, W>(
@@ -645,6 +679,7 @@ impl CueExporter {
         depth: usize,
         path: Option<&PathNode<'_>>,
         ellipsis: Option<&str>,
+        layout: Option<ListLayout>,
     ) -> Result<(), ExportError>
     where
         V: ValueView + ?Sized,
@@ -660,7 +695,10 @@ impl CueExporter {
             return w.write_str("[]");
         }
 
-        let layout = self.list_layout(value);
+        let layout = match layout {
+            Some(layout) => layout,
+            None => self.list_layout(value, depth * self.options.indent)?,
+        };
         let multiline = layout == ListLayout::Multiline;
         w.write_byte(b'[')?;
         let inner_depth = depth + 1;
@@ -945,9 +983,55 @@ impl CueExporter {
     }
 }
 
-#[derive(PartialEq)]
+/// Count Unicode scalar values after escaping, stopping once the line
+/// no longer fits. Nested containers choose their own layout.
+struct LineWidth(usize);
+
+impl FormatWriter for LineWidth {
+    fn write_str(&mut self, s: &str) -> Result<(), ExportError> {
+        self.0 += s
+            .chars()
+            .take((CLI_LINE_WIDTH + 1).saturating_sub(self.0))
+            .count();
+        Ok(())
+    }
+}
+
+impl LineWidth {
+    fn add_scalar(&mut self, value: &dyn ValueView) -> Result<(), ExportError> {
+        match value.kind() {
+            ValueKind::String => match value.as_str() {
+                Some(s) if s.len() > CLI_LINE_WIDTH * 4 => self.0 = CLI_LINE_WIDTH + 1,
+                Some(s) => write_cue_string(self, s)?,
+                None => self.0 += 6,
+            },
+            ValueKind::Bytes => match value.as_bytes() {
+                Some(b) if b.len() > CLI_LINE_WIDTH * 4 => self.0 = CLI_LINE_WIDTH + 1,
+                Some(b) => write_cue_bytes(self, b)?,
+                None => self.0 += 5,
+            },
+            ValueKind::Int => match value.as_int() {
+                Some(n) => write_cue_int(self, n)?,
+                None => self.0 += 3,
+            },
+            ValueKind::Float => match value.as_float() {
+                Some(n) => write_cue_float(self, n, true)?,
+                None => self.0 += 5,
+            },
+            ValueKind::Null => self.0 += 4,
+            ValueKind::Bool => self.0 += if value.as_bool() == Some(false) { 5 } else { 4 },
+            ValueKind::Number => self.0 += 6,
+            ValueKind::Top => self.0 += 1,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
 enum ListLayout {
-    Inline,
+    // Fits beside the alignment flags without growing every field row.
+    Inline { room: u8 },
     Braced,
     Multiline,
 }
@@ -957,6 +1041,7 @@ struct FieldLayout {
     starts_group: bool,
     width: usize,
     labels: usize,
+    list: Option<ListLayout>,
 }
 
 // Adjacent fields align only when they have the same shorthand depth. Turn
@@ -965,7 +1050,11 @@ fn align_fields(rows: &mut [FieldLayout]) {
     for group in rows.chunk_by_mut(|a, b| !b.starts_group && a.labels == b.labels) {
         let width = group.iter().map(|row| row.width).max().unwrap_or_default();
         for row in group {
-            row.width = width - row.width;
+            let padding = width - row.width;
+            row.width = match row.list {
+                Some(ListLayout::Inline { room }) if padding > usize::from(room) => 0,
+                _ => padding,
+            };
         }
     }
 }

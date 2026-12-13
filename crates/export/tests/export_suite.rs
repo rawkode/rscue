@@ -995,3 +995,40 @@ fn go_cue_golden_differential_snapshots() {
     assert!(!cue_out.contains("_secret"));
     assert!(!cue_out.contains("opt"));
 }
+
+#[test]
+fn cli_lists_wrap_at_120_columns_after_escaping() {
+    let export = CueExporter::eval().with_cli_layout(true);
+    let list = |s: &str| {
+        MaterializedValue::List(MaterializedList::closed(vec![MaterializedValue::string(s)]))
+    };
+    let field = |key: &str, value| {
+        MaterializedValue::Struct(MaterializedStruct::new().with_field(key, value))
+    };
+    for (value, fits) in [
+        ("ñ".repeat(113), true),
+        ("🙂".repeat(114), false),
+        ("\"".repeat(56), true),
+        ("\"".repeat(57), false),
+    ] {
+        let doc = field("x", list(&value));
+        let output = export.export_to_string(&doc).unwrap();
+        assert_eq!(output.lines().count(), if fits { 1 } else { 3 }, "{output}");
+        assert_eq!(export_cue(&doc).unwrap().lines().count(), 1);
+    }
+
+    let doc = field("p", field("x", list(&"a".repeat(111))));
+    let output = export.export_to_string(&doc).unwrap();
+    assert!(output.starts_with("p: x: [\n"), "{output}");
+    let output = export.export_to_string(&list(&"x".repeat(117))).unwrap();
+    assert!(output.starts_with("[\n"), "{output}");
+
+    // Padding must not push an otherwise compact list past the line limit.
+    let doc = MaterializedValue::Struct(
+        MaterializedStruct::new()
+            .with_field("x", list(&"a".repeat(113)))
+            .with_field("longer", MaterializedValue::Null),
+    );
+    let output = export.export_to_string(&doc).unwrap();
+    assert_eq!(output.lines().next().unwrap().chars().count(), 120);
+}
