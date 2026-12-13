@@ -4,6 +4,8 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 
+use rscue_loader::{CueCacheLayout, remove_cache_dir};
+
 const RSCUE: &str = env!("CARGO_BIN_EXE_rscue");
 
 struct Registry(Child);
@@ -12,6 +14,20 @@ impl Drop for Registry {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+fn run(program: &Path, root: &Path, args: &[&str], registry: &str, cache: &Path) -> Output {
+    let config = tempfile::tempdir().unwrap();
+    Command::new(program)
+        .args(args)
+        .current_dir(root)
+        .env("CUE_REGISTRY", registry)
+        .env("CUE_CACHE_DIR", cache)
+        .env("CUE_CONFIG_DIR", config.path().join("config"))
+        .env("DOCKER_CONFIG", config.path().join("docker"))
+        .env_remove("DOCKER_AUTH_CONFIG")
+        .output()
+        .unwrap()
 }
 
 fn round_trip(publisher: &Path, reader: &Path) {
@@ -62,20 +78,16 @@ deps: "mod.example/blah@v0": v: "v0.0.1"
     )
     .unwrap();
 
-    let run = |program: &Path, root: &Path, args: &[&str]| -> Output {
+    let publish = || {
         let cache = tempfile::tempdir().unwrap();
-        Command::new(program)
-            .args(args)
-            .current_dir(root)
-            .env("CUE_REGISTRY", address)
-            .env("CUE_CACHE_DIR", cache.path().join("cache"))
-            .env("CUE_CONFIG_DIR", cache.path().join("config"))
-            .env("DOCKER_CONFIG", cache.path().join("docker"))
-            .env_remove("DOCKER_AUTH_CONFIG")
-            .output()
-            .unwrap()
+        run(
+            publisher,
+            &source,
+            &["mod", "publish", "v0.0.1"],
+            address,
+            cache.path(),
+        )
     };
-    let publish = || run(publisher, &source, &["mod", "publish", "v0.0.1"]);
     let output = publish();
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
@@ -93,9 +105,33 @@ deps: "mod.example/blah@v0": v: "v0.0.1"
     fs::write(&data, "package blah\nblah: 23\n").unwrap();
     let conflict = publish();
     assert!(!conflict.status.success(), "tags must be immutable");
-    let output = run(reader, &client, &["export", ".", "-e", "answer"]);
+    let export = ["export", ".", "-e", "answer"];
+    let online = dir.path().join("online");
+    let output = run(reader, &client, &export, address, &online);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"42\n");
+
+    // An export with a pinned dependency may only download its .zip.
+    // Rebuild the other CLI's extraction with that archive alone.
+    drop(server);
+    let offline = dir.path().join("offline");
+    let downloads = CueCacheLayout::from_cue_cache_dir(&online);
+    let replay = CueCacheLayout::from_cue_cache_dir(&offline);
+    let archive = |cache: &CueCacheLayout| {
+        cache
+            .download_file("mod.example/blah", "v0.0.1", "zip")
+            .unwrap()
+    };
+    let target = archive(&replay);
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::copy(archive(&downloads), target).unwrap();
+    let output = run(publisher, &client, &export, "none", &offline);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"42\n");
+    let extracted = replay.extract_dir("mod.example/blah", "v0.0.1").unwrap();
+    assert!(extracted.join("data.cue").is_file());
+    remove_cache_dir(&online).unwrap();
+    remove_cache_dir(&offline).unwrap();
 }
 
 #[test]
