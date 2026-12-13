@@ -504,7 +504,7 @@ fn eval_and_export_render_multiple_expressions_as_a_batch() {
         ),
         (
             &["--out", "text", "-e", "ok", "-e", "wrong", "text.cue"],
-            "error: cannot export Int as text (expected concrete string)\n",
+            "wrong: cannot use value 1 (type int) as string:\n    ./text.cue:2:8\n",
         ),
     ] {
         let mut command = vec!["export", "-o", "output.json"];

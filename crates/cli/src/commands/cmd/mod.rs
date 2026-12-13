@@ -38,11 +38,12 @@ impl CliCommand for CmdCommand {
     fn execute(&self, ctx: &mut CliContext<'_>) -> Result<i32, CliError> {
         let args = &self.0;
         let flags = crate::environment::read().map_err(plain)?;
-        let classified = checked_inputs(&ctx.work_dir, &args.inputs, &OsFileSystem)?;
+        let (classified, input_forms) = checked_inputs(&ctx.work_dir, &args.inputs, &OsFileSystem)?;
         let mut sources = Sources::load(
             ctx,
             &classified.cue_targets,
             EvalOptions {
+                input_forms,
                 tags: args.inject.iter().map(|s| TagBinding::parse(s)).collect(),
                 inject_vars: args.inject_vars,
                 include_tools: true,

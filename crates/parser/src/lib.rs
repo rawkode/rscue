@@ -3,6 +3,7 @@
 pub use rscue_core;
 
 pub mod ast;
+pub mod form;
 pub mod format;
 pub mod lexer;
 pub use rscue_core::literal;
@@ -20,6 +21,7 @@ pub use ast::{
     PostfixAlias, PostfixOp, Selector, Stmt, StmtId, StmtItemId, StringLit, StructLit, TryClause,
     UnaryOp, BinaryOp,
 };
+pub use form::FileForm;
 pub use lexer::{CueLexer, CueTokenStream, Lexer, LexerConfig, TokenStream, tokenize_all};
 pub use literal::{
     LiteralError, QuoteInfo, SegmentKind, parse_quotes, split_attr, unquote_any_bytes,

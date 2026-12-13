@@ -1,9 +1,12 @@
 //! Interpret CLI file scopes independently from package paths. Only apply
 //! implicit encodings to a final extension, never a module version suffix.
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use rscue_core::{FileSystem, rawarg};
+use rscue_loader::import_path::clean_path;
 use rscue_loader::module::parse_import_path;
+use rscue_parser::FileForm;
 
 use super::{ClassifiedInputs, CliError, DataFileSpec, DataFormat};
 
@@ -17,17 +20,22 @@ pub fn classify_inputs(
     Plan::read(work_dir, inputs, fs).files
 }
 
+type InputForms = BTreeMap<PathBuf, FileForm>;
+
 pub(crate) fn checked_inputs(
     work_dir: &Path,
     inputs: &[String],
     fs: &impl FileSystem,
-) -> Result<ClassifiedInputs, CliError> {
-    Plan::read(work_dir, inputs, fs).checked().map(|p| p.files)
+) -> Result<(ClassifiedInputs, InputForms), CliError> {
+    Plan::read(work_dir, inputs, fs)
+        .checked()
+        .map(|p| (p.files, p.forms))
 }
 
 #[derive(Default)]
 pub(super) struct Plan<'a> {
     pub files: ClassifiedInputs,
+    pub forms: InputForms,
     // A mode per data file distinguishes automatic schema detection from
     // explicitly requested data, without changing the DataFileSpec API.
     pub modes: Vec<Option<&'a str>>,
@@ -60,20 +68,49 @@ impl<'a> Plan<'a> {
                 if let Some(old) = pending {
                     plan.no_file(old);
                 }
-                if let Some(encoding) = input_encoding(prefix) {
-                    scope = Some(encoding);
-                    pending = Some(raw.as_str());
-                    continue;
-                } else {
-                    plan.problem
-                        .get_or_insert_with(|| format!("unknown filetype {prefix}"));
+                match Scope::parse(prefix) {
+                    Ok(new) => {
+                        scope = Some(new);
+                        pending = Some(raw.as_str());
+                    }
+                    Err(message) => {
+                        plan.problem.get_or_insert(message);
+                    }
                 }
+                continue;
             }
             pending = None;
-            let (format, path) = raw
-                .split_once(':')
-                .and_then(|(prefix, rest)| input_encoding(prefix).map(|f| (Some(f), rest)))
-                .unwrap_or((scope, raw));
+            let (current, path) = match raw.split_once(':') {
+                Some((prefix, path)) if Scope::recognized(prefix) => match Scope::parse(prefix) {
+                    Ok(current) => (Some(current), path),
+                    Err(message) => {
+                        plan.problem.get_or_insert(message);
+                        continue;
+                    }
+                },
+                _ => (scope, raw.as_str()),
+            };
+            let mut format = current.and_then(|s| s.encoding);
+            if let Some(form) = current.and_then(|s| s.form) {
+                let name = rawarg::path(path);
+                if format.is_none() {
+                    format = if path == "-" || name.extension().is_some_and(|ext| ext == "cue") {
+                        Some(InputEncoding::Cue)
+                    } else if let Some(format) = Self::detect(work_dir, path, fs) {
+                        Some(InputEncoding::Data(format))
+                    } else {
+                        let message = match name.extension() {
+                            Some(ext) => format!("unknown file extension .{}", rawarg::decode(ext)),
+                            None => format!("no encoding specified for file {path:?}"),
+                        };
+                        plan.problem.get_or_insert(message);
+                        continue;
+                    };
+                }
+                if matches!(format, Some(InputEncoding::Cue)) && form != FileForm::Schema {
+                    plan.forms.insert(clean_path(&work_dir.join(name)), form);
+                }
+            }
             let (format, mode) = match format {
                 Some(InputEncoding::Data(format)) => (format, None),
                 Some(InputEncoding::Schema(mode)) => {
@@ -145,7 +182,65 @@ impl<'a> Plan<'a> {
 }
 
 pub(super) fn uses_stdin(raw: &str) -> bool {
-    raw == "-" || raw.strip_suffix(":-").and_then(input_encoding).is_some()
+    raw == "-"
+        || raw
+            .strip_suffix(":-")
+            .is_some_and(|s| Scope::parse(s).is_ok())
+}
+
+#[derive(Clone, Copy, Default)]
+struct Scope<'a> {
+    encoding: Option<InputEncoding<'a>>,
+    form: Option<FileForm>,
+}
+
+impl<'a> Scope<'a> {
+    fn recognized(s: &str) -> bool {
+        let first = s.split('+').next().unwrap_or_default();
+        FileForm::parse(first).is_some() || input_encoding(first).is_some()
+    }
+
+    fn parse(prefix: &'a str) -> Result<Self, String> {
+        let mut scope = Self::default();
+        // Schema interpretation has its own options, including version,
+        // dialect and the underlying JSON or YAML encoding.
+        if let Some(enc @ InputEncoding::Schema(_)) = input_encoding(prefix) {
+            scope.encoding = Some(enc);
+            return Ok(scope);
+        }
+        for part in prefix.split('+') {
+            if let Some(form) = FileForm::parse(part) {
+                if scope.form.replace(form).is_some() {
+                    return Err("invalid tag combination".into());
+                }
+            } else if let Some(encoding) = input_encoding(part) {
+                if scope.encoding.replace(encoding).is_some() {
+                    return Err("invalid tag combination".into());
+                }
+            } else {
+                let key = part.split_once('=').map_or(part, |(key, _)| key);
+                if matches!(key, "compact" | "indentSequences") {
+                    // These parameters affect only encoding. Validate them
+                    // even for an input so an unknown option isn't ignored.
+                    match scope.encoding {
+                        Some(InputEncoding::Cue) => {
+                            crate::args::OutputFormatArg::parse(&format!("cue+{part}"))?
+                        }
+                        Some(InputEncoding::Data(DataFormat::Json)) => {
+                            crate::args::OutputFormatArg::parse(&format!("json+{part}"))?
+                        }
+                        Some(InputEncoding::Data(DataFormat::Yaml)) => {
+                            crate::args::OutputFormatArg::parse(&format!("yaml+{part}"))?
+                        }
+                        _ => return Err(format!("tag {key} is not allowed in this context")),
+                    };
+                } else {
+                    return Err(format!("unknown filetype {key}"));
+                }
+            }
+        }
+        Ok(scope)
+    }
 }
 
 #[derive(Clone, Copy)]

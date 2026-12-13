@@ -55,6 +55,27 @@ sources, so a stream containing many errors uses more memory. JSON, YAML
 and TOML inputs are decoded as whole files. Use `-c=false` when you intend
 to validate a partial instance and `-c` to report individual incomplete fields.
 
+## Restrict input and output forms
+
+Use `data:` to check a CUE file for references, definitions and expressions
+before evaluation. `graph:` and `dag:` allow references. `schema:` restores
+the normal input rules. A qualifier applies to the following files until the
+next qualifier. For an extensionless CUE file, specify the encoding too.
+
+```sh
+printf '%s\n' 'port: 8080' >settings
+rscue eval cue+data: settings
+printf '%s\n' 'port: 8080' 'copy: port' >references.cue
+rscue eval graph: references.cue
+rscue def --out graph references.cue
+rscue export --out json+data references.cue
+```
+
+For CUE output, `def --out graph` resolves references and omits definitions.
+`def --out schema` retains them. `export` accepts the CUE data form, while
+`eval` has its own output form. The encoding can also come from an output
+filename, as in `rscue export -o data:settings.json references.cue`.
+
 ## Inspect changes before writing
 
 ```sh

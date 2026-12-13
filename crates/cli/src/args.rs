@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use rscue_export::ExportFormat;
 use rscue_loader::modedit::ModuleEdit;
+use rscue_parser::FileForm;
 
 mod mod_compat;
 pub(crate) use mod_compat::{pflag_bool, try_parse_mod};
@@ -26,24 +27,82 @@ pub enum OutputFormatArg {
     JsonCompact,
     #[value(skip)]
     YamlUnindented,
+    /// A form qualifier may leave the encoding to the output extension.
+    #[value(skip)]
+    Qualified {
+        form: FileForm,
+        explicit_cue: bool,
+        compact: bool,
+    },
 }
 
 impl OutputFormatArg {
     pub(crate) fn parse(value: &str) -> Result<Self, String> {
-        let mut parts = value.split('+');
-        let name = parts.next().unwrap_or_default();
-        let base = Self::from_str(name, true)?;
-        let mut output = base;
-        for part in parts {
-            let (tag, value) = part.split_once('=').unwrap_or((part, "true"));
-            let enabled = pflag_bool(value).map_err(|err| format!("{tag} {err}"))?;
-            output = match (base, tag) {
-                (Self::Cue, "compact") if enabled => Self::CueCompact,
-                (Self::Json, "compact") if enabled => Self::JsonCompact,
-                (Self::Yaml, "indentSequences") if !enabled => Self::YamlUnindented,
-                (Self::Cue | Self::Json, "compact") | (Self::Yaml, "indentSequences") => base,
-                _ => return Err(format!("field {tag:?} not allowed for encoding {name:?}")),
-            };
+        let mut form = None;
+        let mut encoding = None;
+        let mut compact = None;
+        let mut indent_sequences = None;
+        for part in value.split('+') {
+            if let Some(f) = FileForm::parse(part) {
+                if form.replace(f).is_some() {
+                    return Err("invalid tag combination".into());
+                }
+            } else if let Ok(e) = Self::from_str(part, true) {
+                if encoding.replace(e).is_some() {
+                    return Err("invalid tag combination".into());
+                }
+            } else {
+                let (tag, raw) = part.split_once('=').unwrap_or((part, "true"));
+                let setting = match tag {
+                    "compact" => &mut compact,
+                    "indentSequences" => &mut indent_sequences,
+                    "xml" | "ini" => return Err(format!("unsupported encoding {tag:?}")),
+                    _ => return Err(format!("unknown filetype {tag}")),
+                };
+                *setting = Some(pflag_bool(raw).map_err(|err| format!("{tag} {err}"))?);
+            }
+        }
+        for (tag, setting, allowed) in [
+            (
+                "compact",
+                compact,
+                matches!(encoding, Some(Self::Cue | Self::Json)),
+            ),
+            (
+                "indentSequences",
+                indent_sequences,
+                encoding == Some(Self::Yaml),
+            ),
+        ] {
+            if setting.is_some() && !allowed {
+                let Some(e) = encoding else {
+                    return Err(format!("tag {tag} is not allowed in this context"));
+                };
+                let name = ExportFormat::from(e).as_str();
+                return Err(format!("field {tag:?} not allowed for encoding {name:?}"));
+            }
+        }
+        let Some(base) = encoding else {
+            return Ok(Self::Qualified {
+                form: form.ok_or_else(|| "no encoding specified".to_string())?,
+                explicit_cue: false,
+                compact: false,
+            });
+        };
+        let output = match base {
+            Self::Cue if compact == Some(true) => Self::CueCompact,
+            Self::Json if compact == Some(true) => Self::JsonCompact,
+            Self::Yaml if indent_sequences == Some(false) => Self::YamlUnindented,
+            _ => base,
+        };
+        if let Some(form) = form
+            && base == Self::Cue
+        {
+            return Ok(Self::Qualified {
+                form,
+                explicit_cue: true,
+                compact: output == Self::CueCompact,
+            });
         }
         Ok(output)
     }
@@ -53,7 +112,9 @@ impl From<OutputFormatArg> for ExportFormat {
     #[inline]
     fn from(arg: OutputFormatArg) -> Self {
         match arg {
-            OutputFormatArg::Cue | OutputFormatArg::CueCompact => ExportFormat::Cue,
+            OutputFormatArg::Cue
+            | OutputFormatArg::CueCompact
+            | OutputFormatArg::Qualified { .. } => ExportFormat::Cue,
             OutputFormatArg::Json | OutputFormatArg::JsonCompact => ExportFormat::Json,
             OutputFormatArg::Yaml | OutputFormatArg::YamlUnindented => ExportFormat::Yaml,
             OutputFormatArg::Toml => ExportFormat::Toml,
@@ -105,6 +166,13 @@ pub(crate) fn normalize_lsp_flags(args: &mut [std::ffi::OsString]) {
 
 pub(crate) fn clap_error(err: clap::Error) -> (i32, String) {
     use clap::error::{ContextKind, ContextValue, ErrorKind};
+    if err.kind() == ErrorKind::ValueValidation
+        && let Some(ContextValue::String(arg)) = err.get(ContextKind::InvalidArg)
+        && arg.starts_with("--out ")
+        && let Some(reason) = std::error::Error::source(&err)
+    {
+        return (1, format!("{reason}\n"));
+    }
     if err.kind() == ErrorKind::UnknownArgument
         && let Some(ContextValue::String(arg)) = err.get(ContextKind::InvalidArg)
         && let Some(short) = arg.strip_prefix('-').filter(|v| v.len() == 1 && *v != "-")
@@ -847,7 +915,14 @@ impl ExportArgs {
     /// Returns the resolved output format (`json` by default).
     #[inline]
     pub fn output_format(&self) -> ExportFormat {
-        self.out.map_or(ExportFormat::Json, ExportFormat::from)
+        match self.out {
+            None
+            | Some(OutputFormatArg::Qualified {
+                explicit_cue: false,
+                ..
+            }) => ExportFormat::Json,
+            Some(out) => ExportFormat::from(out),
+        }
     }
 
     /// Returns whether `--escape` is enabled.

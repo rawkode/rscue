@@ -27,14 +27,15 @@ impl CliCommand for TrimCommand {
 
     fn execute(&self, ctx: &mut CliContext<'_>) -> Result<i32, CliError> {
         let args = &self.0;
+        let (targets, input_forms) =
+            crate::target::checked_inputs(&ctx.work_dir, &args.inputs, &rscue_core::OsFileSystem)?;
         let options = EvalOptions {
+            input_forms,
             all_definitions: true,
             check_unused: true,
             fallback_language_version: args.language_version.clone(),
             ..Default::default()
         };
-        let targets =
-            crate::target::checked_inputs(&ctx.work_dir, &args.inputs, &rscue_core::OsFileSystem)?;
         if !targets.data_files.is_empty() {
             return Err(plain("trim requires CUE source files"));
         }

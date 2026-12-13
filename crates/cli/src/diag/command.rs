@@ -48,6 +48,9 @@ impl DiagnosticRenderer for CommandRenderer<'_> {
         source_map: &dyn DynSourceMap,
         out: &mut dyn fmt::Write,
     ) -> fmt::Result {
+        if diag.code.as_deref() == Some(super::COMMAND_MESSAGE) {
+            return writeln!(out, "{}", diag.message);
+        }
         if diag.code.as_deref() == Some(super::CHOICE_HEADER) {
             return writeln!(out, "{}:", diag.message);
         }

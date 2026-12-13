@@ -12,7 +12,9 @@ use rscue_parser::format::{Options, format_source};
 use super::mod_common::plain;
 use super::schema;
 use super::sources::{Sources, write_output};
-use crate::args::{DefArgs, OutputFormatArg};
+use crate::args::{DefArgs, ExportArgs, OutputFormatArg};
+use super::render::{OutputMode,output_target};
+use super::export::ExportCommand;
 use crate::diag::collect_value_diagnostics;
 use crate::error::CliError;
 use crate::target::{
@@ -44,7 +46,34 @@ impl CliCommand for DefCommand {
         let encoding = if format.starts_with("jsonschema") || format.starts_with("openapi") {
             None
         } else {
-            Some(OutputFormatArg::parse(format).map_err(plain)?)
+            let target = output_target(
+                Some(OutputFormatArg::parse(format).map_err(plain)?),
+                outfile,
+                OutputMode::Def,
+            )?;
+            if target.graph {
+                // Graph output resolves references and omits definitions.
+                // Share the concrete pipeline, including selection and placement.
+                return ExportCommand::new(
+                    ExportArgs {
+                        out: Some(target.encoding),
+                        outfile: target.path.map(Path::to_owned),
+                        inputs: args.inputs.clone(),
+                        placement: data.placement.clone(),
+                        schemas: data.schemas.clone(),
+                        expressions: args.expressions.clone(),
+                        inject: args.inject.clone(),
+                        inject_vars: args.inject_vars,
+                        package: data.package.clone(),
+                        force: data.force,
+                        language_version: data.language_version.clone(),
+                        ..Default::default()
+                    },
+                    false,
+                )
+                .execute(ctx);
+            }
+            Some(target.encoding)
         };
         let format = encoding
             .map(|e| ExportFormat::from(e).as_str())
@@ -62,7 +91,9 @@ impl CliCommand for DefCommand {
             write_output(ctx, outfile, data.force, prepare(text)?.as_bytes())?;
             return Ok(0);
         }
+        let (classified, input_forms) = checked_inputs(&ctx.work_dir, &args.inputs, &OsFileSystem)?;
         let opts = EvalOptions {
+            input_forms,
             tags: args.inject.iter().map(|s| TagBinding::parse(s)).collect(),
             inject_vars: args.inject_vars,
             check_unused: true,
@@ -76,7 +107,6 @@ impl CliCommand for DefCommand {
             write_output(ctx, outfile, data.force, prepare(result)?.as_bytes())?;
             return Ok(0);
         }
-        let classified = checked_inputs(&ctx.work_dir, &args.inputs, &OsFileSystem)?;
         let mut output = Vec::new();
         let place_data = !classified.data_files.is_empty()
             && (data.placement.list || !data.placement.paths.is_empty() || args.inline_imports);

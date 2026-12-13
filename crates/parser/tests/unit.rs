@@ -1087,3 +1087,38 @@ fn standalone_attributes_belong_to_the_value_except_file_directives() {
         assert_eq!(attrs, values, "{source}");
     }
 }
+
+#[test]
+fn file_forms_validate_syntax_before_evaluation() {
+    use rscue_parser::FileForm::{Dag, Data, Graph, Schema};
+    for (src, reason, restricted) in [
+        ("x: 1\ny: x", "references", &[Data][..]),
+        ("x: 1 + 2", "expressions", &[Data, Graph, Dag]),
+        ("#X: 1", "definitions", &[Data, Graph, Dag]),
+        ("x: [1, ...int]", "ellipsis", &[Data, Graph, Dag]),
+        ("x: {v: >=2}", "constraints", &[Data, Graph, Dag]),
+        ("x: -2.4\ny: [true, null, \"text\"]", "", &[]),
+    ] {
+        let mut diags = VecDiagnosticSink::new();
+        let (file, arena) = parse_file(FileId::new(0), src, &mut diags);
+        assert!(!diags.has_errors(), "{src}: {:?}", diags.diagnostics());
+        for form in [Data, Graph, Dag, Schema] {
+            let mut issues = VecDiagnosticSink::new();
+            form.validate(&file, &arena, &mut issues);
+            if restricted.contains(&form) {
+                assert_eq!(
+                    issues.diagnostics().len(),
+                    1,
+                    "{src}: {:?}",
+                    issues.diagnostics()
+                );
+                assert_eq!(
+                    issues.diagnostics()[0].message,
+                    format!("{reason} not allowed in {} mode", form.name())
+                );
+            } else {
+                assert!(!issues.has_errors(), "{src}: {:?}", issues.diagnostics());
+            }
+        }
+    }
+}

@@ -1,4 +1,5 @@
 mod cue;
+mod preview;
 
 use std::path::Path;
 
@@ -18,35 +19,93 @@ use crate::error::CliError;
 use crate::target::EvalBatch;
 use crate::traits::CliContext;
 
-/// An explicit encoding takes precedence over a suffix. An unqualified
-/// stdout target uses the command default.
+#[derive(Clone, Copy)]
+pub(super) enum OutputMode {
+    Eval,
+    Export,
+    Def,
+}
+
+pub(super) struct OutputTarget<'a> {
+    pub encoding: OutputFormatArg,
+    pub path: Option<&'a Path>,
+    pub graph: bool,
+}
+
+/// Resolve the encoding before checking the form. For example, `data:`
+/// selects neither JSON nor CUE by itself, so the extension still matters.
 pub(super) fn output_target(
     requested: Option<OutputFormatArg>,
     path: Option<&Path>,
-    default: OutputFormatArg,
-) -> Result<(OutputFormatArg, Option<&Path>), CliError> {
-    if let Some((encoding, name)) = path.and_then(Path::to_str).and_then(|p| p.split_once(':'))
+    mode: OutputMode,
+) -> Result<OutputTarget<'_>, CliError> {
+    use rscue_parser::FileForm;
+    use OutputFormatArg as F;
+    let (requested,path)=if requested.is_none()
+        && let Some((encoding, name)) = path.and_then(Path::to_str).and_then(|p| p.split_once(':'))
         && encoding.len() > 1
         && !encoding.contains(['/', '\\'])
     {
-        let format = OutputFormatArg::parse(encoding).map_err(plain)?;
-        return Ok((format, Some(Path::new(name))));
-    }
-    if let Some(format) = requested {
-        return Ok((format, path));
-    }
-    let Some(name) = path.filter(|p| *p != Path::new("-")) else {
-        return Ok((default, path));
+        (
+            Some(F::parse(encoding).map_err(plain)?),
+            Some(Path::new(name)),
+        )
+    } else {
+        (requested, path)
     };
-    let Some(ext) = name.extension().and_then(|ext| ext.to_str()) else {
-        return Err(plain(format!(
-            "no encoding specified for file {:?}",
-            name.as_os_str()
-        )));
+    let mut form = None;
+    let explicit = match requested {
+        Some(F::Qualified {
+            form: f,
+            explicit_cue,
+            compact,
+        }) => {
+            form = Some(f);
+            explicit_cue.then_some(if compact { F::CueCompact } else { F::Cue })
+        }
+        other => other,
     };
-    let format = OutputFormatArg::parse(ext)
-        .map_err(|_| plain(format!("unknown file extension .{ext}")))?;
-    Ok((format, path))
+    let encoding = if let Some(format) = explicit {
+        format
+    } else if let Some(name) = path.filter(|p| *p != Path::new("-")) {
+        let Some(ext) = name.extension().and_then(|ext| ext.to_str()) else {
+            return Err(plain(format!(
+                "no encoding specified for file {:?}",
+                name.as_os_str()
+            )));
+        };
+        <F as clap::ValueEnum>::from_str(ext, true)
+            .map_err(|_| plain(format!("unknown file extension .{ext}")))?
+    } else if matches!(mode, OutputMode::Export) {
+        F::Json
+    } else {
+        F::Cue
+    };
+    let mut graph = false;
+    if matches!(encoding, F::Cue | F::CueCompact)
+        && let Some(form) = form
+    {
+        match (mode, form) {
+            (OutputMode::Export, FileForm::Data) | (OutputMode::Def, FileForm::Schema) => {}
+            (OutputMode::Def, FileForm::Graph) => graph = true,
+            _ => {
+                let command = match mode {
+                    OutputMode::Eval => "eval",
+                    OutputMode::Export => "export",
+                    OutputMode::Def => "def",
+                };
+                return Err(plain(format!(
+                    r#"form "{}" is not supported for encoding "cue" in {command} mode"#,
+                    form.name()
+                )));
+            }
+        }
+    }
+    Ok(OutputTarget {
+        encoding,
+        path,
+        graph,
+    })
 }
 
 pub(super) fn exporter(encoding: OutputFormatArg) -> AnyExporter {
@@ -147,7 +206,25 @@ pub(super) fn render_batch(
             }
             Ok(bytes) => bytes,
             Err(err) => {
-                errors.push(export_error_to_diagnostic(&err));
+                errors.push(match err {
+                    ExportError::InvalidTextType { actual, .. } => preview::invalid_type(
+                        &batch.items[index].1,
+                        actual,
+                        "string",
+                        &batch.source_map,
+                    ),
+                    ExportError::UnsupportedValue {
+                        format: ExportFormat::Binary,
+                        kind,
+                        ..
+                    } => preview::invalid_type(
+                        &batch.items[index].1,
+                        kind,
+                        "(string|bytes)",
+                        &batch.source_map,
+                    ),
+                    _ => export_error_to_diagnostic(&err),
+                });
                 if plan.evaluate_all || all_errors {
                     continue;
                 }

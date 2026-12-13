@@ -547,6 +547,7 @@ fn evaluate_inputs<F: FileSystem>(
     let mut loader_diags = VecDiagnosticSink::new();
     let mut options = req.eval_options.clone();
     options.load_options.use_working_module = true;
+    options.input_forms.extend(plan.forms);
     let mut base_loaded = if classified.cue_targets.is_empty() {
         loader.validate_working_module(&ctx.work_dir)
             .map_err(|err| CliError::Plain(err.to_string()))?;

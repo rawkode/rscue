@@ -3,8 +3,8 @@
 use rscue_evaluator::{EvalOptions, TagBinding};
 use rscue_export::{AnyExporter, CueExporter, CueOptions, ExportFormat};
 
-use super::render::{BatchRenderPlan, output_target, render_batch};
-use crate::args::{EvalArgs, OutputFormatArg};
+use super::render::{BatchRenderPlan, OutputMode, OutputTarget, output_target, render_batch};
+use crate::args::EvalArgs;
 use crate::error::CliError;
 use crate::target::{EvalRequest, evaluate_command};
 use crate::traits::{CliCommand, CliContext, ExecutionMode};
@@ -36,10 +36,14 @@ impl CliCommand for EvalCommand {
         ctx: &mut CliContext<'_>,
         mode: ExecutionMode,
     ) -> Result<i32, CliError> {
-        let (encoding, outfile) = output_target(
+        let OutputTarget {
+            encoding,
+            path: outfile,
+            ..
+        } = output_target(
             self.args.out,
             self.args.outfile.as_deref(),
-            OutputFormatArg::Cue,
+            OutputMode::Eval,
         )?;
         let format = ExportFormat::from(encoding);
         let require_concrete = self.args.is_concrete() || format.requires_concrete();

@@ -110,6 +110,9 @@ pub struct EvalOptions {
     pub fallback_language_version: Option<String>,
     /// Underlying loader options (`build`, `cache_roots`, `parallel`, etc.).
     pub load_options: LoadOptions,
+    /// Per-file syntax restrictions keyed by loaded source path. The default
+    /// is the full CUE language. These apply before HIR lowering.
+    pub input_forms: std::collections::BTreeMap<PathBuf, rscue_parser::FileForm>,
     /// Skip freeing evaluator arenas after evaluation. Intended for short-lived processes
     /// (the CLI), where the OS reclaims memory at exit far faster than recursive drops.
     pub skip_teardown: bool,
@@ -566,6 +569,22 @@ impl CueEvaluator {
             for (fid, config) in unique_file_ids {
                 let src = source_map.get_file(fid).map(|sf| sf.source()).unwrap_or("");
                 parsed_files_by_id.insert(fid, parse_file_with_config(fid, src, config, diags));
+            }
+        }
+
+        if !options.input_forms.is_empty() {
+            let mut checked = FxHashSet::default();
+            for file in loaded
+                .roots
+                .iter()
+                .flat_map(|&idx| &loaded.packages[idx].files)
+            {
+                if let Some(&form) = options.input_forms.get(&file.path)
+                    && checked.insert(file.file_id)
+                    && let Some((ast, arena)) = parsed_files_by_id.get(&file.file_id)
+                {
+                    form.validate(ast, arena, diags);
+                }
             }
         }
 

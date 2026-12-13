@@ -253,6 +253,7 @@ pub fn bottom_info_to_diagnostic(path: &str, info: &BottomInfo<'_>) -> Diagnosti
 
 /// An empty choice has no single primary location. Its branches carry the
 /// actual source spans. Keep the header separate from the field diagnostics.
+pub(crate) const COMMAND_MESSAGE: &str = "CLI_MESSAGE";
 const CHOICE_HEADER: &str = "EVAL_EMPTY_DISJUNCTION";
 
 fn collect_failure(path: &str, info: &BottomInfo<'_>, errors: &mut Vec<Diagnostic>) {

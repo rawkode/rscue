@@ -23,6 +23,8 @@ workspace crates at the same version when migrating. See the checklist below.
 - Use [file embeds and build variables](cli.md#read-configuration-files-and-build-variables)
   through the same filesystem used for loading. `def` inlines embedded
   data and can keep named schema references when unifying data files.
+  Use [file qualifiers](cli.md#restrict-input-and-output-forms) to enforce
+  input restrictions before evaluation and select an output form.
   `export --out cue` preserves leading field documentation.
   [Tagged YAML](cli.md#export-tagged-yaml) uses `@yaml(,tag="!Name")`
   on fields or values in the CLI and `encoding/yaml`.
@@ -59,7 +61,10 @@ overwrites. Use `-f` with `eval` or `export` when replacing existing output.
    the module at the target. Set `ParserConfig::allow_list_newlines` to
    `false` for pre-v0.17 syntax when using the parser directly.
    Use `eval_loaded_with_fs` to retain the filesystem used for package
-   loading and embeds.
+   loading and embeds. Populate `EvalOptions::input_forms` with normalized
+   loaded paths and `rscue_parser::FileForm` to restrict CUE input syntax.
+   CLI users matching `OutputFormatArg` should handle `Qualified` as well
+   as the individual encodings.
 3. For batches, use `CueEvaluator::compile_schema`, inspect diagnostics,
    then call `CompiledSchema::with_session` and `SchemaSession::validate`.
    [Session tests](../crates/cli/tests/session.rs) include examples.
