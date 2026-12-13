@@ -2865,9 +2865,13 @@ where
         } else {
             &[lhs, rhs]
         };
+        let has_schema = operands.len() > 1
+            && operands
+                .iter()
+                .any(|&id| crate::engine::is_definition_reference(id, state.hir));
         if operands.iter().all(|&operand| {
             crate::engine::try_collect_struct_recipes(
-                false,
+                has_schema,
                 operand,
                 env,
                 close_mode,

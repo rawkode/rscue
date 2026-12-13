@@ -1272,3 +1272,37 @@ fn delayed_fields_keep_the_position_of_the_iteration_that_produced_them() {
         r#"{"web_inputs":0,"web_touched":1,"docs_inputs":0}"#
     );
 }
+
+#[test]
+fn a_result_definition_can_receive_a_projected_literal_in_either_order() {
+    let input = r#"
+        #F: {in!: int, out: {_x: in}}
+        #Result: {_x?: int, result: *(_x + 10) | -1}
+        _inst: #F & {in: 2}
+    "#;
+    for expr in [
+        "(#F & {in:2}).out & #Result",
+        "#Result & (#F & {in:2}).out",
+        "_inst.out & #Result",
+        "#Result & _inst.out",
+    ] {
+        assert_eq!(
+            export(&format!("{input}\nv: {expr}")),
+            json!({"v":{"result":12}}),
+            "{expr}"
+        );
+        assert!(
+            evaluate(&format!("{input}\nv: {expr} & {{typo:1}}")).has_errors(),
+            "{expr}"
+        );
+    }
+    for explicit in ["#Inner", "close({_x: in})"] {
+        let input = input.replace("out: {_x: in}", &format!("out: {explicit}"));
+        assert!(
+            evaluate(&format!(
+                "{input}\n#Inner: {{_x: 2}}\nv: _inst.out & #Result"
+            ))
+            .has_errors()
+        );
+    }
+}

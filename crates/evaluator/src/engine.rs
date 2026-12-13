@@ -1223,6 +1223,14 @@ fn contains_cycle_bottom(val: &VertexValue, arena: &EvalArena, depth: u8) -> boo
     }
 }
 
+pub(crate) fn is_definition_reference(id: HirExprId, hir: &HirArena) -> bool {
+    matches!(
+        hir.expr(id),
+        HirExpr::Ref {reference: ResolvedRef::Field {label, ..}, ..}
+        | HirExpr::Selector {label, ..} if label.is_definition()
+    )
+}
+
 fn is_pure_def_leaf_expr(eid: HirExprId, hir: &HirArena) -> bool {
     match hir.expr(eid) {
         HirExpr::Ref {
@@ -3124,10 +3132,13 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
         }
     }
     let conjuncts = flat_conjuncts;
-    // An enclosing definition may supply the field schema independently
-    // of the projected value that fills it.
-    let has_schema =
-        conjuncts.len() > 1 && conjuncts.iter().any(|c| c.close_mode.is_inherited_closed());
+    // An enclosing definition or a sibling definition operand supplies
+    // an independent schema for the projected value. This includes imported
+    // definitions such as (dep.#F & {in: 1}).out & dep.#Result.
+    let has_schema = conjuncts.len() > 1 && conjuncts.iter().any(|c| {
+        c.close_mode.is_inherited_closed()
+            || matches!(c.source, ConjunctSource::Expr(id) if is_definition_reference(id, state.hir))
+    });
     // A spread and a literal declared at the same field of one
     // definition contribute to the same closed set. Keep independent
     // enclosing definitions separate.
@@ -3827,7 +3838,7 @@ where
                 return true;
             }
             let ok_l = try_collect_struct_recipes(
-                false,
+                refinement || is_definition_reference(rhs, state.hir),
                 lhs,
                 env,
                 close_mode,
@@ -3861,7 +3872,7 @@ where
                 }
             }
             let ok_r = try_collect_struct_recipes(
-                false,
+                refinement || is_definition_reference(lhs, state.hir),
                 rhs,
                 env,
                 close_mode,
