@@ -188,6 +188,11 @@ candidate. See [README.md](README.md#performance) for current comparisons.
   - `workflow_dispatch`: `dry_run: true` (default) runs `verify` (`cargo clippy`, `cargo test --workspace`, `cargo publish --workspace --dry-run --locked`) without uploading.
 - **Versioning policy**: `0.<cue-minor>.<rscue-patch>` tracks CUE's minor language line (`0.18.x` tracks CUE `v0.18`). Patch releases (`0.18.1`, `0.18.2`, ...) increment monotonically for both `rscue` fixes and upstream CUE `v0.18.y` parity updates (updating `LANGUAGE_VERSION` in [`crates/loader/src/cueversion.rs`](crates/loader/src/cueversion.rs) when targeting a new upstream patch), and minor bumps (`0.19.0`) align with targeting CUE `v0.19`.
 - **Version bumps**: update `[workspace.package].version` and all 7 internal entries under `[workspace.dependencies]` in root `Cargo.toml`, refresh `Cargo.lock` (`cargo check --workspace`), and validate with `cargo publish --workspace --dry-run --locked -j 1`.
+- **Repeated dry runs** can reuse an older unpacked dependency from Cargo's
+  temporary registry if its version stayed the same. If a packaged crate
+  reports a missing item that exists in the checkout, use a fresh target
+  directory to verify the new archives together. On Linux or macOS, run
+  `CARGO_TARGET_DIR="$(mktemp -d)" cargo publish --workspace --dry-run --locked -j 1`.
 - **OIDC Trusted Publishing**:
   1. Initial `0.18.0` crates (aligned with targeted CUE `v0.18.0`) must be published once locally (`cargo publish --workspace --locked`) so crates.io entries exist.
   2. Configure Trusted Publishing on each of the 8 crates on crates.io (`rawkode/rscue`, workflow `publish.yml`, environment `crates-io`) and create GitHub environment `crates-io`.
