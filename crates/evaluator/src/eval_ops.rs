@@ -3903,6 +3903,41 @@ where
     Ok(yields)
 }
 
+// Only postpone a comprehension when its input can still acquire a
+// suitable type. For example, no refinement of `int` can produce a list.
+#[derive(Clone, Copy)]
+enum ClauseInput {
+    Iteration,
+    Condition,
+}
+
+impl ClauseInput {
+    fn unresolved(self, value: &VertexValue) -> bool {
+        use crate::lattice::{BoundDomain, bound_domain};
+        use rscue_core::ValueKind;
+
+        let condition = matches!(self, Self::Condition);
+        match value {
+            VertexValue::Top | VertexValue::Disjunction(_) | VertexValue::Builtin(_) => true,
+            VertexValue::Bool(None) => condition,
+            VertexValue::Bound(bound) => bound.constraints.iter().all(|c| match bound_domain(c) {
+                BoundDomain::Any => true,
+                BoundDomain::Bool => condition,
+                _ => false,
+            }),
+            VertexValue::Validator(checks) => {
+                checks.iter().all(|check| match check.expected_kind() {
+                    ValueKind::Top | ValueKind::Validator => true,
+                    ValueKind::Bool => condition,
+                    ValueKind::List | ValueKind::Struct => !condition,
+                    _ => false,
+                })
+            }
+            _ => false,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn expand_clauses_rec<R, B, C, CD, DR>(
     clauses: &[rscue_hir::HirClauseId],
@@ -4065,16 +4100,26 @@ where
                     }
                     Ok(())
                 }
-                other if is_incomplete_value(&other) => Err(BottomPayload::new(
+                other if ClauseInput::Iteration.unresolved(&other) => Err(BottomPayload::new(
                     BottomKind::Incomplete,
                     "incomplete source in for clause",
                     span,
                 )),
-                other => Err(BottomPayload::new(
-                    BottomKind::EvalError,
-                    format!("cannot iterate over {} in for clause", kind_label(&other)),
-                    span,
-                )),
+                other => {
+                    let location = state.hir.expr(source).span();
+                    let name = state
+                        .sources
+                        .and_then(|map| map.dyn_slice(location))
+                        .unwrap_or("value");
+                    Err(BottomPayload::new(
+                        BottomKind::EvalError,
+                        format!(
+                            "cannot range over {name} (found {}, want list or struct)",
+                            kind_label(&other)
+                        ),
+                        location,
+                    ))
+                }
             }
         }
         HirClause::If { cond, span } => {
@@ -4116,7 +4161,7 @@ where
                     }
                     Err(b)
                 }
-                other if is_incomplete_value(&other) => Err(BottomPayload::new(
+                other if ClauseInput::Condition.unresolved(&other) => Err(BottomPayload::new(
                     BottomKind::Incomplete,
                     "incomplete condition in if clause",
                     span,

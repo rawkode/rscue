@@ -647,3 +647,34 @@ fn missing_selectors_wait_for_incomplete_comprehensions_in_closed_structs() {
         assert_eq!(export(&input.replace("FLAG", "true"))["result"], 1);
     }
 }
+
+#[test]
+fn comprehension_clauses_reject_incompatible_types_before_becoming_concrete() {
+    for input in ["int", "number", ">0", "string", "bytes", "!=2", "*int | {}"] {
+        for body in [
+            "for x in a {v: x}",
+            "out: [for x in a {x}]",
+            "if a {ok: true}",
+            "out: [if a {1}]",
+        ] {
+            let source = format!("a: {input}\n{body}");
+            let result = evaluate(&source);
+            let errors = result.value.collect_errors();
+            assert!(
+                errors
+                    .iter()
+                    .any(|e| e.kind == rscue_core::BottomKind::EvalError),
+                "{source} {errors:?}"
+            );
+        }
+    }
+    for source in [
+        "a: bool, if a {x: 1}",
+        "a: _, out: [for v in a {v}]",
+        "a: !=null, if a {x: 1}",
+        "a: int | {}, for x in a {v: x}",
+    ] {
+        assert!(!evaluate(source).has_errors(), "{source}");
+    }
+    assert!(evaluate("a: bool, for x in a {v: x}").has_errors());
+}
