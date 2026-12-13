@@ -4558,6 +4558,25 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                             },
                             state.arena.env(emb.env).closed_group.or(Some(emb.env)),
                         ),
+                        // A closed parent owns the fields of an embedded
+                        // ordinary selection. Its children still inherit the
+                        // parent boundary. A definition or explicit close
+                        // keeps its independent closed set.
+                        (
+                            true,
+                            CloseMode::InheritedClosed {
+                                allow_embedding_siblings,
+                            },
+                        ) if emb.owner_cs.is_some()
+                            && matches!(state.hir.expr(emb.expr), HirExpr::Selector { label, .. } if !label.is_definition()) =>
+                        {
+                            (
+                                CloseMode::InheritedChildren {
+                                    allow_embedding_siblings,
+                                },
+                                state.arena.env(emb.env).closed_group,
+                            )
+                        }
                         // Before explicitopen, a definition embedded into a closed
                         // literal contributed fields to that literal's closed set.
                         // Its own set must not exclude fields introduced by another
@@ -4750,7 +4769,21 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
             );
             let emb_val = state.arena.vertex(emb_vid).value.clone();
             match emb_val {
-                VertexValue::Struct(sdata) => {
+                VertexValue::Struct(mut sdata) => {
+                    // Indexed and per-iteration selections keep their original
+                    // lexical environment. Inherit closedness on a private copy
+                    // of their child declarations, leaving the source open.
+                    if emb.owner_cs.is_some()
+                        && emb.close_mode.is_closed()
+                        && (selected_iteration_value
+                            || matches!(state.hir.expr(emb.expr), HirExpr::Index { .. }))
+                    {
+                        inherit_selected_children(
+                            Arc::make_mut(&mut sdata),
+                            emb.close_mode.child_mode(),
+                            &mut state.arena,
+                        );
+                    }
                     let allow_sib = current_allow_siblings(emb.env, state);
                     let added_fields: SmallVec<[LabelId; 8]> = sdata
                         .fields
@@ -4797,6 +4830,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                         let mut cur_ocs = emb.owner_cs;
                         while let Some(ocs) = cur_ocs {
                             if let Some(owner) = s.closed_sets.get_mut(ocs) {
+                                owner.is_open |= sdata.has_ellipsis;
                                 for &lbl in &added_fields {
                                     if !owner.allowed_fields.contains(&lbl) {
                                         owner.allowed_fields.push(lbl);
@@ -6467,6 +6501,30 @@ fn absorb_comprehension_yields<R, B, C, CD, DR>(
                 }
             }
         }
+    }
+}
+
+fn inherit_selected_children(st: &mut StructData, mode: CloseMode, arena: &mut EvalArena) {
+    for field in &mut st.fields {
+        if !field.label.is_regular() {
+            continue;
+        }
+        let source = arena.vertex(field.value);
+        if !source
+            .conjuncts
+            .iter()
+            .any(|c| c.close_mode == CloseMode::Open)
+        {
+            continue;
+        }
+        let mut child = source.clone();
+        child.reset_unstarted();
+        for conjunct in &mut child.conjuncts {
+            if conjunct.close_mode == CloseMode::Open {
+                conjunct.close_mode = mode;
+            }
+        }
+        field.value = arena.alloc_vertex(child);
     }
 }
 

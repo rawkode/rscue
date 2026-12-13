@@ -498,3 +498,24 @@ fn lists_embedded_beside_definitions_materialize_lazy_elements() {
         json!(["x", "y"])
     );
 }
+
+#[test]
+fn embedded_selections_close_only_their_inherited_children() {
+    for selected in ["src.entry", "src[\"entry\"]", "for _ in [1] {src.entry}"] {
+        let base = format!(
+            "src: entry: x: {{a: 1}}\n#S: {{env: \"dev\", {selected}}}\ncopy: src.entry & {{x: b: 2}}\n"
+        );
+        let value = export(&format!("{base}out: #S"));
+        assert_eq!(value["copy"]["x"], json!({"a":1, "b":2}));
+        assert_eq!(value["out"], json!({"env":"dev", "x":{"a":1}}));
+        for extra in ["other: 1", "x: b: 2"] {
+            let input = format!("{base}out: #S & {{{extra}}}");
+            assert!(evaluate(&input).has_errors(), "{input}");
+        }
+        let opened = base.replace("entry: x: {a: 1}", "entry: {x: {a: 1}, ...}");
+        assert_eq!(
+            export(&format!("{opened}out: #S & {{other: 1}}"))["out"]["other"],
+            1
+        );
+    }
+}
