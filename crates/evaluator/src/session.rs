@@ -353,6 +353,30 @@ impl CueEvaluator {
         )
     }
 
+    /// Parse and compile a loaded package graph without evaluating its values.
+    /// Uses the same per-module dialect, tag bindings, embeds, built-ins and
+    /// unused binding checks as evaluation, including for multiple roots.
+    pub fn check_loaded(
+        &self,
+        loaded: &LoadResult,
+        source_map: &mut InMemorySourceMap,
+        diags: &mut VecDiagnosticSink,
+        fs: &impl FileSystem,
+        options: &EvalOptions,
+    ) -> Result<(), EvalError> {
+        let linked = builtins::link(loaded, source_map);
+        self.prepare(
+            &linked,
+            source_map,
+            diags,
+            fs,
+            options,
+            options.expression.as_slice(),
+            &linked.roots,
+        )?;
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn prepare(
         &self,

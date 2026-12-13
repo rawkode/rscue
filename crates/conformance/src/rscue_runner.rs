@@ -5,15 +5,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use rscue_core::diag::{Diagnostic, Severity};
-use rscue_core::vfs::MemoryFileSystem;
-use rscue_core::{InMemorySourceMap, PkgId, SourceFile, SourceMap, VecDiagnosticSink};
+use rscue_core::vfs::{FileSystem, MemoryFileSystem, OsFileSystem};
+use rscue_core::{DiagnosticSink, InMemorySourceMap, VecDiagnosticSink};
 use rscue_evaluator::{CueEvaluator, EvalOptions};
 use rscue_export::{
     CueExporter, CueOptions, Exporter, JsonExporter, JsonOptions, TextExporter, YamlExporter,
 };
-use rscue_hir::{Compiler, CueCompiler, HirArena, ParsedFile};
 use rscue_loader::{CuePackageLoader, DefaultCueLoader, PackageLoader};
-use rscue_parser::parse_file;
 
 use crate::cli_runner::run_cli_case;
 use crate::runner::{
@@ -145,6 +143,7 @@ impl RscueEvalRunner {
     fn run_parse_only(
         &self,
         mut loader: impl PackageLoader,
+        fs: &impl FileSystem,
         work_dir: &Path,
         targets: &[&str],
         opts: &EvalOptions,
@@ -152,88 +151,45 @@ impl RscueEvalRunner {
         let t0 = Instant::now();
         let mut source_map = InMemorySourceMap::new();
         let mut diags = VecDiagnosticSink::new();
-        let res = loader.load_args(
+        match loader.load_args(
             work_dir,
             targets,
-            &opts.load_options,
+            &opts.effective_load_options(),
             &mut source_map,
             &mut diags,
-        );
-        finish_parse_only(res, &source_map, diags, t0.elapsed().as_secs_f64() * 1000.0)
-    }
-}
-
-fn finish_parse_only(
-    load_res: Result<rscue_loader::LoadResult, rscue_loader::LoaderError>,
-    source_map: &InMemorySourceMap,
-    mut diags: VecDiagnosticSink,
-    _load_ms: f64,
-) -> CaseOutcome {
-    let t0 = Instant::now();
-    let loaded = match load_res {
-        Ok(l) => l,
-        Err(e) => {
-            let diag = e.to_diagnostic();
-            return CaseOutcome {
+        ) {
+            Ok(loaded) => {
+                if let Err(e) =
+                    self.evaluator
+                        .check_loaded(&loaded, &mut source_map, &mut diags, fs, opts)
+                {
+                    diags.emit(e.to_diagnostic());
+                }
+            }
+            Err(e) => diags.emit(e.to_diagnostic()),
+        }
+        let diagnostics = diags.into_diagnostics();
+        let has_err = diagnostics.iter().any(|d| d.severity == Severity::Error);
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        if has_err {
+            let summary = diagnostics
+                .iter()
+                .find(|d| d.severity == Severity::Error)
+                .map(|d| d.message.clone())
+                .unwrap_or_else(|| "parse/compile error".to_string());
+            CaseOutcome {
                 passed: false,
                 skipped: false,
                 exit_code: 1,
                 stdout: String::new(),
-                stderr: e.to_string(),
-                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
-                diagnostics: vec![diag],
-                failure_reason: Some(e.to_string()),
-            };
+                stderr: summary.clone(),
+                elapsed_ms,
+                diagnostics,
+                failure_reason: Some(summary),
+            }
+        } else {
+            CaseOutcome::ok(String::new(), elapsed_ms)
         }
-    };
-
-    let mut parsed_files = Vec::new();
-    for pkg in &loaded.packages {
-        for lf in &pkg.files {
-            let src = source_map
-                .get_file(lf.file_id)
-                .map(|sf| sf.source())
-                .unwrap_or("");
-            let (file, arena) = parse_file(lf.file_id, src, &mut diags);
-            parsed_files.push((file, arena));
-        }
-    }
-
-    let mut hir = HirArena::new();
-    let mut compiler = CueCompiler::new();
-    let mut idx_cursor = 0usize;
-    for (pidx, pkg) in loaded.packages.iter().enumerate() {
-        let count = pkg.files.len();
-        let slice = &parsed_files[idx_cursor..idx_cursor + count];
-        idx_cursor += count;
-        let pfs: Vec<ParsedFile<'_>> = slice
-            .iter()
-            .map(|(f, a)| ParsedFile::new(f, a))
-            .collect();
-        let _ = compiler.compile_package(&pfs, PkgId::new(pidx as u32), &mut hir, &mut diags);
-    }
-
-    let diagnostics = diags.into_diagnostics();
-    let has_err = diagnostics.iter().any(|d| d.severity == Severity::Error);
-    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-    if has_err {
-        let summary = diagnostics
-            .iter()
-            .find(|d| d.severity == Severity::Error)
-            .map(|d| d.message.clone())
-            .unwrap_or_else(|| "parse/compile error".to_string());
-        CaseOutcome {
-            passed: false,
-            skipped: false,
-            exit_code: 1,
-            stdout: String::new(),
-            stderr: summary.clone(),
-            elapsed_ms,
-            diagnostics,
-            failure_reason: Some(summary),
-        }
-    } else {
-        CaseOutcome::ok(String::new(), elapsed_ms)
     }
 }
 
@@ -483,12 +439,19 @@ impl TestCaseRunner for RscueEvalRunner {
         if case.command == CueCommand::Parse {
             return Ok(match files {
                 Some(fs) => self.run_parse_only(
-                    CuePackageLoader::with_offline_fs(fs),
+                    CuePackageLoader::with_offline_fs(&fs),
+                    &fs,
                     work_dir,
                     &targets,
                     &opts,
                 ),
-                None => self.run_parse_only(DefaultCueLoader::default(), work_dir, &targets, &opts),
+                None => self.run_parse_only(
+                    DefaultCueLoader::default(),
+                    &OsFileSystem,
+                    work_dir,
+                    &targets,
+                    &opts,
+                ),
             });
         }
         let t0 = Instant::now();
@@ -608,4 +571,40 @@ pub fn all_baseline_export_cases(report: &crate::BaselineReport) -> Vec<(TestCas
         }
     }
     cases
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::TxtarArchive;
+
+    #[test]
+    fn compile_only_uses_cli_dialect_and_stops_before_unification() {
+        let runner = RscueEvalRunner::new();
+        let compile = |src| {
+            let case = TestCaseInput::txtar(
+                "compile",
+                TxtarArchive::parse(src),
+                "out/compile",
+                CueCommand::Parse,
+            );
+            runner.run_case(&case).unwrap()
+        };
+        let alias = "-- in.cue --\npackage p\njob: X={count: 2, next: X.count + 1}\n";
+        assert!(!compile(alias).passed);
+        let old = format!(
+            "-- cue.mod/module.cue --\nmodule: \"example.org/check@v0\"\nlanguage: version: \"v0.9.0\"\n{alias}"
+        );
+        let legacy = compile(&old);
+        assert!(legacy.passed, "{:?}", legacy.diagnostics);
+
+        let unused = compile("-- in.cue --\nlet x = 1\n");
+        assert!(
+            unused
+                .diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("HIR015"))
+        );
+        assert!(compile("-- in.cue --\nx: 1\nx: 2\n").passed);
+    }
 }

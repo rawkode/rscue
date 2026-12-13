@@ -186,7 +186,17 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
                 CueCommand::Parse,
             );
             let p_diff = oracle.diff_case(&runner, &p_case).expect("diff Parse");
-            Some(p_diff.candidate.passed == p_diff.reference.passed || p_diff.kind == DiffKind::Skipped)
+            // Go's CLI has no separate compile command. This comparison
+            // also counts programs that compile but fail at evaluation.
+            let same_status = p_diff.candidate.passed == p_diff.reference.passed
+                || p_diff.kind == DiffKind::Skipped;
+            if !same_status && verbose {
+                eprintln!(
+                    "    COMPILE DIFF: {rel} (compile={:?}, go eval={:?})",
+                    p_diff.candidate.failure_reason, p_diff.reference.failure_reason,
+                );
+            }
+            Some(same_status)
         } else {
             None
         };
@@ -314,7 +324,7 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
             st.eval_status_match,
             active,
             if *dir == "compile" {
-                format!(", compile_status={}/{}", st.parse_match, st.parse_match + st.parse_mismatch)
+                format!(", compile_vs_go_eval={}/{}", st.parse_match, st.parse_match + st.parse_mismatch)
             } else {
                 String::new()
             }
@@ -346,7 +356,24 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
         let (active, export, eval) = if sum_total == 306 {
             (303, 273, 245)
         } else {
-            (492, 475, 462)
+            // Both differences are tracked by tests for the upstream
+            // TODO expectations. A new mismatch must fail the check even
+            // if one of these has meanwhile disappeared.
+            const UPSTREAM_TODOS: &[&str] = &["cycle/issue2627.txtar", "definitions/dynamic.txtar"];
+            let unexpected: Vec<_> = outcomes
+                .iter()
+                .filter(|(_, name, exp, ..)| {
+                    exp.kind != DiffKind::Skipped
+                        && !exp.matches
+                        && !UPSTREAM_TODOS.contains(&name.as_str())
+                })
+                .map(|(_, name, ..)| name)
+                .collect();
+            assert!(
+                unexpected.is_empty(),
+                "unexpected export differences {unexpected:?}"
+            );
+            (492, 490, 492)
         };
         assert!(sum_active >= active, "missing active Milestone B archives");
         assert!(
