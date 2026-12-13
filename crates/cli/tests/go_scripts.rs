@@ -1,5 +1,4 @@
-//! Runs Go `cue`'s own testscript files for module commands, publishing, mirroring, and registry auth
-//! (`tests/testdata/go_scripts`) against `rscue`.
+//! Runs upstream CUE testscript archives in `tests/testdata/go_scripts` against `rscue`.
 //!
 //! Each `_registry<id>` directory is served by a [`MockRegistry`], with `CUE_REGISTRY<id>`
 //! pointing at it, as Go's `cuetestscript.Setup` does. `memregistry` starts an empty registry
@@ -34,7 +33,24 @@ fn go_mod_scripts() {
 }
 
 fn is_value_script(name: &str) -> bool {
-    name.starts_with("eval_") || name.starts_with("export_") || name.starts_with("vet_")
+    name.starts_with("eval_")
+        || name.starts_with("export_")
+        || name.starts_with("vet_")
+        || matches!(
+            name,
+            "cyclecomp"
+                | "dotfile"
+                | "empty_yaml"
+                | "help_doc"
+                | "hidden"
+                | "json_syntax_error"
+                | "openlists_export"
+                | "vet"
+        )
+        || (name.starts_with("issue")
+            && name != "issue2955" // Authenticated registry
+            && !is_conversion(name)
+            && !is_rewrite(name))
 }
 
 #[test]
@@ -73,7 +89,12 @@ fn go_source_with_toolchain() {
 }
 
 fn is_conversion(name: &str) -> bool {
-    name.starts_with("def_") || name.starts_with("import_") || name == "encoding_toml"
+    name.starts_with("def_")
+        || name.starts_with("import_")
+        || matches!(
+            name,
+            "encoding_toml" | "issue116" | "issue217" | "issue289" | "issue304" | "issue3464"
+        )
 }
 
 #[test]
@@ -84,6 +105,7 @@ fn go_conversion_scripts() {
 fn is_rewrite(name: &str) -> bool {
     name.starts_with("modrename") || name.starts_with("modupgrade") || name.starts_with("fix")
         || name.starts_with("trim")
+        || name == "issue236"
 }
 
 #[test]
