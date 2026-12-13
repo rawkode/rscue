@@ -482,9 +482,12 @@ fn collect_rec<'a>(
                 collect_rec(def, in_exported_data, all_errors, path, visited, out);
             } else if in_exported_data {
                 let p = format_segments(path);
+                let message = constraint_text(val)
+                    .map(|v| format!("incomplete value {v}"))
+                    .unwrap_or_else(|| "incomplete value: disjunction has no unique default".into());
                 out.incomplete_errors.push(Diagnostic::error(
                     Span::dummy(),
-                    format_path_message(&p, "incomplete value: disjunction has no unique default"),
+                    format_path_message(&p, &message),
                 ).with_value_path(&p));
             }
         }
@@ -497,7 +500,7 @@ fn collect_rec<'a>(
                         .validator()
                         .map(|v| v.describe())
                         .unwrap_or_else(|| "validator".to_string()),
-                    ValueKind::Bound => "bound".to_string(),
+                    ValueKind::Bound => constraint_text(val).unwrap_or_else(|| "bound".into()),
                     _ => unreachable!(),
                 };
                 let p = format_segments(path);
@@ -524,6 +527,29 @@ fn collect_rec<'a>(
         }
         _ => {}
     }
+}
+
+// Reuse the CUE writer for escaping, precision and operator precedence.
+// Skip large or multiline values before expanding a whole shared DAG into
+// a diagnostic. Concrete exports can visit many such constraints.
+fn constraint_text(value: &dyn ValueView) -> Option<String> {
+    use rscue_export::{CueExporter, CueOptions, Exporter, FmtFormatWriter};
+
+    struct Line(String);
+    impl fmt::Write for Line {
+        fn write_str(&mut self, text: &str) -> fmt::Result {
+            if self.0.len() + text.len() > 1024 || text.contains('\n') {
+                return Err(fmt::Error);
+            }
+            self.0.push_str(text);
+            Ok(())
+        }
+    }
+    let mut line = Line(String::new());
+    CueExporter::new(CueOptions::eval().with_trailing_newline(false))
+        .export_to(value, &mut FmtFormatWriter(&mut line))
+        .ok()?;
+    Some(line.0)
 }
 
 fn push_incomplete_scalar(
@@ -648,6 +674,27 @@ mod tests {
                 )
             );
         }
+    }
+
+    #[test]
+    fn incomplete_constraint_diagnostics_are_bounded_single_lines() {
+        let choices = |left| MaterializedValue::disjunction(vec![
+            DisjunctionVariant { is_default: false, value: left },
+            DisjunctionVariant { is_default: false, value: MaterializedValue::String(None) },
+        ]);
+        let text = choices(MaterializedValue::string("one"));
+        let errors = collect_value_diagnostics(&text, true);
+        assert_eq!(
+            errors.incomplete_errors[0].message,
+            "incomplete value \"one\" | string"
+        );
+        let large = choices(MaterializedValue::string("x".repeat(20_000)));
+        let errors = collect_value_diagnostics(&large, true);
+        assert!(
+            errors.incomplete_errors[0]
+                .message
+                .contains("no unique default")
+        );
     }
 
     #[test]
