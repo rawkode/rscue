@@ -77,7 +77,8 @@ jobs:
         run: |
           RSCUE_GO_BIN="$(command -v go)" cargo +stable test --locked -p rscue-cli --test go_scripts -- --ignored go_source_with_toolchain
 
-      # Keep external availability out of the pull request gate.
+      # Report public registry outages on PRs. Require a pass on manual runs.
       - name: Exercise fresh and cached Kubernetes imports from CUE Central
-        if: github.event_name == 'workflow_dispatch'
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
+        timeout-minutes: 5
         run: cargo +stable test --locked -p rscue-cli --test central_registry -- --ignored

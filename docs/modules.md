@@ -44,6 +44,8 @@ The last two commands print `[8080, "http"]` and `"Pod"`. Replacing
 `"http"` with `false` violates `#IntOrString`'s `matchN` constraint.
 The [registry test](../crates/cli/tests/central_registry.rs) starts from a
 fresh cache, compares the online and offline exports and checks invalid inputs.
+[CI](../.github/workflows/ci.yml) reports this check on pull requests and
+requires a pass when run manually. A registry outage can affect the result.
 
 ## Choose where imports come from
 
