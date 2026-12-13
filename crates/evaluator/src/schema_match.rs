@@ -1,4 +1,6 @@
 //! Schema validators use the live evaluation graph to test independent unifications.
+mod data;
+
 use std::sync::Arc;
 
 use rscue_core::{
@@ -10,7 +12,7 @@ use rscue_parser::FieldConstraint;
 use rustc_hash::FxHashSet;
 
 use crate::error::BottomPayload;
-use crate::graph::{EvalArena, VertexId, VertexValue};
+use crate::graph::{ConjunctSource, EvalArena, VertexId, VertexValue};
 use crate::lattice::{extract_deepest_hard_bottom, vertex_values_structurally_equal};
 use crate::traits::UnifyHelper;
 
@@ -25,6 +27,64 @@ pub(crate) enum Rule {
         then_schema: VertexId,
         else_schema: VertexId,
     },
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ActiveMatch {
+    rule: Rule,
+    origin: Span,
+    subject: VertexId,
+    original: Option<Arc<crate::graph::StructData>>,
+    dependency: Dependency,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+enum Dependency {
+    #[default]
+    Independent,
+    Missing,
+    Recursive,
+}
+
+/// A child that reads its own parent during a probe has to satisfy the
+/// parent's original data, even before we know whether the validator holds.
+/// Using the stripped subject lets the normal lattice rule out a definite
+/// conflict (e.g. a scalar child vs a struct). If that test passes it still
+/// cannot count as independent evidence for the result of the same check.
+pub(crate) fn recursive_input(
+    arena: &mut EvalArena,
+    target: VertexId,
+    reader: VertexId,
+) -> Option<VertexId> {
+    let subject = arena.active_matches.last()?.subject;
+    let current = arena.vertex(target);
+    if !current
+        .conjuncts
+        .iter()
+        .any(|c| matches!(c.source, ConjunctSource::Vertex(v) if v == subject))
+    {
+        return None;
+    }
+    let VertexValue::Struct(probe) = &current.value else {
+        return None;
+    };
+    let data = arena.active_matches.last()?.original.as_ref()?;
+    let field = probe.fields.iter().find(|f| f.value == reader)?;
+    let Some(input) = data.get_field(field.label) else {
+        // A schema can provide a new field. There is no input on this
+        // edge that depends on validating the same data again.
+        return Some(target);
+    };
+    let supplied = input.constraint == FieldConstraint::None;
+    let active = arena.active_matches.last_mut()?;
+    if !supplied {
+        if matches!(active.dependency, Dependency::Independent) {
+            active.dependency = Dependency::Missing;
+        }
+        return Some(target);
+    }
+    active.dependency = Dependency::Recursive;
+    Some(subject)
 }
 
 #[derive(Debug)]
@@ -210,7 +270,13 @@ impl SchemaValidator {
     ) -> Result<(), ValidatorError> {
         let arena = ctx.arena();
         let mut repeating = false;
-        for &(rule, origin, subject) in &arena.active_matches {
+        for &ActiveMatch {
+            rule,
+            origin,
+            subject,
+            ..
+        } in &arena.active_matches
+        {
             if rule != self.rule && (self.origin == Span::dummy() || origin != self.origin) {
                 continue;
             }
@@ -230,18 +296,19 @@ impl SchemaValidator {
         }
         // The predicate and both alternatives must see the original subject.
         // A successful probe must never add fields or defaults to the output.
-        let mut data = value.clone();
-        match &mut data {
-            VertexValue::Struct(s) if !s.validators.is_empty() => {
-                Arc::make_mut(s).validators.clear()
-            }
-            VertexValue::List(l) if !l.validators.is_empty() => Arc::make_mut(l).validators.clear(),
-            _ => {}
-        }
+        let data = data::project(value, ctx);
+        let original = match value {
+            VertexValue::Struct(s) => Some(Arc::clone(s)),
+            _ => None,
+        };
         let subject = ctx.arena_mut().alloc_val(data, span);
-        ctx.arena_mut()
-            .active_matches
-            .push((self.rule, self.origin, subject));
+        ctx.arena_mut().active_matches.push(ActiveMatch {
+            rule: self.rule,
+            origin: self.origin,
+            subject,
+            original,
+            dependency: Dependency::Independent,
+        });
         let result = self.probe(subject, span, ctx);
         ctx.arena_mut().active_matches.pop();
         result
@@ -259,17 +326,19 @@ impl SchemaValidator {
                 then_schema,
                 else_schema,
             } => {
-                let selected = if compatible(subject, condition, span, ctx).is_ok() {
+                let selected = if check_branch(subject, condition, span, ctx).0.is_ok() {
                     then_schema
                 } else {
                     else_schema
                 };
-                compatible(subject, selected, span, ctx).map_err(|reason| {
-                    ValidatorError::new(
-                        reason.kind,
-                        format!("does not satisfy {}: {}", self.description, reason.message),
-                    )
-                })
+                check_branch(subject, selected, span, ctx)
+                    .0
+                    .map_err(|reason| {
+                        ValidatorError::new(
+                            reason.kind,
+                            format!("does not satisfy {}: {}", self.description, reason.message),
+                        )
+                    })
             }
             Rule::Count { expected, schemas } => {
                 let VertexValue::List(list) = &ctx.arena().vertex(schemas).value else {
@@ -278,12 +347,13 @@ impl SchemaValidator {
                     ));
                 };
                 let list = Arc::clone(list);
-                let (mut matched, mut incomplete) = (0, 0);
+                let (mut matched, mut incomplete, mut cyclic) = (0, 0, 0);
                 for &schema in &list.elems {
-                    match compatible(subject, schema, span, ctx) {
-                        Ok(()) => matched += 1,
-                        Err(e) if e.kind.is_incomplete() => incomplete += 1,
-                        Err(_) => {}
+                    match check_branch(subject, schema, span, ctx) {
+                        (Ok(()), _) => matched += 1,
+                        (Err(e), _) if e.kind.is_incomplete() => incomplete += 1,
+                        (Err(_), Dependency::Recursive) => cyclic += 1,
+                        _ => {}
                     }
                 }
                 let mut accepts = |n: u64| {
@@ -293,6 +363,14 @@ impl SchemaValidator {
                     compatible(actual, expected, span, ctx).is_ok()
                 };
                 if accepts(matched) {
+                    // Do not prove a negative count by using the failure of
+                    // the very check whose result we are deciding.
+                    if (matched + 1..=matched + cyclic).any(|n| !accepts(n)) {
+                        return Err(ValidatorError::new(
+                            BottomKind::StructuralCycle,
+                            format!("does not satisfy {}: structural cycle", self.description),
+                        ));
+                    }
                     return Ok(());
                 }
                 let kind = if (matched + 1..=matched + incomplete).any(accepts) {
@@ -306,6 +384,35 @@ impl SchemaValidator {
                 ))
             }
         }
+    }
+}
+
+fn check_branch(
+    subject: VertexId,
+    schema: VertexId,
+    span: Span,
+    ctx: &mut dyn UnifyHelper,
+) -> (Result<(), ValidatorError>, Dependency) {
+    let result = compatible(subject, schema, span, ctx);
+    let frame = ctx
+        .arena_mut()
+        .active_matches
+        .last_mut()
+        .expect("active validator");
+    let dependency = std::mem::take(&mut frame.dependency);
+    match (dependency, &result) {
+        (Dependency::Missing, _) => (
+            Err(ValidatorError::incomplete("missing recursive field")),
+            dependency,
+        ),
+        (Dependency::Recursive, Ok(())) => (
+            Err(ValidatorError::new(
+                BottomKind::StructuralCycle,
+                "structural cycle",
+            )),
+            dependency,
+        ),
+        _ => (result, Dependency::Independent),
     }
 }
 

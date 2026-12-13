@@ -460,3 +460,55 @@ fn a_dynamic_field_can_supply_the_next_dynamic_label() {
         json!({"x":{"a":{"b":"hello"},"hello":"foo","foo":"true"}})
     );
 }
+
+#[test]
+fn validating_a_definition_cannot_assume_its_own_result() {
+    for name in ["#S", "_s", "s"] {
+        for rule in [
+            "matchN(1, [{n: SELF}])",
+            "matchN(0, [{n: SELF}])",
+            "matchN(1, [{}, {n: SELF}])",
+            "matchIf(_, {n: SELF}, _)",
+        ] {
+            let rule = rule.replace("SELF", name);
+            for subject in ["{n: {}}", "{n: n: n: _}"] {
+                let source = format!("{name}: {rule} & {subject}");
+                assert!(evaluate(&source).has_errors(), "{source}");
+            }
+        }
+        // This branch is independently impossible, since the child cannot
+        // be both an integer and a struct. No recursive assumption is needed.
+        let negative = format!("{name}: matchN(0, [{{n: {name}}}]) & {{n: 1}}");
+        assert!(!evaluate(&negative).has_errors(), "{negative}");
+    }
+}
+
+#[test]
+fn schema_probes_check_data_without_overwriting_the_subject() {
+    for source in [
+        "#S: matchN(0, [{}]) & {n!: int}",
+        "#S: matchN(0, [{x: 1}]) & {x?: string}",
+        "#S: matchN(0, [{x: 1}]) & {[string]: string}",
+        "#S: matchN(1, [{x: 2}]) & {x: *1 | 2}",
+        "#S: matchN(1, [[{extra: 1}]]) & [close({})]",
+        "#S: matchIf({x: 2}, _, int) & {x: *1 | 2}",
+    ] {
+        assert!(evaluate(source).has_errors(), "{source}");
+    }
+
+    let source = r#"
+        a: matchN(1, [{extra: int}]) & close({})
+        b: matchN(1, [{child: {extra: 1}}]) & {child: close({})}
+        c: matchIf({x: 1}, {}, int) & {x?: string}
+        d: matchN(1, [{x: 2}, {x: 1}]) & {x: *1 | 2}
+        e: matchN(1, [[{x: 2}]]) & [{x: *1 | 2}]
+    "#;
+    assert_eq!(
+        export(source),
+        json!({"a":{}, "b":{"child":{}}, "c":{}, "d":{"x":1}, "e":[{"x":1}]})
+    );
+
+    // The probe can ignore closedness without opening the resulting value.
+    let extended = format!("{source}\na: extra: 1");
+    assert!(evaluate(&extended).has_errors());
+}

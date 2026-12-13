@@ -1232,6 +1232,18 @@ where
             {
                 return state.arena.alloc_val(VertexValue::Top, span);
             }
+            // While testing a schema, a redirect can point straight back
+            // to the value being tested. Its own unfinished definition
+            // cannot independently establish or disprove that match.
+            if child != value
+                && !state.arena.active_matches.is_empty()
+                && cycle_detector.is_evaluating(value)
+                && let Some(reader) = cycle_detector.current_vertex()
+                && let Some(subject) =
+                    crate::schema_match::recursive_input(&mut state.arena, child, reader)
+            {
+                return subject;
+            }
             // A definition referenced by one of its own alternatives has no
             // final value yet. Do not write a cycle bottom into the definition
             // while probing the branch. Its caller can supply the selector
