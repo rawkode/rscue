@@ -246,7 +246,7 @@ fn without_help_flag(help: &str) -> String {
 }
 
 /// Cobra skips potential flag values while locating a subcommand, even for unknown flags.
-fn command_position(args: &[&str]) -> Option<usize> {
+pub(super) fn command_position(args: &[&str]) -> Option<usize> {
     let mut args = args.iter().enumerate();
     while let Some((index, arg)) = args.next() {
         if *arg == "--" {

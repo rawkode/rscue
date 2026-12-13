@@ -96,7 +96,7 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    let args: Vec<OsString> = args
+    let mut args: Vec<OsString> = args
         .into_iter()
         .map(|arg| {
             let arg = arg.into();
@@ -106,6 +106,7 @@ where
             }
         })
         .collect();
+    args::normalize_lsp_flags(&mut args);
     let module = args::try_parse_mod(&args);
     let work_dir = if let Some(path) = module.as_ref().and_then(|module| module.chdir.as_ref()) {
         let joined = work_dir.join(path);
@@ -121,7 +122,7 @@ where
     };
     let parsed = match module {
         Some(module) => module.parsed,
-        None => Cli::try_parse_from(args).map_err(|err| (err.exit_code(), err.to_string())),
+        None => Cli::try_parse_from(args).map_err(args::clap_error),
     };
     let mut cli = match parsed {
         Ok(cli) => cli,

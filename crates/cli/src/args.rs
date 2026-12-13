@@ -34,6 +34,62 @@ impl From<OutputFormatArg> for ExportFormat {
     }
 }
 
+/// Older editors pass Go-style -listen and --listen.timeout. Only rewrite
+/// known LSP flags after identifying the command, never filenames or values.
+pub(crate) fn normalize_lsp_flags(args: &mut [std::ffi::OsString]) {
+    if !args.iter().any(|a| a == "lsp") {
+        return;
+    }
+    let words: Vec<_> = args
+        .iter()
+        .skip(1)
+        .map(|a| a.to_str().unwrap_or(""))
+        .collect();
+    let Some(i) = mod_compat::command_position(&words) else {
+        return;
+    };
+    if words[i] != "lsp" {
+        return;
+    }
+    let mut argument = false;
+    for arg in &mut args[i + 2..] {
+        if std::mem::take(&mut argument) {
+            continue;
+        }
+        if arg == "--" {
+            break;
+        }
+        let Some(text) = arg.to_str().filter(|s| s.starts_with('-')) else {
+            continue;
+        };
+        let name = text.split('=').next().unwrap_or(text);
+        let flag = name.trim_start_matches('-').replace('.', "-");
+        if matches!(
+            flag.as_str(),
+            "listen" | "listen-timeout" | "remote" | "remote-listen-timeout"
+        ) {
+            argument = name == text;
+            *arg = format!("--{flag}{}", &text[name.len()..]).into();
+        }
+    }
+}
+
+pub(crate) fn clap_error(err: clap::Error) -> (i32, String) {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+    if err.kind() == ErrorKind::UnknownArgument
+        && let Some(ContextValue::String(arg)) = err.get(ContextKind::InvalidArg)
+        && let Some(short) = arg.strip_prefix('-').filter(|v| v.len() == 1 && *v != "-")
+    {
+        return (1, format!("unknown shorthand flag: '{short}' in {arg}\n"));
+    }
+    if err.kind() == ErrorKind::InvalidSubcommand
+        && let Some(ContextValue::String(arg)) = err.get(ContextKind::InvalidSubcommand)
+    {
+        return (1, format!("unknown command {arg:?} for \"cue\"\n"));
+    }
+    (err.exit_code(), err.to_string())
+}
+
 /// Top-level `rscue` CLI parser.
 #[derive(Clone, Debug, Parser, PartialEq, Eq)]
 #[command(
@@ -58,6 +114,8 @@ pub struct Cli {
 /// Supported CLI subcommands.
 #[derive(Clone, Debug, Subcommand, PartialEq, Eq)]
 pub enum Command {
+    /// Run a CUE language server over stdio, TCP, or a Unix socket.
+    Lsp(LspArgs),
     /// Execute a workflow defined in a trusted _tool.cue file.
     Cmd(CmdArgs),
     /// Generate CUE definitions from other languages.
@@ -299,6 +357,28 @@ pub struct CmdArgs {
     pub name: String,
     /// Package or CUE files and any additional data.
     pub inputs: Vec<String>,
+}
+
+/// Arguments for `rscue lsp`.
+#[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
+pub struct LspArgs {
+    /// Listen for multiple sessions (host:port or unix;PATH).
+    #[arg(long, value_name = "ADDRESS", conflicts_with = "remote")]
+    pub listen: Option<String>,
+    /// Stop when the daemon has no connections for this duration.
+    #[arg(long, value_name = "DURATION")]
+    pub listen_timeout: Option<String>,
+    /// Forward stdio to a daemon, or use auto to start a private daemon.
+    #[arg(long, value_name = "ADDRESS")]
+    pub remote: Option<String>,
+    /// Idle lifetime of an automatically started daemon.
+    #[arg(long, value_name = "DURATION", default_value = "1m")]
+    pub remote_listen_timeout: String,
+    #[arg(short = 'i', long, hide = true)]
+    pub ignore: bool,
+    /// The optional serve command is equivalent to running lsp.
+    #[arg(value_name = "serve")]
+    pub subcommands: Vec<String>,
 }
 
 /// Arguments for `rscue mod`.

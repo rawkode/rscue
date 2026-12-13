@@ -86,7 +86,12 @@ const KNOWN_GAPS: &[(&str, usize, &str)] = &[
 
 #[test]
 fn go_mod_scripts() {
-    run_scripts(|name| !name.starts_with("cmd_") && !name.starts_with("get_go_") && !name.starts_with("fmt") && !is_rewrite(name) && !is_conversion(name));
+    run_scripts(|name| !name.starts_with("lsp_") && !name.starts_with("cmd_") && !name.starts_with("get_go_") && !name.starts_with("fmt") && !is_rewrite(name) && !is_conversion(name));
+}
+
+#[test]
+fn go_lsp_scripts() {
+    run_scripts(|name| name.starts_with("lsp_"));
 }
 
 /// Includes CUE's process rendezvous, stdin, binary capture, environment
@@ -270,6 +275,7 @@ impl Script {
         // Go makes the work directory's parent a module so a lookup never walks further up.
         std::fs::create_dir(root.path().join("cue.mod")).unwrap();
         let work = root.path().join("work");
+        std::fs::create_dir(&work).unwrap();
         for (name, data) in files {
             let path = work.join(name);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
