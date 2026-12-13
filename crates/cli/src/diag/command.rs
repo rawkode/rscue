@@ -13,19 +13,9 @@ pub(crate) struct CommandRenderer<'a> {
 
 impl CommandRenderer<'_> {
     fn location(&self, file: &dyn SourceFile, span: Span) -> String {
-        let mut pos = file.byte_line_col(span.start);
+        let pos = file.byte_line_col(span.start);
         let name = match file.path() {
-            // The evaluator wraps selections in a hidden declaration. Hide
-            // the wrapper and measure columns in the user's expression.
-            "<eval-expr>" => {
-                if pos.line == 1
-                    && let Some((prefix, _)) = file.source().split_once(": (")
-                {
-                    pos.col = pos.col.saturating_sub(prefix.len() as u32 + 3).max(1);
-                }
-                Cow::Borrowed("--expression")
-            }
-            "<expr-check>" => Cow::Borrowed("--expression"),
+            "<eval-expr>" => Cow::Borrowed("--expression"),
             "-" | "<stdin>" => Cow::Borrowed("-"),
             name if name.starts_with('<') => Cow::Borrowed(name),
             name => {

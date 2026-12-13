@@ -154,11 +154,15 @@ pub fn parse_expr_from_stream<'src, S: TokenStream<'src>, D: DiagnosticSink>(
     diags: &mut D,
 ) -> ExprId {
     let mut state = ParserState::new(stream, config, arena, diags);
+    if !state.config.allow_postfix_alias {
+        state.arena.mark_legacy_aliases(state.file_id());
+    }
     let expr = state.parse_rhs();
-    if state.cur().kind != TokenKind::Eof && !state.cur().is_elided_comma() {
-        let span = state.cur().span;
-        let found = state.cur().kind;
-        state.error(span, format!("unexpected token '{found}' after expression"));
+    if state.cur().is_elided_comma() {
+        state.bump();
+    }
+    if state.cur().kind != TokenKind::Eof {
+        state.error_expected("'EOF'");
     }
     expr
 }
@@ -406,6 +410,9 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
             self.consume_decl_comma(TokenKind::Eof, "file preamble");
         }
 
+        if !self.config.allow_postfix_alias {
+            self.arena.mark_legacy_aliases(file_id);
+        }
         let package = if self.cur().kind == TokenKind::KwPackage {
             Some(self.parse_package_clause())
         } else {

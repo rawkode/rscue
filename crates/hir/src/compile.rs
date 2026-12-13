@@ -1849,6 +1849,19 @@ impl<R: ScopeResolver> CueCompiler<R> {
                     .or_else(|| self.inferred_reference(ctx, name_hir, hir))
                 {
                     match resolved {
+                        ResolvedRef::SelfValue { .. }
+                            if !ctx.ast.allows_predeclared_self(ident.span.file) =>
+                        {
+                            emit_error(
+                                diags,
+                                E_UNBOUND_IDENT,
+                                ident.span,
+                                format!(
+                                    "predeclared identifier \"{name_str}\" requires language version v0.18.0 or @experiment(aliasv2)"
+                                ),
+                            );
+                            return hir.alloc_expr(HirExpr::Error(ident.span));
+                        }
                         ResolvedRef::Import { import_id } if self.bindings.check_unused => {
                             self.bindings
                                 .reference(hir.import_by_raw(import_id).span, ident.span);
@@ -2151,7 +2164,7 @@ impl<R: ScopeResolver> CueCompiler<R> {
                     diags,
                     E_INVALID_ALIAS,
                     *span,
-                    "alias binding is not allowed in this expression position",
+                    "alias values not allowed in this position",
                 );
                 self.lower_expr(*value, ctx, hir, diags)
             }

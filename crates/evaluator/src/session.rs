@@ -15,7 +15,7 @@ use rscue_loader::{
     PackageLoader,
 };
 use rscue_stdlib::{DefaultStdlibRegistry, StdlibRegistry};
-use rscue_parser::{ParserConfig, parse_file, parse_file_with_config};
+use rscue_parser::{ParserConfig, parse_file_with_config};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::engine::{CueEvalEngine, EngineSnapshot, TagBinding};
@@ -328,9 +328,9 @@ impl CueEvaluator {
         fs: &F,
         options: &EvalOptions,
     ) -> Result<EvalOutput, EvalError> {
-        let expressions = options.expression.as_slice();
         let roots = &loaded.roots[..loaded.roots.len().min(1)];
-        self.evaluate(loaded, source_map, diags, fs, options, expressions, roots)
+        let request = selection::Request::single(options, roots);
+        self.evaluate(loaded, source_map, diags, fs, options, request)
     }
 
     /// Evaluate selectors for all roots in root-major, selector-minor order.
@@ -348,8 +348,7 @@ impl CueEvaluator {
             VecDiagnosticSink::new(),
             fs,
             options,
-            expressions,
-            &loaded.roots,
+            selection::Request::batch(expressions, &loaded.roots),
         )
     }
 
@@ -370,13 +369,11 @@ impl CueEvaluator {
             diags,
             fs,
             options,
-            options.expression.as_slice(),
-            &loaded.roots,
+            selection::Request::single(options, &loaded.roots),
         )?;
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn prepare<'a>(
         &self,
         loaded: &'a LoadResult,
@@ -384,8 +381,7 @@ impl CueEvaluator {
         diags: &mut VecDiagnosticSink,
         fs: &impl FileSystem,
         options: &EvalOptions,
-        expressions: &[String],
-        expression_roots: &[usize],
+        request: selection::Request<'_>,
     ) -> Result<(std::borrow::Cow<'a, LoadResult>, Program), EvalError> {
         if loaded.packages.is_empty() || loaded.roots.is_empty() {
             return Err(EvalError::MissingPackage(
@@ -397,9 +393,29 @@ impl CueEvaluator {
         let mut parsed_files_by_id: FxHashMap<FileId, _> = FxHashMap::default();
         let mut schemas = Vec::new();
 
-        // Selectors are package-local hidden fields. Parse each selector once,
-        // then lower it in the lexical scope of each requested package.
-        let mut selectors = Vec::new();
+        // The v0.18 dialect stabilizes both aliasv2 and explicitopen. A
+        // library caller with no version policy can use both generations.
+        let mut version_cache = FxHashMap::default();
+        let mut dialect = |root: Option<&Path>| {
+            let legacy = determine_allow_embedding_siblings(
+                root,
+                options,
+                fs,
+                &CueModFileParser,
+                &mut version_cache,
+            );
+            let unrestricted = root.is_none()
+                && options.language_version_override.is_none()
+                && options.fallback_language_version.is_none();
+            ParserConfig {
+                allow_prefix_alias: legacy,
+                allow_postfix_alias: !legacy || unrestricted,
+                allow_postfix_ellipsis: !legacy || unrestricted,
+                ..ParserConfig::default()
+            }
+        };
+
+        let expressions = request.expressions;
         // Keep synthetic bindings out of the user's namespace, even when a
         // selector references a name that is missing from the package.
         let mut prefix = EXPR_SYNTHETIC_FIELD.to_owned();
@@ -415,59 +431,45 @@ impl CueEvaluator {
                 prefix.push('_');
             }
         }
-        for (index, expression) in expressions.iter().enumerate() {
-            let check = source_map.add_file("<expr-check>", expression.clone());
-            let mut errors = VecDiagnosticSink::new();
-            let _ = rscue_parser::parse_expr(check, expression, &mut errors);
-            if let Some(error) = errors
-                .diagnostics()
-                .iter()
-                .find(|d| d.severity == rscue_core::Severity::Error)
-            {
-                return Err(EvalError::ExprPath {
-                    path: expression.clone(),
-                    message: error.message.clone(),
-                });
+        let selectors: Vec<_> = (0..expressions.len())
+            .map(|i| format!("{prefix}{i}"))
+            .collect();
+
+        // Parse each expression once per distinct dialect. Experiments in
+        // ordinary source files never leak into the command-line expression.
+        let mut groups: Vec<(ParserConfig, Vec<FileId>)> = Vec::new();
+        let mut selector_groups = FxHashMap::default();
+        if !selectors.is_empty() {
+            for &idx in request.roots {
+                let config = dialect(loaded.packages[idx].module_root.as_deref());
+                let group = groups.iter().position(|(cfg, _)| *cfg == config);
+                let group = if let Some(group) = group {
+                    group
+                } else {
+                    let mut ids = Vec::with_capacity(expressions.len());
+                    for (expression, label) in expressions.iter().zip(&selectors) {
+                        let id = source_map.add_file("<eval-expr>", expression.clone());
+                        let parsed = request.parse(id, expression, label, config, diags)?;
+                        builtins::infer(&mut compiler, &parsed.1, &mut schemas);
+                        parsed_files_by_id.insert(id, parsed);
+                        ids.push(id);
+                    }
+                    groups.push((config, ids));
+                    groups.len() - 1
+                };
+                selector_groups.insert(idx, group);
             }
-            let label = format!("{prefix}{index}");
-            let src = format!("{label}: ({expression})\n");
-            let id = source_map.add_file("<eval-expr>", src.clone());
-            let parsed = parse_file(id, &src, diags);
-            builtins::infer(&mut compiler, &parsed.1, &mut schemas);
-            parsed_files_by_id.insert(id, parsed);
-            selectors.push((label, id));
         }
-        let linked = builtins::link(loaded, source_map, &schemas, expression_roots);
+        let linked = builtins::link(loaded, source_map, &schemas, request.roots);
         let loaded = linked.as_ref();
 
         // Parse every unique FileId once (in parallel for large multi-package loads).
         let mut unique_file_ids = Vec::new();
         let mut seen_file_ids: FxHashSet<FileId> = FxHashSet::default();
-        // v0.18 stabilized aliasv2 and explicitopen at the same time.
-        // Determine the dialect once per module before parallel parsing.
-        let mut version_cache = FxHashMap::default();
         let mut legacy = Vec::with_capacity(loaded.packages.len());
         for pkg in &loaded.packages {
-            let allow_legacy = determine_allow_embedding_siblings(
-                pkg.module_root.as_deref(),
-                options,
-                fs,
-                &CueModFileParser,
-                &mut version_cache,
-            );
-            legacy.push(allow_legacy);
-            // For a library caller with no version policy the parser still
-            // accepts both generations of syntax. An explicit older version
-            // needs the file's experiment opt-in for postfix syntax.
-            let unrestricted = pkg.module_root.is_none()
-                && options.language_version_override.is_none()
-                && options.fallback_language_version.is_none();
-            let config = ParserConfig {
-                allow_prefix_alias: allow_legacy,
-                allow_postfix_alias: !allow_legacy || unrestricted,
-                allow_postfix_ellipsis: !allow_legacy || unrestricted,
-                ..ParserConfig::default()
-            };
+            let config = dialect(pkg.module_root.as_deref());
+            legacy.push(config.allow_prefix_alias);
             for lf in &pkg.files {
                 if seen_file_ids.insert(lf.file_id) {
                     unique_file_ids.push((lf.file_id, config));
@@ -502,7 +504,6 @@ impl CueEvaluator {
 
         tags::validate(&options.tags, loaded, &parsed_files_by_id)?;
 
-        let roots: FxHashSet<_> = expression_roots.iter().copied().collect();
 
         // Compile all loaded packages into one shared HirArena with distinct PkgIds
         let mut hir = HirArena::new();
@@ -516,8 +517,8 @@ impl CueEvaluator {
                     pfs.push(ParsedFile::new(ast_file, ast_arena));
                 }
             }
-            if roots.contains(&idx) {
-                for (_, id) in &selectors {
+            if let Some(&group) = selector_groups.get(&idx) {
+                for id in &groups[group].1 {
                     let (file, arena) = &parsed_files_by_id[id];
                     pfs.push(ParsedFile::new(file, arena));
                 }
@@ -542,11 +543,10 @@ impl CueEvaluator {
         Ok((linked, Program {
             hir,
             packages: compiled_pkgs,
-            selectors: selectors.into_iter().map(|(label, _)| label).collect(),
+            selectors,
         }))
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn evaluate(
         &self,
         loaded: &LoadResult,
@@ -554,8 +554,7 @@ impl CueEvaluator {
         mut diags: VecDiagnosticSink,
         fs: &impl FileSystem,
         options: &EvalOptions,
-        expressions: &[String],
-        expression_roots: &[usize],
+        request: selection::Request<'_>,
     ) -> Result<EvalOutput, EvalError> {
         let (linked, program) = self.prepare(
             loaded,
@@ -563,8 +562,7 @@ impl CueEvaluator {
             &mut diags,
             fs,
             options,
-            expressions,
-            expression_roots,
+            request,
         )?;
         let loaded = linked.as_ref();
         let Program {
@@ -585,7 +583,8 @@ impl CueEvaluator {
             .unwrap_or(1)
             .min(loaded.roots.len())
             .min(PARALLEL_EVAL_MAX_WORKERS);
-        if expressions.is_empty() && workers > 1 && loaded.roots.len() >= PARALLEL_ROOTS_MIN {
+        if request.expressions.is_empty() && workers > 1 && loaded.roots.len() >= PARALLEL_ROOTS_MIN
+        {
             let all_diags = diags.into_diagnostics();
             let roots = self.eval_roots_parallel(
                 loaded,
@@ -624,9 +623,9 @@ impl CueEvaluator {
             let shared: Arc<[Diagnostic]> = all_diags.clone().into();
 
             if !selectors.is_empty() {
-                let mut roots = Vec::with_capacity(expression_roots.len() * selectors.len());
+                let mut roots = Vec::with_capacity(request.roots.len() * selectors.len());
                 let mut memo = FxHashMap::default();
-                for &idx in expression_roots {
+                for &idx in request.roots {
                     for label in &selectors {
                         let (vertex, found) = selector_vertex(&mut engine, idx, label);
                         if found {

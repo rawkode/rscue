@@ -890,9 +890,22 @@ pub struct AstArena {
 
     interner: FxInterner,
     bytes_slab: Vec<u8>,
+    // A spelling like "self" might be an ordinary field. The resolver
+    // checks the dialect only after lexical lookup has failed.
+    legacy_alias_files: Vec<FileId>,
 }
 
 impl AstArena {
+    pub(crate) fn mark_legacy_aliases(&mut self, file: FileId) {
+        self.legacy_alias_files.push(file);
+    }
+
+    /// Whether this file may use the predeclared self identifiers.
+    #[inline]
+    pub fn allows_predeclared_self(&self, file: FileId) -> bool {
+        !self.legacy_alias_files.contains(&file)
+    }
+
     /// Creates an empty [`AstArena`].
     pub fn new() -> Self {
         Self::default()
@@ -920,6 +933,7 @@ impl AstArena {
             import_decl_items: VecArena::with_capacity(4),
             interner: FxInterner::with_capacity(est_nodes.max(32)),
             bytes_slab: Vec::new(),
+            legacy_alias_files: Vec::new(),
         }
     }
 

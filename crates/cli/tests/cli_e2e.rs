@@ -1482,3 +1482,67 @@ fn partial_constraints_stay_readable_without_passing_concrete_validation() {
             .success()
     );
 }
+
+#[test]
+fn standalone_expressions_follow_the_module_dialect_and_lexical_scope() {
+    let dir = FixtureDir::new("selector-dialect");
+    dir.write(
+        "cue.mod/module.cue",
+        "module: \"example.org/app\"\nlanguage: version: \"v0.17.0\"\n",
+    );
+    dir.write(
+        "a.cue",
+        "@experiment(aliasv2)\npackage app\nx: 1\ny: self.x\n",
+    );
+    let from_source = run_rscue(dir.path(), &["export", "-e", "y", "a.cue"]);
+    assert!(from_source.status.success(), "{from_source:?}");
+    assert_eq!(from_source.stdout, b"1\n");
+
+    // A source file's opt-in does not enable the feature on the command line.
+    for (expr, feature, col) in [
+        ("self.x", "aliasv2", 1),
+        ("__self.x", "aliasv2", 1),
+        ("[x...][0]", "explicitopen", 3),
+    ] {
+        let out = run_rscue(dir.path(), &["export", "-e", expr, "a.cue"]);
+        assert!(!out.status.success(), "{expr}");
+        let message = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            message.contains(&format!("@experiment({feature})")),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!("--expression:1:{col}")),
+            "{message}"
+        );
+    }
+
+    dir.write("a.cue", "package app\nx: 1\ny: self.x\n");
+    let legacy = run_rscue(dir.path(), &["export", "a.cue"]);
+    assert!(!legacy.status.success());
+    assert!(String::from_utf8_lossy(&legacy.stderr).contains("./a.cue:3:4"));
+
+    dir.write("a.cue", "package app\nself: {x: 2}\ny: self.x\n");
+    let local = run_rscue(dir.path(), &["export", "-e", "self.x", "a.cue"]);
+    assert!(local.status.success(), "{local:?}");
+    assert_eq!(local.stdout, b"2\n");
+
+    dir.write(
+        "cue.mod/module.cue",
+        "module: \"example.org/app\"\nlanguage: version: \"v0.18.0\"\n",
+    );
+    dir.write("a.cue", "package app\nx: 1\ny: self.x\n");
+    let modern = run_rscue(dir.path(), &["export", "-e", "self.y", "a.cue"]);
+    assert!(modern.status.success(), "{modern:?}");
+    assert_eq!(modern.stdout, b"1\n");
+    for (expr, location) in [("[A=0]", "1:3"), ("x: 3", "1:2"), ("x\ny", "2:1")] {
+        let out = run_rscue(dir.path(), &["export", "-e", expr, "a.cue"]);
+        assert!(!out.status.success(), "{expr}");
+        let message = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            message.contains(&format!("--expression:{location}")),
+            "{message}"
+        );
+        assert!(!message.contains("_rscue_eval_expr_"), "{message}");
+    }
+}

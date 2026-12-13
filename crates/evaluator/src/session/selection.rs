@@ -1,6 +1,13 @@
 //! Record the path of a simple expression selector while its resolved HIR
 //! and the source declarations are both available. Do not evaluate anything.
-use rscue_core::{LabelId, Span, Spanned, diag::push_field};
+use rscue_core::{
+    DiagnosticSink, FileId, IdxRange, LabelId, Severity, Span, Spanned, VecDiagnosticSink,
+    diag::push_field,
+};
+use rscue_parser::{
+    CueParser, Parser, ParserConfig,
+    ast::{AstArena, Decl, Expr, Field, FieldConstraint, FieldLabel, FieldLabelKind, File, Ident},
+};
 use rscue_hir::{HirArena, HirExpr, ResolvedRef};
 use smallvec::SmallVec;
 
@@ -79,4 +86,93 @@ pub(super) fn origin(
         })
         .unwrap_or(v.span);
     Some((path, span))
+}
+
+/// A selector passed through EvalOptions historically returned ExprPath on
+/// parse errors. Batch callers instead need the source spans for every error.
+#[derive(Clone, Copy)]
+pub(super) struct Request<'a> {
+    pub expressions: &'a [String],
+    pub roots: &'a [usize],
+    report_syntax: bool,
+}
+
+impl<'a> Request<'a> {
+    pub fn single(options: &'a super::EvalOptions, roots: &'a [usize]) -> Self {
+        Self {
+            expressions: options.expression.as_slice(),
+            roots,
+            report_syntax: false,
+        }
+    }
+
+    pub fn batch(expressions: &'a [String], roots: &'a [usize]) -> Self {
+        Self {
+            expressions,
+            roots,
+            report_syntax: true,
+        }
+    }
+
+    /// Bind a standalone expression to a hidden field without reparsing or
+    /// modifying its source. Offsets remain relative to the user's expression.
+    pub fn parse(
+        self,
+        id: FileId,
+        expression: &str,
+        name: &str,
+        config: ParserConfig,
+        diagnostics: &mut VecDiagnosticSink,
+    ) -> Result<(File, AstArena), super::EvalError> {
+        let mut arena = AstArena::with_source_hint(expression.len());
+        let mut errors = VecDiagnosticSink::new();
+        let mut value =
+            CueParser::with_config(config).parse_expr(id, expression, &mut arena, &mut errors);
+        let span = Span::new(id, 0, expression.len() as u32);
+        if let Some(error) = errors
+            .diagnostics()
+            .iter()
+            .find(|d| d.severity == Severity::Error)
+        {
+            if !self.report_syntax {
+                return Err(super::EvalError::ExprPath {
+                    path: expression.to_owned(),
+                    message: error.message.clone(),
+                });
+            }
+            // Do not lower a recovered subtree and produce unrelated follow-on errors.
+            value = arena.alloc_expr(Expr::Bad(span));
+        }
+        for error in errors.into_diagnostics() {
+            diagnostics.emit(error);
+        }
+        let ident = Ident {
+            name: arena.intern(name),
+            span: Span::new(id, 0, 0),
+        };
+        let labels = arena.alloc_field_labels([FieldLabel {
+            kind: FieldLabelKind::Ident(ident),
+            prefix_alias: None,
+            postfix_alias: None,
+            constraint: FieldConstraint::None,
+            span: ident.span,
+        }]);
+        let field = arena.alloc_field(Field {
+            labels,
+            value,
+            attrs: IdxRange::empty(),
+            span,
+        });
+        let decl = arena.alloc_decl(Decl::Field(field));
+        let file = File {
+            file_id: id,
+            attrs: IdxRange::empty(),
+            package: None,
+            imports: IdxRange::empty(),
+            decls: arena.alloc_decl_list([decl]),
+            comments: IdxRange::empty(),
+            span,
+        };
+        Ok((file, arena))
+    }
 }
