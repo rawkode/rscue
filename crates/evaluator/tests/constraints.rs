@@ -592,3 +592,43 @@ fn local_and_referenced_conditionals_use_their_respective_order() {
     assert_eq!(value["out"], r#"{"a":3,"c":4,"z":1,"b":2,"e":5}"#);
     assert_eq!(value["item"], r#"{"a":2,"z":1}"#);
 }
+
+#[test]
+fn conditions_observe_later_constraints_through_local_fields_and_lets() {
+    for producer in [r#"if yes {p:"i"}"#, r#"for v in ["i"] {p:v}"#] {
+        for initial in [r#"p:*"j" | string"#, r#"p?:"i""#, "p:string"] {
+            for reader in [
+                r#"a:[if p=="i" {1}], b:len(a)==1, if b {ok:true}"#,
+                r#"let selected=p=="i", if selected {ok:true}"#,
+                r#"if yes if p=="i" {ok:true}"#,
+            ] {
+                for (left, right) in [(producer, reader), (reader, producer)] {
+                    let src = format!("yes:true, {initial}, {left}, {right}");
+                    assert_eq!(export(&src)["ok"], true, "{src}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn bottom_guards_observe_late_conflicts_in_indirect_dependencies() {
+    // cuelang.org/issue/4533. A guard on u must not leave an earlier value
+    // cached in cfg after p is constrained by the sibling comprehension.
+    for (value, expected) in [("i", json!({"ok":true})), ("j", json!({}))] {
+        let src = format!(
+            r#"
+            _p: {{
+                p: "i"
+                cfg: [if p == "i" {{{{s: 2}}}}][0]
+                u: cfg.s > 1
+                sel: {{if !u {{}}}}
+                if u {{}}
+            }}
+            let L = _p & {{if true {{p: "{value}"}}}}
+            out: {{if L.sel != _|_ {{ok: true}}}}
+        "#
+        );
+        assert_eq!(export(&src)["out"], expected, "{src}");
+    }
+}
