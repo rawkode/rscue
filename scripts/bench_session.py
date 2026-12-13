@@ -50,3 +50,13 @@ with TemporaryDirectory() as tmp:
         sub.mkdir(parents=True)
         (sub / "a.cue").write_text(f"package a\n__invalid{i}: 1\n")
     compare("invalid-512", ["vet", "./invalid/..."], expected=1)
+
+    # Multi-file packages build a dependency graph for field order. The
+    # reversed file puts every field in the same strongly connected component.
+    width = 10_000
+    labels = [f"x{i:05d}" for i in range(width)]
+    Path("wide.cue").write_text("package w\n" + "".join(f"{x}: 1\n" for x in labels))
+    Path("order.cue").write_text(f"package w\n{labels[-1]}: int\nlast: 2\n")
+    compare(f"chain-{width}", ["export", "wide.cue", "order.cue"])
+    Path("order.cue").write_text("package w\n" + "".join(f"{x}: int\n" for x in reversed(labels)))
+    compare(f"cycle-{width}", ["export", "wide.cue", "order.cue"])

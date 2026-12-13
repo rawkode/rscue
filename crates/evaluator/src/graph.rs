@@ -1,5 +1,7 @@
 //! Arena-backed graph nodes, environments, conjuncts, bounds, and regex cache.
 
+mod order;
+
 use std::borrow::Cow;
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
@@ -580,8 +582,6 @@ impl StructData {
     /// Returns an empty `Vec` when insertion order in `self.fields` already matches export order.
     pub fn compute_export_order(&self, interner: &rscue_core::FxInterner) -> Vec<usize> {
         use rscue_core::{FileId, Interner};
-        use std::cmp::Reverse;
-        use std::collections::BinaryHeap;
 
         if self.field_chains.len() <= 1 {
             return Vec::new();
@@ -593,11 +593,19 @@ impl StructData {
             return Vec::new();
         }
 
-        let mut lbl_to_idx: FxHashMap<LabelId, usize> =
-            FxHashMap::with_capacity_and_hasher(n, Default::default());
-        for (i, f) in self.fields.iter().enumerate() {
-            lbl_to_idx.insert(f.label, i);
-        }
+        let fallback;
+        let lbl_to_idx = match &self.field_index {
+            Some(index) => index.as_ref(),
+            None => {
+                fallback = self
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .map(|(i, field)| (field.label, i))
+                    .collect::<FxHashMap<_, _>>();
+                &fallback
+            }
+        };
 
         let mut chains: SmallVec<[&FieldChain; 8]> = self.field_chains.iter().collect();
         chains.sort_by_key(|c| (c.is_comp, c.file.raw(), c.pos));
@@ -606,9 +614,9 @@ impl StructData {
         // unification into an explicit one and creates spurious order cycles.
         chains.dedup();
 
-        let mut adj: Vec<SmallVec<[usize; 2]>> = vec![SmallVec::new(); n];
+        let mut adj = vec![order::Edges::new(); n];
         let mut add_edge = |u: usize, v: usize| {
-            if u != v && !adj[u].contains(&v) {
+            if u != v {
                 adj[u].push(v);
             }
         };
@@ -707,117 +715,7 @@ impl StructData {
             }
         }
 
-        // Tarjan's Strongly Connected Components (matches Go CUE `toposort/scc.go` + `graph.go`)
-        struct TarjanState {
-            index: usize,
-            indices: Vec<Option<usize>>,
-            lowlink: Vec<usize>,
-            on_stack: Vec<bool>,
-            stack: Vec<usize>,
-            sccs: Vec<Vec<usize>>,
-        }
-        fn strongconnect(v: usize, adj: &[SmallVec<[usize; 2]>], st: &mut TarjanState) {
-            let v_idx = st.index;
-            st.indices[v] = Some(v_idx);
-            st.lowlink[v] = v_idx;
-            st.index += 1;
-            st.stack.push(v);
-            st.on_stack[v] = true;
-
-            for &w in &adj[v] {
-                if st.indices[w].is_none() {
-                    strongconnect(w, adj, st);
-                    st.lowlink[v] = st.lowlink[v].min(st.lowlink[w]);
-                } else if st.on_stack[w] {
-                    st.lowlink[v] = st.lowlink[v].min(st.indices[w].unwrap());
-                }
-            }
-
-            if st.lowlink[v] == v_idx {
-                let mut comp = Vec::new();
-                while let Some(w) = st.stack.pop() {
-                    st.on_stack[w] = false;
-                    comp.push(w);
-                    if w == v {
-                        break;
-                    }
-                }
-                st.sccs.push(comp);
-            }
-        }
-
-        let mut tj = TarjanState {
-            index: 0,
-            indices: vec![None; n],
-            lowlink: vec![0; n],
-            on_stack: vec![false; n],
-            stack: Vec::new(),
-            sccs: Vec::new(),
-        };
-        for i in 0..n {
-            if tj.indices[i].is_none() {
-                strongconnect(i, &adj, &mut tj);
-            }
-        }
-
-        let num_sccs = tj.sccs.len();
-        let mut node_to_scc = vec![0usize; n];
-        for (sid, comp) in tj.sccs.iter_mut().enumerate() {
-            comp.sort_by(|&a, &b| {
-                interner
-                    .resolve(self.fields[a].label)
-                    .cmp(interner.resolve(self.fields[b].label))
-            });
-            for &u in comp.iter() {
-                node_to_scc[u] = sid;
-            }
-        }
-
-        let mut scc_adj: Vec<SmallVec<[usize; 2]>> = vec![SmallVec::new(); num_sccs];
-        let mut scc_in_deg: Vec<usize> = vec![0; num_sccs];
-        for (u, outs) in adj.iter().enumerate() {
-            let su = node_to_scc[u];
-            for &v in outs {
-                let sv = node_to_scc[v];
-                if su != sv && !scc_adj[su].contains(&sv) {
-                    scc_adj[su].push(sv);
-                    scc_in_deg[sv] += 1;
-                }
-            }
-        }
-
-        let scc_key = |sid: usize| -> Vec<&str> {
-            tj.sccs[sid]
-                .iter()
-                .map(|&u| interner.resolve(self.fields[u].label))
-                .collect()
-        };
-
-        let mut heap: BinaryHeap<Reverse<(Vec<&str>, usize)>> = BinaryHeap::new();
-        for (sid, &deg) in scc_in_deg.iter().enumerate() {
-            if deg == 0 {
-                heap.push(Reverse((scc_key(sid), sid)));
-            }
-        }
-
-        let mut ordered: Vec<usize> = Vec::with_capacity(n);
-        let mut scc_visited = vec![false; num_sccs];
-        while let Some(Reverse((_, sid))) = heap.pop() {
-            if scc_visited[sid] {
-                continue;
-            }
-            scc_visited[sid] = true;
-            ordered.extend_from_slice(&tj.sccs[sid]);
-            for &next_sid in &scc_adj[sid] {
-                if !scc_visited[next_sid] {
-                    scc_in_deg[next_sid] = scc_in_deg[next_sid].saturating_sub(1);
-                    if scc_in_deg[next_sid] == 0 {
-                        heap.push(Reverse((scc_key(next_sid), next_sid)));
-                    }
-                }
-            }
-        }
-
+        let ordered = order::sort(&adj, |i| interner.resolve(self.fields[i].label));
         debug_assert_eq!(ordered.len(), n);
         if ordered.iter().copied().eq(0..n) {
             return Vec::new();
