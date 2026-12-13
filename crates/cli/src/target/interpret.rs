@@ -161,7 +161,8 @@ pub(super) fn report_type_conflict(
                 position(&doc.path, &data, offset),
                 position(&schema.path, &schema.original, start + pos),
             ];
-            locations.sort();
+            // Go sorts the source filenames before adding the display prefix.
+            locations.sort_by(|a, b| a.trim_start_matches("./").cmp(b.trim_start_matches("./")));
             let literal = materialized_to_cue_expr(input);
             return Err(CliError::Plain(format!(
                 "{key}: conflicting values {literal} and {expected} (mismatched types {actual} and {expected}):\n    {}\n    {}",
@@ -293,7 +294,8 @@ pub(super) fn report_selected_conflict(
             schema,
             position(&doc.path, &data, data.len() - data.trim_start().len()),
         ];
-        locations.sort();
+        // Go sorts the source filenames before adding the display prefix.
+        locations.sort_by(|a, b| a.trim_start_matches("./").cmp(b.trim_start_matches("./")));
         return Err(CliError::Plain(format!(
             "{}:\n    {}\n    {}",
             first.message, locations[0], locations[1]
