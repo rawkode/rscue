@@ -1129,6 +1129,7 @@ where
                 }
             } else {
                 let is_eval_err = as_selector
+                    && !st.has_pending_fields
                     && (st.is_closed
                         || state.arena.vertex(struct_vertex).conjuncts.iter().any(|c| {
                             let mut scope = Some(c.env);

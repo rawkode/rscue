@@ -632,3 +632,18 @@ fn bottom_guards_observe_late_conflicts_in_indirect_dependencies() {
         assert_eq!(export(&src)["out"], expected, "{src}");
     }
 }
+
+#[test]
+fn missing_selectors_wait_for_incomplete_comprehensions_in_closed_structs() {
+    for schema in [
+        "#X: {flag: FLAG, if flag {a:1}}",
+        "#X: close({flag: FLAG, if flag {a:1}})",
+    ] {
+        let input = format!("{schema}\nresult: #X.a");
+        let incomplete = evaluate(&input.replace("FLAG", "bool"));
+        assert!(!incomplete.has_errors(), "{input}");
+        assert!(export_json(&incomplete.value).is_err());
+        assert!(evaluate(&input.replace("FLAG", "false")).has_errors());
+        assert_eq!(export(&input.replace("FLAG", "true"))["result"], 1);
+    }
+}

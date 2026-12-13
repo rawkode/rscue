@@ -2784,6 +2784,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         let mut out = StructData {
             embedded_scalar,
             has_plain_literal: sa.has_plain_literal || sb.has_plain_literal,
+            has_pending_fields: sa.has_pending_fields || sb.has_pending_fields,
             has_ellipsis: sa.has_ellipsis || sb.has_ellipsis,
             is_closed: sa.is_closed || sb.is_closed,
             validators: SmallVec::new(),

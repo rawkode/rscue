@@ -4511,6 +4511,7 @@ fn expand_struct<R, B, C, CD, DR>(
     let mut closed_cycles: SmallVec<[(usize, usize); 1]> = SmallVec::new();
 
     let mut branch_conditions = false;
+    let mut incomplete_fields = false;
     for _pass in 0..32 {
         let mut progress = false;
 
@@ -5077,6 +5078,7 @@ fn expand_struct<R, B, C, CD, DR>(
                     }
                 }
                 Err(_) => {
+                    incomplete_fields = true;
                     comp_done[idx] = true;
                 }
             }
@@ -5142,6 +5144,7 @@ fn expand_struct<R, B, C, CD, DR>(
                         if (b.kind == BottomKind::Cycle && state.eval_depth > 1 && has_fields)
                             || struct_has_evaluated_field_hard_bottom(target_vid, &state.arena)
                         {
+                            incomplete_fields |= b.kind == BottomKind::Cycle;
                             comp_done[idx] = true;
                         } else {
                             state.arena.vertex_mut(target_vid).value = VertexValue::Bottom(b);
@@ -5157,6 +5160,12 @@ fn expand_struct<R, B, C, CD, DR>(
         if !progress {
             break;
         }
+    }
+
+    if incomplete_fields
+        && let VertexValue::Struct(st) = &mut state.arena.vertex_mut(target_vid).value
+    {
+        Arc::make_mut(st).has_pending_fields = true;
     }
 
     // Each boundary in a cycle admits the same fields and patterns.
@@ -6694,6 +6703,7 @@ fn merge_struct_data_into_vertex<R, B, C, CD, DR>(
         _ => StructData::default(),
     };
     st.has_plain_literal |= other.has_plain_literal;
+    st.has_pending_fields |= other.has_pending_fields;
     st.has_ellipsis |= other.has_ellipsis;
     st.is_closed |= other.is_closed;
     for attr in &other.attrs {
