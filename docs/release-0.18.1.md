@@ -38,7 +38,9 @@ overwrites. Use `-f` with `eval` or `export` when replacing existing output.
 1. Update the Rust toolchain and all direct `rscue-*` dependencies together.
    Check the resolved versions with `cargo tree`. A partial update can
    leave 0.18.0 code matching an older set of enum variants against newer
-   types. Keep a known working lockfile until the upgrade builds and tests.
+   types. In local build checks, the published 0.18.0 CLI, evaluator, export,
+   HIR and standard library crates failed to compile against the new libraries.
+   Keep a known working lockfile until the upgrade builds and tests.
 2. Construct options using `..Default::default()` or the builders. For CLI
    language behavior, set `EvalOptions::fallback_language_version` to
    `Some("v0.18.0".into())` and `check_unused` to `true`. The library keeps
@@ -52,13 +54,20 @@ overwrites. Use `-f` with `eval` or `export` when replacing existing output.
    `FieldInfo::presence` for optional or required fields. Use
    `BottomData::new` and `as_info()` to preserve the additional context for
    paths, related spans and alternative failures. Diagnostics can carry a
-   value path for input location mapping.
+   value path for input location mapping. Construct internal errors with
+   `BottomPayload::new`. Its `is_custom` field distinguishes a call to
+   `error(message)` from a bottom literal.
 5. Review exhaustive matches on `BoundOp` (equality), `ExportFormat` and
    `AnyExporter` (TOML and binary), `EvalNode` (deferred expressions and
-   struct diagnostics) and `ArenaView` (shared validators and bottom details).
+   struct diagnostics), `ArenaView` (shared validators and bottom details)
+   and `CloseMode` (including `CloseCall` for a single application of `close`).
    AST and HIR list and slice nodes carry `open_by_default`. HIR references
    and universe symbols also cover `self`, `matchN`, `matchIf` and `__closeAll`.
-6. Module source kinds are represented by `SourceKind`. Use `as_str()` at
+6. Implement `ValueView::pending_fields` to return the diagnostic when a
+   guard or a computed label is unresolved. The default implementation of
+   `struct_has_pending_fields` derives its answer from that method. Known
+   fields remain selectable while data export waits for a complete field set.
+7. Module source kinds are represented by `SourceKind`. Use `as_str()` at
    text boundaries. Use `rscue_loader::semver::is_valid` for version checks.
    The `memory-registry` feature enables the reusable local registry. The
    `schema` feature of `rscue-export` enables schema output.
@@ -70,8 +79,22 @@ distinguish export comparisons from exit status and compile-only checks.
 Two upstream evaluation archives have known export differences. A selector
 such as `-e x.a` can also succeed despite a conflicting sibling `x._b`.
 This follows the intended behavior in [CUE issue 3930](https://github.com/cue-lang/cue/issues/3930).
-Selecting the entire `x` still reports the conflict. Generated
-source, diagnostics and some recursive or incomplete expressions can also
-differ from Go CUE. Use project-specific tests for schema conversion.
+Selecting the entire `x` still reports the conflict.
+
+A field selected from a definition retains its restrictions, as specified
+in [Definitions and hidden fields](https://github.com/cue-lang/cue/blob/81b90d2963ed1d60b99306e45507fe6d73f37bb5/doc/ref/spec.md#definitions-and-hidden-fields).
+For example, rscue rejects `extra` in the following input. Go CUE v0.18.0
+accepts it after the intermediate unification with `{}`.
+
+```cue
+#Meta: meta: {name: "x"}
+m: #Meta & {}
+v: m.meta & {extra: 1}
+```
+
+Use `m.meta...` to open the selected value explicitly. Generated source,
+diagnostics, recursive schemas and default selection in nested disjunctions
+can also differ from Go CUE. Support for experimental user-defined functions
+and named arguments is incomplete. Use project-specific tests for schema conversion.
 The [CLI guide](cli.md) covers Go build constraints, workflow ordering and
 editor diagnostics for remote imports.
