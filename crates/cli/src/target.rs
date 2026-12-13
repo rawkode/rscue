@@ -485,8 +485,11 @@ pub fn execute_eval_request_with_fs<F: FileSystem>(
     )
 }
 
-// The visitor returns true when diagnostics need to retain this document's source.
-type ValidationVisitor<'a> = dyn FnMut(&EvaluatedValue) -> bool + Send + 'a;
+// Only invalid documents retain a source. When collecting all errors, a
+// location improvement for one record must not short-circuit later records.
+#[derive(PartialEq, Eq)]
+pub(crate) enum ValidationAction { Discard, Retain, RetainAll }
+type ValidationVisitor<'a> = dyn FnMut(&EvaluatedValue) -> ValidationAction + Send + 'a;
 
 /// Consume independent document values immediately. CUE-only roots stay in the batch.
 pub(crate) fn evaluate_for_vet(
@@ -639,8 +642,15 @@ fn evaluate_inputs<F: FileSystem>(
                     let doc = entry?;
                     let id = source_map.next_file_id();
                     let value = session.validate(&doc.value, rscue_core::Span::new(id, 0, 0));
-                    if consume(&value) {
-                        interpret::report_type_conflict(&schemas, &value, &doc, &work_dir, fs)?;
+                    let action = consume(&value);
+                    if action != ValidationAction::Discard {
+                        if action == ValidationAction::Retain {
+                            interpret::report_selected_conflict(
+                                req.schemas, &base_loaded.packages[base_loaded.roots[0]],
+                                &source_map, &value, &doc, &work_dir, fs,
+                            )?;
+                            interpret::report_type_conflict(&schemas, &value, &doc, &work_dir, fs)?;
+                        }
                         let actual = source_map
                             .add_file(doc.display_name(), materialized_to_cue_expr(&doc.value));
                         debug_assert_eq!(id, actual);

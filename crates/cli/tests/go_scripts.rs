@@ -50,11 +50,6 @@ const KNOWN_GAPS: &[(&str, usize, &str)] = &[
     ("mod_absolute_package", 22, "cue cmd is not implemented"),
     ("mod_absolute_package", 25, "cue cmd is not implemented"),
     (
-        "mod_absolute_package",
-        29,
-        "vet -d renders conflicts against the synthetic eval expression instead of Go's source positions",
-    ),
-    (
         "modtidy_with_build_attrs",
         20,
         "eval prints single-field structs with braces, not Go's `x: self: ...`",

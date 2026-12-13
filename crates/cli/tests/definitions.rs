@@ -341,3 +341,32 @@ fn legacy_embedding_opens_only_the_literal_with_an_ellipsis() {
     .unwrap();
     success(vet());
 }
+
+#[test]
+fn vet_reports_the_original_selected_value_and_json_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    std::fs::write(
+        cwd.join("a.cue"),
+        "package demo\nself: \"expected\"\n#Data: name: string\n",
+    )
+    .unwrap();
+    std::fs::write(cwd.join("in.json"), "\"other\"\n").unwrap();
+    let result = run(cwd, &["vet", "-d", "self", "a.cue", "in.json"]);
+    assert!(!result.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&result.stderr),
+        "conflicting values \"expected\" and \"other\":\n    ./a.cue:2:7\n    ./in.json:1:1\n"
+    );
+    std::fs::write(
+        cwd.join("in.json"),
+        "{\n  \"name\":\"x\",\n  \"bad\":true\n}\n",
+    )
+    .unwrap();
+    let result = run(cwd, &["vet", "-d", "#Data", "a.cue", "in.json"]);
+    assert!(!result.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&result.stderr),
+        "bad: field not allowed:\n    ./in.json:3:4\n"
+    );
+}

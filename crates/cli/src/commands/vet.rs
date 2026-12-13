@@ -6,7 +6,7 @@ use rscue_evaluator::{EvalOptions, TagBinding};
 use crate::args::VetArgs;
 use crate::diag::collect_value_diagnostics;
 use crate::error::CliError;
-use crate::target::{EvalRequest, evaluate_for_vet};
+use crate::target::{EvalRequest, ValidationAction, evaluate_for_vet};
 use crate::traits::{CliCommand, CliContext, ExecutionMode};
 
 /// Executes `rscue vet`.
@@ -66,9 +66,15 @@ impl CliCommand for VetCommand {
                 let retain_source = !collected.is_clean();
                 value_errors.extend(collected.hard_errors);
                 incomplete_errors.extend(collected.incomplete_errors);
-                retain_source
+                if !retain_source {
+                    ValidationAction::Discard
+                } else if self.all_errors {
+                    ValidationAction::RetainAll
+                } else {
+                    ValidationAction::Retain
+                }
             } else {
-                false
+                ValidationAction::Discard
             }
         };
         let batch = evaluate_for_vet(

@@ -205,3 +205,99 @@ fn next_field(text: &str, key: &str) -> Option<(usize, usize)> {
         m.get(0)?.end(),
     ))
 }
+/// The synthetic field used for -d is an implementation detail. On failure,
+/// recover locations from the original documents only when the match is
+/// unique. No source lookup is needed for a successful streamed validation.
+pub(super) fn report_selected_conflict(
+    selectors: &[String],
+    package: &LoadedPackage,
+    sources: &InMemorySourceMap,
+    value: &EvaluatedValue,
+    doc: &DataDocument,
+    dir: &Path,
+    fs: &impl FileSystem,
+) -> Result<(), CliError> {
+    use rscue_core::{BottomKind, SourceFile};
+    let [selector] = selectors else {
+        return Ok(());
+    };
+    if doc.doc_index != 0 || doc.path.extension().is_none_or(|ext| ext != "json") {
+        return Ok(());
+    }
+    let Some(first) = crate::diag::collect_value_diagnostics(value, false)
+        .hard_errors
+        .into_iter()
+        .next()
+    else {
+        return Ok(());
+    };
+    if let Some(key) = first.message.strip_suffix(": field not allowed")
+        && let MaterializedValue::Struct(data) = &doc.value
+        && data.fields.contains_key(key)
+        && let Ok(text) = fs.read_source(&dir.join(&doc.path))
+        && let Some((start, _)) = field_location(&text, key)
+    {
+        return Err(CliError::Plain(format!(
+            "{}:\n    {}",
+            first.message,
+            position(&doc.path, &text, start)
+        )));
+    }
+    let Some(bottom) = value.bottom_info() else {
+        return Ok(());
+    };
+    if bottom.kind != BottomKind::Conflict
+        || !first.message.starts_with("conflicting values ")
+        || !selector
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '#' | '$'))
+    {
+        return Ok(());
+    }
+    let Ok(data) = fs.read_source(&dir.join(&doc.path)) else {
+        return Ok(());
+    };
+    let actual = materialized_to_cue_expr(&doc.value);
+    let Some(expected) = first
+        .message
+        .strip_prefix("conflicting values ")
+        .and_then(|s| s.strip_suffix(&format!(" and {actual}")))
+    else {
+        return Ok(());
+    };
+    let mut found = None;
+    for file in &package.files {
+        let Some(src) = sources.get_file(file.file_id) else {
+            continue;
+        };
+        let Some((_, offset)) = field_location(src.source(), selector) else {
+            continue;
+        };
+        let Some(rest) = src.source()[offset..].strip_prefix(expected) else {
+            continue;
+        };
+        if !rest.is_empty() && !rest.starts_with(|c: char| c.is_whitespace() || c == ',') {
+            continue;
+        }
+        if found.is_some() {
+            return Ok(());
+        }
+        found = Some(position(
+            file.path.strip_prefix(dir).unwrap_or(&file.path),
+            src.source(),
+            offset,
+        ));
+    }
+    if let Some(schema) = found {
+        let mut locations = [
+            schema,
+            position(&doc.path, &data, data.len() - data.trim_start().len()),
+        ];
+        locations.sort();
+        return Err(CliError::Plain(format!(
+            "{}:\n    {}\n    {}",
+            first.message, locations[0], locations[1]
+        )));
+    }
+    Ok(())
+}
