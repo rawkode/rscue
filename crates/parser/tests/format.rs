@@ -49,3 +49,22 @@ fn continuations_end_at_the_last_operand() {
         "#T: {\"ONE\", #enumValue: 1} |\n\t{\"TWO\", #enumValue: 2}\n",
     );
 }
+
+#[test]
+fn compact_output_keeps_literal_whitespace_and_inserts_separators() {
+    use rscue_parser::format::compact_source;
+    let input = r#"// not a value
+a: 1 // first
+b: {
+    x:  [1, 2, 3,]
+    y:  "keep  spaces, // and \(a)"
+    z?: string
+}
+c: -2
+"#;
+    let expected =
+        "a: 1, b: {x: [1, 2, 3], y: \"keep  spaces, // and \\(a)\", z?: string}, c: -2\n";
+    assert_eq!(compact_source(input).unwrap(), expected);
+    assert_eq!(compact_source(expected).unwrap(), expected);
+    assert!(compact_source("field: {").is_err());
+}

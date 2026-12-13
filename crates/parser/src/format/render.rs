@@ -33,7 +33,13 @@ struct Group {
     bracket: bool,
 }
 
-pub(super) fn format(src: &str, raw: &[Token<'_>], layout: &Layout, options: Options) -> String {
+pub(super) fn format(
+    src: &str,
+    raw: &[Token<'_>],
+    layout: &Layout,
+    options: Options,
+    compact: bool,
+) -> String {
     // Keep interpolation segments together, including nested strings. Their
     // literal whitespace cannot be inferred from the spacing between tokens.
     let mut tokens = Vec::with_capacity(raw.len());
@@ -52,6 +58,9 @@ pub(super) fn format(src: &str, raw: &[Token<'_>], layout: &Layout, options: Opt
         tokens.push(token);
     }
     let groups = groups(src, &tokens, layout);
+    if compact {
+        return compact_tokens(&tokens, &groups, layout);
+    }
     let mut stack = Vec::<Group>::new();
     let mut lines = Vec::new();
     let mut line = Line::default();
@@ -191,6 +200,40 @@ pub(super) fn format(src: &str, raw: &[Token<'_>], layout: &Layout, options: Opt
         out.push('\n');
     }
     out
+}
+
+fn compact_tokens(tokens: &[Token<'_>], groups: &[Group], layout: &Layout) -> String {
+    let mut result = String::new();
+    let mut stack = Vec::new();
+    let mut prev = None;
+    for (i, &token) in tokens.iter().enumerate() {
+        if token.kind == K::Comma
+            && tokens
+                .get(i + 1)
+                .is_none_or(|next| matches!(next.kind, K::RParen | K::RBracket | K::RBrace))
+        {
+            continue;
+        }
+        let group = stack.last().copied().unwrap_or_default();
+        if prev.is_some_and(|left| space(left, token, group, layout)) {
+            result.push(' ');
+        }
+        match token.kind {
+            K::LParen | K::LBracket | K::LBrace => stack.push(groups[i]),
+            K::RParen | K::RBracket | K::RBrace => {
+                stack.pop();
+            }
+            _ => {}
+        }
+        if token.kind == K::Comma {
+            result.push(',');
+        } else {
+            result.push_str(token.slice);
+        }
+        prev = Some(token);
+    }
+    result.push('\n');
+    result
 }
 
 fn groups(src: &str, tokens: &[Token<'_>], layout: &Layout) -> Vec<Group> {
