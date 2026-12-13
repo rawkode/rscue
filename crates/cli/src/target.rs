@@ -506,8 +506,13 @@ pub fn execute_eval_request_with_fs<F: FileSystem>(
 // Only invalid documents retain a source. When collecting all errors, a
 // location improvement for one record must not short-circuit later records.
 #[derive(PartialEq, Eq)]
-pub(crate) enum ValidationAction { Discard, Retain, RetainAll }
-type ValidationVisitor<'a> = dyn FnMut(&EvaluatedValue, Option<rscue_core::Span>) -> ValidationAction + Send + 'a;
+pub(crate) enum ValidationAction {
+    Discard,
+    Retain,
+}
+pub(crate) use origins::ValidationInput;
+type ValidationVisitor<'a> =
+    dyn FnMut(&EvaluatedValue, Option<ValidationInput<'_>>) -> ValidationAction + Send + 'a;
 
 /// Keep the streaming path for independent documents. Explicit placement
 /// groups records within each input before unifying them with the package.
@@ -745,15 +750,12 @@ fn evaluate_inputs<F: FileSystem>(
                     let id = source_map.next_file_id();
                     let span = rscue_core::Span::new(id, 0, 0);
                     let value = session.validate(&doc.value, span);
-                    let action = consume(&value, Some(span));
-                    if action != ValidationAction::Discard {
-                        if action == ValidationAction::Retain {
-                            interpret::report_selected_conflict(
-                                req.schemas, &base_loaded.packages[base_loaded.roots[0]],
-                                &source_map, &value, &doc, &work_dir, fs,
-                            )?;
-                            interpret::report_type_conflict(&schemas, &value, &doc, &work_dir, fs)?;
-                        }
+                    let input = ValidationInput {
+                        span,
+                        sources: &source_map,
+                        data: &doc.value,
+                    };
+                    if consume(&value, Some(input)) == ValidationAction::Retain {
                         let actual = source_map
                             .add_file(doc.display_name(), materialized_to_cue_expr(&doc.value));
                         debug_assert_eq!(id, actual);
@@ -794,6 +796,7 @@ fn evaluate_inputs<F: FileSystem>(
         let mut doc_loaded = base_loaded;
         for entry in documents {
             let doc = entry?;
+            let file = batch_map.next_file_id();
             inject_data_doc(
                 &mut doc_loaded,
                 primary_idx,
@@ -822,7 +825,12 @@ fn evaluate_inputs<F: FileSystem>(
             doc_loaded.packages[primary_idx].files.pop();
             for (expr, value) in batch.items {
                 if let Some(consume) = &mut visit {
-                    consume(&value, None);
+                    let input = ValidationInput {
+                        span: rscue_core::Span::new(file, 0, 0),
+                        sources: &batch_map,
+                        data: &doc.value,
+                    };
+                    consume(&value, Some(input));
                 } else {
                     let label = if req.expressions.is_empty() {
                         doc.display_name()
@@ -845,7 +853,6 @@ fn evaluate_inputs<F: FileSystem>(
     // Merge all data documents into the primary root package.
     let mut merged_loaded = base_loaded;
     let schema_files = merged_loaded.packages[primary_idx].files.len();
-    let mut schema_input = None;
     for entry in documents {
         let doc = entry?;
         inject_data_doc(
@@ -855,9 +862,6 @@ fn evaluate_inputs<F: FileSystem>(
             &doc,
             pkg_name.as_deref(),
         );
-        if !schemas.is_empty() && req.expressions.is_empty() {
-            schema_input = Some(doc);
-        }
     }
 
     // When combining data and CUE, the data is the initial value and
@@ -877,11 +881,6 @@ fn evaluate_inputs<F: FileSystem>(
         req.expressions,
     )?;
     batch.original_inputs = original_inputs;
-    if let Some(doc) = schema_input
-        && let [(_, value)] = batch.items.as_slice()
-    {
-        interpret::report_type_conflict(&schemas, value, &doc, &work_dir, fs)?;
-    }
     Ok(batch)
 }
 

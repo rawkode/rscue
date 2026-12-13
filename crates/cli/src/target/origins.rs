@@ -12,6 +12,8 @@ pub(super) type Inputs = BTreeMap<String, (DataFormat, String)>;
 
 struct Document {
     file: FileId,
+    schema: bool,
+    json: bool,
     locations: HashMap<String, DataLocation>,
 }
 
@@ -41,19 +43,35 @@ impl EvalBatch {
                 let Some(doc) = documents.get(&name) else {
                     continue;
                 };
-                let mut location_path = path;
+                let type_path;
+                let mut location_path = if doc.schema {
+                    if !error.message.contains("mismatched types") {
+                        continue;
+                    }
+                    type_path = schema_type(path);
+                    &type_path
+                } else {
+                    path
+                };
                 // A missing field has no position of its own. CUE points at
                 // the nearest present parent object and the schema declaration.
                 if required {
                     while !location_path.is_empty() {
-                        location_path = location_path.rsplit_once('.').map_or("", |(p, _)| p);
+                        let last = segments(location_path).last().unwrap_or_default();
+                        let n = location_path.len().saturating_sub(last.len() + 1);
+                        location_path = &location_path[..n];
                         if doc.locations.contains_key(location_path) {
                             break;
                         }
                     }
                 }
                 if let Some(position) = doc.locations.get(location_path) {
-                    let offset = if key { position.key } else { position.value };
+                    let offset = if key || doc.schema {
+                        // JSON positions refer to the first byte inside the key's quotes.
+                        position.key + usize::from(doc.json)
+                    } else {
+                        position.value
+                    };
                     if let Ok(offset) = u32::try_from(offset) {
                         *span = Span::new(doc.file, offset, offset);
                     }
@@ -94,13 +112,140 @@ fn load(
     let Ok(locations) = locations else {
         return;
     };
-    let file = sources.add_file(name, text);
+    let converted = name
+        .strip_prefix("<converted ")
+        .and_then(|n| n.strip_suffix('>'));
+    let file = sources.add_file(converted.unwrap_or(name), text);
     for (i, locations) in locations.into_iter().enumerate() {
         let label = if i == 0 {
             name.to_owned()
         } else {
             format!("{name}#{}", i + 1)
         };
-        documents.insert(label, Document { file, locations });
+        documents.insert(
+            label,
+            Document {
+                file,
+                schema: converted.is_some(),
+                json: format == DataFormat::Json,
+                locations,
+            },
+        );
     }
+}
+
+/// The source id is reserved only for the lifetime of a successful row.
+/// Failed rows retain it so their diagnostics can be mapped after streaming.
+pub(crate) struct ValidationInput<'a> {
+    pub span: Span,
+    pub sources: &'a InMemorySourceMap,
+    pub data: &'a rscue_core::MaterializedValue,
+}
+
+impl ValidationInput<'_> {
+    pub fn locate(&self, collected: &mut crate::diag::CollectedValidation) {
+        let synthetic = |span: Span| {
+            self.sources
+                .get_file(span.file)
+                .is_some_and(|f| f.path() == "<eval-expr>")
+        };
+        for issue in &mut collected.hard_errors {
+            if issue.message.ends_with("field not allowed")
+                && let Some(path) = issue.value_path.as_deref()
+                && !path.is_empty()
+                && contains_field(self.data, path)
+            {
+                issue.span = self.span;
+                issue.secondary.clear();
+            } else if issue.message.contains("conflicting values ") {
+                // A reference supplied to -d has both its temporary selector
+                // and a declaration. Only hide the selector if the definition
+                // and the input are independently available.
+                let is_definition = |span: Span| {
+                    !span.is_dummy() && span.file != self.span.file && !synthetic(span)
+                };
+                if synthetic(issue.span)
+                    && let Some(i) = issue.secondary.iter().position(|s| is_definition(s.span))
+                {
+                    issue.span = issue.secondary.remove(i).span;
+                }
+                if is_definition(issue.span)
+                    || issue.secondary.iter().any(|s| is_definition(s.span))
+                {
+                    issue.secondary.retain(|s| !synthetic(s.span));
+                }
+            }
+        }
+        for issue in &mut collected.incomplete_errors {
+            if issue.message.ends_with("field is required but not present") {
+                if !issue.span.is_dummy() {
+                    issue
+                        .secondary
+                        .push(rscue_core::SecondarySpan::bare(issue.span));
+                }
+                issue.span = self.span;
+            }
+        }
+    }
+}
+
+// Diagnostic labels are already CUE-quoted. Split on separators outside
+// strings, keeping literal dots in names such as "example.org/label".
+fn segments(mut path: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        if path.is_empty() {
+            return None;
+        }
+        let mut quoted = false;
+        let mut chars = path.char_indices();
+        while let Some((offset, ch)) = chars.next() {
+            match ch {
+                '\\' if quoted => {
+                    chars.next();
+                }
+                '"' => quoted = !quoted,
+                '.' if !quoted => {
+                    let field = &path[..offset];
+                    path = &path[offset + 1..];
+                    return Some(field);
+                }
+                _ => {}
+            }
+        }
+        Some(std::mem::take(&mut path))
+    })
+}
+
+fn contains_field(mut data: &dyn rscue_core::ValueView, path: &str) -> bool {
+    for part in segments(path) {
+        let field = if let Ok(index) = part.parse() {
+            data.list_elem(index)
+        } else if part.starts_with('"') {
+            serde_json::from_str::<String>(part)
+                .ok()
+                .and_then(|k| data.lookup_field(&k))
+        } else {
+            data.lookup_field(part)
+        };
+        match field {
+            Some(child) => data = child,
+            None => return false,
+        }
+    }
+    true
+}
+
+fn schema_type(path: &str) -> String {
+    let mut result = String::new();
+    for part in segments(path) {
+        if part.parse::<usize>().is_ok() {
+            result.push_str("items.");
+        } else {
+            result.push_str("properties.");
+            result.push_str(part);
+            result.push('.');
+        }
+    }
+    result.push_str("type");
+    result
 }

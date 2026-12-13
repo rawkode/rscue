@@ -578,3 +578,77 @@ result: openapi.MarshalSchema(config, schema)
         assert!(!run(cwd, &args).status.success());
     }
 }
+
+#[test]
+fn vet_maps_all_selected_record_errors_without_rereading_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    std::fs::write(
+        cwd.join("a.cue"),
+        "package demo\nself: \"expected\"\n#Data: name: string\n",
+    )
+    .unwrap();
+    std::fs::write(cwd.join("one.json"), "\"other\"\n").unwrap();
+    std::fs::write(cwd.join("two.json"), "\"again\"\n").unwrap();
+    std::fs::write(cwd.join("keys.json"), "{\"name\":\"x\",\"bad\": 1}\n").unwrap();
+    std::fs::write(cwd.join("keys.yaml"), "name: \"x\"\n\"bad\": 1\n").unwrap();
+    for flags in [&["vet"][..], &["vet", "-E"][..]] {
+        for (inputs, expected) in [
+            (
+                ["-d", "self", "a.cue", "one.json", "two.json"],
+                "\
+conflicting values \"expected\" and \"other\":
+    ./a.cue:2:7
+    ./one.json:1:1
+conflicting values \"expected\" and \"again\":
+    ./a.cue:2:7
+    ./two.json:1:1
+",
+            ),
+            (
+                ["-d", "#Data", "a.cue", "keys.json", "keys.yaml"],
+                "\
+bad: field not allowed:
+    ./keys.json:1:14
+bad: field not allowed:
+    ./keys.yaml:2:1
+",
+            ),
+        ] {
+            let out = run(cwd, &[flags, &inputs].concat());
+            assert!(!out.status.success());
+            assert_eq!(String::from_utf8_lossy(&out.stderr), expected);
+        }
+    }
+}
+
+#[test]
+fn json_schema_type_errors_keep_siblings_and_quoted_label_positions() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    std::fs::write(cwd.join("nestedschema.json"),
+        r#"{"properties":{"a.b":{"type":"object","properties":{"v":{"type":"integer"}}},"age":{"type":"integer"}},"type":"object"}"#).unwrap();
+    std::fs::write(
+        cwd.join("nested.json"),
+        r#"{"a.b":{"v": "bad"},"age":"bad"}"#,
+    )
+    .unwrap();
+    for cmd in ["vet", "export"] {
+        let out = run(
+            cwd,
+            &[cmd, "nested.json", "jsonschema:", "nestedschema.json"],
+        );
+        assert!(!out.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            "\
+\"a.b\".v: conflicting values \"bad\" and int (mismatched types string and int):
+    ./nested.json:1:14
+    ./nestedschema.json:1:59
+age: conflicting values \"bad\" and int (mismatched types string and int):
+    ./nested.json:1:27
+    ./nestedschema.json:1:86
+"
+        );
+    }
+}

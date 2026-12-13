@@ -1,12 +1,12 @@
 //! `rscue vet` subcommand implementation.
 
-use rscue_core::{Diagnostic, Severity, Span};
+use rscue_core::{Diagnostic, Severity};
 use rscue_evaluator::{EvalOptions, TagBinding};
 
 use crate::args::VetArgs;
 use crate::diag::collect_value_diagnostics;
 use crate::error::CliError;
-use crate::target::{EvalRequest, ValidationAction, evaluate_command};
+use crate::target::{EvalRequest, ValidationAction, ValidationInput, evaluate_command};
 use crate::traits::{CliCommand, CliContext, ExecutionMode};
 
 /// Executes `rscue vet`.
@@ -61,22 +61,14 @@ impl CliCommand for VetCommand {
 
         let mut value_errors = Vec::new();
         let mut incomplete_instances = false;
-        let mut validate = |val: &rscue_evaluator::EvaluatedValue, input: Option<Span>| {
+        let mut validate = |val: &rscue_evaluator::EvaluatedValue,
+                            input: Option<ValidationInput<'_>>| {
             let mut collected = collect_value_diagnostics(val, true);
             if collected.is_clean() {
                 return ValidationAction::Discard;
             }
-            if let Some(span) = input {
-                for error in &mut collected.incomplete_errors {
-                    if error.message.ends_with("field is required but not present") {
-                        if !error.span.is_dummy() {
-                            error
-                                .secondary
-                                .push(rscue_core::SecondarySpan::bare(error.span));
-                        }
-                        error.span = span;
-                    }
-                }
+            if let Some(input) = &input {
+                input.locate(&mut collected);
             } else if self.args.concrete.is_none() && collected.has_incomplete_errors() {
                 incomplete_instances = true;
             }
@@ -88,11 +80,7 @@ impl CliCommand for VetCommand {
                 return ValidationAction::Discard;
             }
             value_errors.extend(errors);
-            if self.all_errors {
-                ValidationAction::RetainAll
-            } else {
-                ValidationAction::Retain
-            }
+            ValidationAction::Retain
         };
         let mut batch = evaluate_command(
             ctx,
