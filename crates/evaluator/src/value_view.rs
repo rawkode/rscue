@@ -871,6 +871,19 @@ impl EvaluatedValue {
         Self { root, diagnostics }
     }
 
+    /// Place this value under one field without copying or re-evaluating it.
+    #[must_use]
+    pub fn under_field(self, field: FieldInfo) -> Self {
+        let root = EvalNode::Struct {
+            fields: vec![(field, self.root)],
+            field_index: None,
+            patterns: Vec::new(),
+            attrs: Vec::new(),
+            is_closed: false,
+        };
+        Self::with_diagnostics(Arc::new(root), self.diagnostics)
+    }
+
     #[inline]
     pub fn as_view(&self) -> EvalValueView<'_> {
         EvalValueView::new(&self.root)

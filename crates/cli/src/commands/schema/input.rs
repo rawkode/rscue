@@ -185,11 +185,11 @@ fn render(
             if !doc.is_empty() {
                 titles.push(doc);
             }
-            let mut value = context.expression(schema, !args.paths.is_empty())?;
-            if args.paths.is_empty() && value.starts_with('{') && value.ends_with('}') {
+            let mut value = context.expression(schema, !args.placement.paths.is_empty())?;
+            if args.placement.paths.is_empty() && value.starts_with('{') && value.ends_with('}') {
                 value = value[1..value.len() - 1].trim().to_owned();
             }
-            for path in args.paths.iter().rev() {
+            for path in args.placement.paths.iter().rev() {
                 let key = path.trim().trim_end_matches(':');
                 value = format!("{key}: {value}");
             }

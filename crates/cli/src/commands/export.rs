@@ -6,7 +6,7 @@ use rscue_export::{AnyExporter, CueExporter, CueOptions, ExportFormat, JsonOptio
 use super::render::{BatchRenderPlan, output_target, render_batch};
 use crate::args::{ExportArgs, OutputFormatArg};
 use crate::error::CliError;
-use crate::target::{EvalRequest, execute_eval_request};
+use crate::target::{EvalRequest, evaluate_command};
 use crate::traits::{CliCommand, CliContext, ExecutionMode};
 
 /// Executes `rscue export`.
@@ -58,7 +58,7 @@ impl CliCommand for ExportCommand {
             concrete: true,
             all_definitions: false,
             expression: None,
-            package_name: self.args.package.clone(),
+            package_name: self.args.package.clone().filter(|_| !self.args.force),
             skip_teardown: mode == ExecutionMode::OneShot,
             export_data_only: matches!(
                 format,
@@ -71,23 +71,27 @@ impl CliCommand for ExportCommand {
             ..EvalOptions::default()
         };
 
-        let batch = execute_eval_request(
+        let batch = evaluate_command(
             ctx,
             &EvalRequest {
                 inputs: &self.args.inputs,
                 eval_options: &eval_options,
                 expressions: &self.args.expressions,
                 schemas: &self.args.schemas,
-                independent_data_docs: false,
+                independent_data_docs: self.args.placement.merge == Some(false),
                 require_schema_for_data: false,
             },
+            &self.args.placement,
+            None,
         )?;
 
         let mut plan = BatchRenderPlan::new(encoding, true);
         match format {
             ExportFormat::Cue => {
+                plan.package_header = self.args.package.as_deref().filter(|pkg| !pkg.is_empty());
                 plan.exporter = AnyExporter::Cue(
-                    CueExporter::new(CueOptions::export().with_use_tabs(true)).with_cli_layout(true),
+                    CueExporter::new(CueOptions::export().with_use_tabs(true))
+                        .with_cli_layout(true),
                 );
             }
             ExportFormat::Json => {

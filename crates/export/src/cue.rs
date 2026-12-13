@@ -389,7 +389,11 @@ impl CueExporter {
                     return None;
                 }
                 field = Some((info, child));
-            } else if self.options.concrete_only && !info.is_optional {
+            } else if self.options.concrete_only
+                && !info.is_optional
+                && check_non_optional_bottoms(child, None).is_err()
+            {
+                // The full writer reports a bottom under the original path.
                 return None;
             }
         }

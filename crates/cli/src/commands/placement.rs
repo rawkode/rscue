@@ -2,28 +2,53 @@
 //! scope of one input record, or in the explicit --with-context envelope.
 use std::path::Path;
 
-use rscue_core::{FileId, MaterializedValue, Severity, ValueView, VecDiagnosticSink, rawarg};
-use rscue_evaluator::{CueEvaluator, EvalOptions};
+use rscue_core::{
+    FieldInfo, FileId, MaterializedValue, Severity, ValueView, VecDiagnosticSink, rawarg,
+};
+use rscue_evaluator::{CueEvaluator, EvalOptions, EvaluatedValue};
 use rscue_parser::{Decl, FieldConstraint, FieldLabelKind, parse_file};
 
 use super::mod_common::plain;
 use super::schema::{label, quoted};
-use crate::args::ConversionArgs;
+use crate::args::PlacementArgs;
 use crate::error::CliError;
-use crate::target::{materialized_to_cue_expr, materialized_to_cue_file};
+use crate::target::{DataDocument, materialized_to_cue_expr, materialized_to_cue_file};
+
+pub(crate) type Record = (Vec<String>, MaterializedValue);
 
 enum Component {
     Label(String),
     Expression(String),
 }
 
-pub(super) struct Placement {
+pub(crate) struct Placement {
+    list: bool,
     components: Vec<Component>,
     with_context: bool,
 }
 
 impl Placement {
-    pub fn new(args: &ConversionArgs) -> Result<Self, CliError> {
+    pub fn for_evaluation(
+        args: &PlacementArgs,
+        has_schema: bool,
+    ) -> Result<Option<Self>, CliError> {
+        if !args.list && args.paths.is_empty() {
+            if args.with_context {
+                return Err(plain(
+                    r#"flag "with-context" must be used with at least one of flag "path", "list", or "files""#,
+                ));
+            }
+            return Ok(None);
+        }
+        if has_schema {
+            return Err(plain(
+                r#"cannot combine --schema flag with flag "path", "list", or "files""#,
+            ));
+        }
+        Self::new(args).map(Some)
+    }
+
+    pub fn new(args: &PlacementArgs) -> Result<Self, CliError> {
         let mut components = Vec::new();
         for path in &args.paths {
             let path = path.trim();
@@ -31,6 +56,19 @@ impl Placement {
                 return Err(plain("empty path component"));
             }
             if !path.ends_with(':') {
+                if path.contains(':') {
+                    // A colon in a string, slice or struct is legal. A field
+                    // declaration here usually means an unterminated path.
+                    let mut diags = VecDiagnosticSink::new();
+                    let (file, arena) = parse_file(FileId::new(0), path, &mut diags);
+                    if let [id] = arena.decl_list(file.decls)
+                        && matches!(arena.decl(*id), Decl::Field(_))
+                    {
+                        return Err(plain(format!(
+                            "invalid path {path:?}: full paths must end with a colon"
+                        )));
+                    }
+                }
                 let expr = if path.starts_with("\\(") && path.ends_with(')') {
                     format!("\"{path}\"")
                 } else {
@@ -80,8 +118,61 @@ impl Placement {
         }
         Ok(Self {
             components,
+            list: args.list,
             with_context: args.with_context,
         })
+    }
+
+    pub fn records(&self, dir: &Path, docs: Vec<DataDocument>) -> Result<Vec<Record>, CliError> {
+        let count = docs.len();
+        docs.into_iter()
+            .map(|doc| {
+                let labels =
+                    self.labels(&dir.join(doc.path), doc.doc_index, count, &doc.value, None)?;
+                Ok((labels, doc.value))
+            })
+            .collect()
+    }
+
+    pub fn render(&self, records: &[Record], package: Option<&str>) -> Result<String, CliError> {
+        super::import::render(records, self.list, package, false, None)
+    }
+
+    /// CUE inputs are placed after expression selection. Keep the original
+    /// value tree so that optional fields, definitions and spans survive.
+    pub fn wrap_cue(&self, mut value: EvaluatedValue) -> Result<EvaluatedValue, CliError> {
+        use rscue_export::{CueExporter, Exporter};
+        let mut scope = String::new();
+        if self
+            .components
+            .iter()
+            .any(|part| matches!(part, Component::Expression(_)))
+        {
+            scope = CueExporter::all().export_to_string(&value)?;
+        }
+        let labels = self.evaluate_labels(
+            Path::new(""),
+            0,
+            1,
+            &MaterializedValue::Null,
+            Some(&scope),
+            false,
+        )?;
+        for key in labels.into_iter().rev() {
+            let info = if key.starts_with('_') {
+                return Err(plain(format!(
+                    "invalid path: hidden label {key} not allowed"
+                )));
+            } else if key.starts_with('#') {
+                FieldInfo::definition(key)
+            } else if key.starts_with('"') {
+                FieldInfo::regular(serde_json::from_str::<String>(&key).map_err(plain)?)
+            } else {
+                FieldInfo::regular(key)
+            };
+            value = value.under_field(info);
+        }
+        Ok(value)
     }
 
     pub fn labels(
@@ -91,6 +182,18 @@ impl Placement {
         count: usize,
         data: &MaterializedValue,
         schema: Option<&str>,
+    ) -> Result<Vec<String>, CliError> {
+        self.evaluate_labels(path, index, count, data, schema, self.with_context)
+    }
+
+    fn evaluate_labels(
+        &self,
+        path: &Path,
+        index: usize,
+        count: usize,
+        data: &MaterializedValue,
+        schema: Option<&str>,
+        with_context: bool,
     ) -> Result<Vec<String>, CliError> {
         let dynamic: Vec<_> = self
             .components
@@ -112,7 +215,7 @@ impl Placement {
                     source.push_str(&format!("import \"{name}\"\n"));
                 }
             }
-            if self.with_context {
+            if with_context {
                 let filename = quoted(&rawarg::decode(path.as_os_str()));
                 let value = materialized_to_cue_expr(data);
                 source.push_str(&format!(

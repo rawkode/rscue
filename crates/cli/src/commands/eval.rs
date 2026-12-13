@@ -6,7 +6,7 @@ use rscue_export::{AnyExporter, CueExporter, CueOptions, ExportFormat};
 use super::render::{BatchRenderPlan, output_target, render_batch};
 use crate::args::{EvalArgs, OutputFormatArg};
 use crate::error::CliError;
-use crate::target::{EvalRequest, execute_eval_request};
+use crate::target::{EvalRequest, evaluate_command};
 use crate::traits::{CliCommand, CliContext, ExecutionMode};
 
 /// Executes `rscue eval`.
@@ -60,21 +60,23 @@ impl CliCommand for EvalCommand {
             concrete: require_concrete,
             all_definitions: !self.args.is_concrete() && (self.args.all || self.args.show_hidden),
             expression: None,
-            package_name: self.args.package.clone(),
+            package_name: self.args.package.clone().filter(|_| !self.args.force),
             skip_teardown: mode == ExecutionMode::OneShot,
             ..EvalOptions::default()
         };
 
-        let batch = execute_eval_request(
+        let batch = evaluate_command(
             ctx,
             &EvalRequest {
                 inputs: &self.args.inputs,
                 eval_options: &eval_options,
                 expressions: &self.args.expressions,
                 schemas: &self.args.schemas,
-                independent_data_docs: false,
+                independent_data_docs: self.args.placement.merge == Some(false),
                 require_schema_for_data: false,
             },
+            &self.args.placement,
+            None,
         )?;
 
         let mut plan = BatchRenderPlan::new(encoding, require_concrete);
@@ -90,9 +92,7 @@ impl CliCommand for EvalCommand {
             plan.exporter = AnyExporter::Cue(
                 CueExporter::new(options.with_resolve_defaults(true)).with_cli_layout(true),
             );
-            if self.args.expressions.is_empty() {
-                plan.package_header = self.args.package.as_deref().filter(|pkg| !pkg.is_empty());
-            }
+            plan.package_header = self.args.package.as_deref().filter(|pkg| !pkg.is_empty());
             plan.expression_headers = self.args.expressions.len() > 1;
         }
 

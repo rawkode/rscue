@@ -1029,3 +1029,75 @@ fn forced_output_preserves_permissions_and_rejects_symlinks() {
     );
     assert!(dev.status.success(), "{dev:?}");
 }
+
+#[test]
+fn path_placement_respects_input_order_context_and_selection() {
+    let dir = FixtureDir::new("placement");
+    dir.write(
+        "data.jsonl",
+        "{\"kind\":\"a\",\"n\":1}\n{\"kind\":\"b\",\"n\":2}\n",
+    );
+    dir.write("file.cue", "kind: \"x\"\nn: 3\n");
+    for (args, want) in [
+        (&["-l", "kind", "-e", "b.n", "data.jsonl"][..], "2\n"),
+        (&["--merge=false", "-e", "n", "data.jsonl"], "1\n2\n"),
+        (
+            &["-l", "wrapped:", "-e", "n", "file.cue"],
+            "{\"wrapped\":3}\n",
+        ),
+        (
+            &["-l", "kind", "file.cue"],
+            "{\"x\":{\"kind\":\"x\",\"n\":3}}\n",
+        ),
+        (
+            &[
+                "--with-context",
+                "-l",
+                "data.kind",
+                "--list",
+                "-e",
+                "a[0].n",
+                "data.jsonl",
+            ],
+            "1\n",
+        ),
+        (
+            &[
+                "--with-context",
+                "-l",
+                "root:",
+                "-l",
+                r#""row\(index)-of-\(recordCount)""#,
+                "-e",
+                r#"root["row0-of-2"].n"#,
+                "data.jsonl",
+            ],
+            "1\n",
+        ),
+    ] {
+        let mut flags = vec!["export", "--out", "json+compact"];
+        flags.extend_from_slice(args);
+        let out = run_rscue(dir.path(), &flags);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{args:?}");
+    }
+    let out = run_rscue(dir.path(), &["vet", "--list", "-l", "kind", "data.jsonl"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for args in [
+        &["eval", "--with-context", "data.jsonl"][..],
+        &["vet", "--list", "-d", "n", "file.cue", "data.jsonl"],
+        &["export", "-l", "missing", "data.jsonl"],
+    ] {
+        let out = run_rscue(dir.path(), args);
+        assert!(!out.status.success(), "{args:?}");
+        assert!(out.stdout.is_empty());
+    }
+}

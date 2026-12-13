@@ -75,7 +75,7 @@ impl CliCommand for DefCommand {
         let classified = classify_inputs(&ctx.work_dir, &args.inputs, &OsFileSystem);
         let mut output = Vec::new();
         let place_data = !classified.data_files.is_empty()
-            && (data.list || !data.paths.is_empty() || args.inline_imports);
+            && (data.placement.list || !data.placement.paths.is_empty() || args.inline_imports);
         if classified.data_files.is_empty() || place_data {
             if !data.schemas.is_empty() {
                 return Err(plain("-d/--schema flag requires non-CUE input files"));
@@ -130,7 +130,8 @@ impl CliCommand for DefCommand {
                     eval_options: &opts,
                     expressions: &args.expressions,
                     schemas: &data.schemas,
-                    independent_data_docs: data.merge == Some(false) || data.list,
+                    independent_data_docs: data.placement.merge == Some(false)
+                        || data.placement.list,
                     require_schema_for_data: false,
                 },
             )?;
@@ -206,24 +207,12 @@ fn placed(
     args: &crate::args::ConversionArgs,
     files: &[crate::target::DataFileSpec],
 ) -> Result<String, CliError> {
-    let paths = super::placement::Placement::new(args)?;
+    let paths = super::placement::Placement::new(&args.placement)?;
     let mut records = vec![];
     let fs = crate::target::stdin::WithStdin::new(&ctx.work_dir);
     for file in files {
         let docs = crate::target::parse_data_file(&ctx.work_dir, file, &fs)?;
-        let count = docs.len();
-        for doc in docs {
-            let labels = paths.labels(
-                &ctx.work_dir.join(&doc.path),
-                doc.doc_index,
-                count,
-                &doc.value,
-                None,
-            )?;
-            records.push((labels, doc.value));
-        }
+        records.extend(paths.records(&ctx.work_dir, docs)?);
     }
-    let mut bare = args.clone();
-    bare.package = None;
-    super::import::render(&records, &bare, false, None)
+    paths.render(&records, None)
 }

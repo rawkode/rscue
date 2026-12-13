@@ -240,36 +240,43 @@ pub struct TrimArgs {
     pub inputs: Vec<String>,
 }
 
+/// Group records and place values under paths computed from the input.
+#[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
+pub struct PlacementArgs {
+    /// Concatenate input objects into a list.
+    #[arg(long)]
+    pub list: bool,
+    /// Merge input objects for evaluation and export. Vet checks each record independently.
+    #[arg(long, num_args = 0..=1, require_equals=true, default_missing_value="true")]
+    pub merge: Option<bool>,
+    /// Place each data value under a CUE label or path.
+    #[arg(short = 'l', long = "path")]
+    pub paths: Vec<String>,
+    /// Make source file and record information available to path expressions.
+    #[arg(long)]
+    pub with_context: bool,
+}
+
 /// Shared data placement and output flags for def and import.
 #[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
 pub struct ConversionArgs {
+    #[command(flatten)]
+    pub placement: PlacementArgs,
     /// Overwrite existing regular output files.
     #[arg(short = 'f', long)]
     pub force: bool,
     /// Language version for input outside a module.
     #[arg(long)]
     pub language_version: Option<String>,
-    /// Concatenate input objects into a list.
-    #[arg(long)]
-    pub list: bool,
-    /// Merge input objects. Enabled by default.
-    #[arg(long, num_args = 0..=1, require_equals=true, default_missing_value="true")]
-    pub merge: Option<bool>,
     /// Output filename or - for stdout.
     #[arg(short = 'o', long)]
     pub outfile: Option<PathBuf>,
     /// Package name for CUE output.
     #[arg(short = 'p', long)]
     pub package: Option<String>,
-    /// Place each data value under a CUE label or path.
-    #[arg(short = 'l', long = "path")]
-    pub paths: Vec<String>,
     /// Select a schema for non-CUE values.
     #[arg(short = 'd', long = "schema")]
     pub schemas: Vec<String>,
-    /// Make source file and record information available to path expressions.
-    #[arg(long)]
-    pub with_context: bool,
     /// Search path for imported Protocol Buffers.
     #[arg(short = 'I', long = "proto_path")]
     pub proto_paths: Vec<PathBuf>,
@@ -672,6 +679,8 @@ impl std::fmt::Debug for LoginArgs {
 /// Arguments for `rscue eval`.
 #[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
 pub struct EvalArgs {
+    #[command(flatten)]
+    pub placement: PlacementArgs,
     /// Fallback language version for files outside modules.
     #[arg(long)]
     pub language_version: Option<String>,
@@ -765,6 +774,8 @@ impl EvalArgs {
 /// Arguments for `rscue export`.
 #[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
 pub struct ExportArgs {
+    #[command(flatten)]
+    pub placement: PlacementArgs,
     /// Fallback language version for files outside modules.
     #[arg(long)]
     pub language_version: Option<String>,
@@ -845,6 +856,8 @@ impl ExportArgs {
 /// Arguments for `rscue vet`.
 #[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
 pub struct VetArgs {
+    #[command(flatten)]
+    pub placement: PlacementArgs,
     /// Fallback language version for files outside modules.
     #[arg(long)]
     pub language_version: Option<String>,

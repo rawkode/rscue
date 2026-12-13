@@ -6,7 +6,7 @@ use rscue_evaluator::{EvalOptions, TagBinding};
 use crate::args::VetArgs;
 use crate::diag::collect_value_diagnostics;
 use crate::error::CliError;
-use crate::target::{EvalRequest, ValidationAction, evaluate_for_vet};
+use crate::target::{EvalRequest, ValidationAction, evaluate_command};
 use crate::traits::{CliCommand, CliContext, ExecutionMode};
 
 /// Executes `rscue vet`.
@@ -77,7 +77,7 @@ impl CliCommand for VetCommand {
                 ValidationAction::Discard
             }
         };
-        let batch = evaluate_for_vet(
+        let batch = evaluate_command(
             ctx,
             &EvalRequest {
                 inputs: &self.args.inputs,
@@ -87,7 +87,8 @@ impl CliCommand for VetCommand {
                 independent_data_docs: true,
                 require_schema_for_data: true,
             },
-            &mut validate,
+            &self.args.placement,
+            Some(&mut validate),
         )?;
 
         let mut hard_errors: Vec<Diagnostic> = batch
@@ -113,7 +114,11 @@ impl CliCommand for VetCommand {
         if !incomplete_errors.is_empty() {
             // An independent data document is a final instance. Report
             // its missing fields directly, including a selected schema.
-            match self.args.concrete.or_else(|| batch.items.is_empty().then_some(true)) {
+            match self
+                .args
+                .concrete
+                .or_else(|| batch.items.is_empty().then_some(true))
+            {
                 Some(false) => return Ok(0),
                 Some(true) => {
                     if !self.all_errors {

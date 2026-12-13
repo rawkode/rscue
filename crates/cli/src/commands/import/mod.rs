@@ -13,7 +13,7 @@ use super::{
     placement::{self, Placement},
     rewrite, schema, sources,
 };
-use crate::args::{ConversionArgs, ImportArgs};
+use crate::args::ImportArgs;
 use crate::error::CliError;
 use crate::traits::{CliCommand, CliContext};
 use input::Input;
@@ -48,7 +48,7 @@ impl CliCommand for ImportCommand {
             let files = inputs.into_iter().map(|i| i.path).collect::<Vec<_>>();
             return super::proto::import(ctx, args, &files);
         }
-        let paths = Placement::new(flags)?;
+        let paths = Placement::new(&flags.placement)?;
         let mut out = BTreeMap::<PathBuf, String>::new();
         for input in inputs {
             let chunks = convert(&input, args, &paths)?;
@@ -135,21 +135,21 @@ fn convert(input: &Input, args: &ImportArgs, paths: &Placement) -> Result<Vec<St
         if let Some(schema) = schema::read_schema(&source.text(), &name, &mode, input.is_yaml())? {
             let explicit = mode.split('+').any(|f| f == "openOnlyWhenExplicit");
             let mut placed = flags.clone();
-            placed.paths.clear();
-            if !flags.paths.is_empty() {
+            placed.placement.paths.clear();
+            if !flags.placement.paths.is_empty() {
                 let cue = schema::import(std::slice::from_ref(&schema), &placed, explicit)?;
                 let data = unmarshal_json(schema.0.to_string().as_bytes()).map_err(plain)?;
-                placed.paths = paths.labels(&input.path, 0, 1, &data, Some(&cue))?;
+                placed.placement.paths = paths.labels(&input.path, 0, 1, &data, Some(&cue))?;
             }
             return Ok(vec![schema::import(&[schema], &placed, explicit)?]);
         }
     }
-    let docs = if input.is_yaml() && source.text().trim().is_empty() && flags.list {
+    let docs = if input.is_yaml() && source.text().trim().is_empty() && flags.placement.list {
         vec![]
     } else {
         input.documents(&source.bytes)?
     };
-    if docs.len() > 1 && !args.files && !flags.list && flags.paths.is_empty() {
+    if docs.len() > 1 && !args.files && !flags.placement.list && flags.placement.paths.is_empty() {
         return Err(plain(format!(
             "path, list, or files flag needed to handle multiple objects in file {name}"
         )));
@@ -160,33 +160,30 @@ fn convert(input: &Input, args: &ImportArgs, paths: &Placement) -> Result<Vec<St
         let labels = paths.labels(&input.path, index, count, &value, None)?;
         records.push((labels, value));
     }
+    let render = |records: &[_], yaml| {
+        render(
+            records,
+            flags.placement.list,
+            flags.package.as_deref(),
+            args.recursive,
+            yaml,
+        )
+    };
     let yaml = input.is_yaml().then(|| source.text());
-    if input.mode == "toml" && !flags.list {
+    if input.mode == "toml" && !flags.placement.list {
         let mut tables = Vec::new();
         for (mut labels, value) in records {
             toml_tables(value, &mut labels, &mut tables);
         }
-        return Ok(vec![render(&tables, flags, args.recursive, None)?]);
+        return Ok(vec![render(&tables, None)?]);
     }
     if args.files {
         records
             .iter()
-            .map(|r| {
-                render(
-                    std::slice::from_ref(r),
-                    flags,
-                    args.recursive,
-                    yaml.as_deref(),
-                )
-            })
+            .map(|r| render(std::slice::from_ref(r), yaml.as_deref()))
             .collect()
     } else {
-        Ok(vec![render(
-            &records,
-            flags,
-            args.recursive,
-            yaml.as_deref(),
-        )?])
+        Ok(vec![render(&records, yaml.as_deref())?])
     }
 }
 
@@ -218,13 +215,14 @@ fn toml_tables(value: Value, labels: &mut Vec<String>, tables: &mut Vec<(Vec<Str
 
 pub(super) fn render(
     records: &[(Vec<String>, Value)],
-    flags: &ConversionArgs,
+    list: bool,
+    package: Option<&str>,
     recursive: bool,
     yaml: Option<&str>,
 ) -> Result<String, CliError> {
     let mut literals = Literals::new(recursive, yaml);
     let mut declarations = Vec::new();
-    if flags.list {
+    if list {
         let mut order = Vec::<(&[String], Vec<String>)>::new();
         let mut groups = HashMap::new();
         for (labels, doc) in records {
@@ -246,6 +244,6 @@ pub(super) fn render(
             declarations.push(placement::wrap(labels, &cue));
         }
     }
-    let header = literals.preamble(flags.package.as_deref());
+    let header = literals.preamble(package);
     schema::format(&format!("{header}{}", declarations.join("\n")))
 }

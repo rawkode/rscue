@@ -20,6 +20,8 @@ use rscue_loader::{
 use rscue_stdlib::json_fmt::{unmarshal_json, unmarshal_json_stream};
 use rscue_stdlib::yaml::parse_yaml_documents;
 
+use crate::args::PlacementArgs;
+use crate::commands::placement::Placement;
 use crate::error::CliError;
 use crate::traits::CliContext;
 
@@ -477,7 +479,7 @@ pub fn execute_eval_request(
     ctx: &mut CliContext<'_>,
     req: &EvalRequest<'_>,
 ) -> Result<EvalBatch, CliError> {
-    evaluate_os(ctx, req, None)
+    evaluate_os(ctx, req, None, None)
 }
 
 /// Evaluates CLI inputs over an arbitrary [`FileSystem`] (useful for `MemoryFileSystem` unit tests).
@@ -494,6 +496,7 @@ pub fn execute_eval_request_with_fs<F: FileSystem>(
         evaluator,
         req,
         None,
+        None,
     )
 }
 
@@ -503,25 +506,37 @@ pub fn execute_eval_request_with_fs<F: FileSystem>(
 pub(crate) enum ValidationAction { Discard, Retain, RetainAll }
 type ValidationVisitor<'a> = dyn FnMut(&EvaluatedValue) -> ValidationAction + Send + 'a;
 
-/// Consume independent document values immediately. CUE-only roots stay in the batch.
-pub(crate) fn evaluate_for_vet(
+/// Keep the streaming path for independent documents. Explicit placement
+/// groups records within each input before unifying them with the package.
+pub(crate) fn evaluate_command(
     ctx: &mut CliContext<'_>,
     req: &EvalRequest<'_>,
-    visit: &mut ValidationVisitor<'_>,
+    flags: &PlacementArgs,
+    visit: Option<&mut ValidationVisitor<'_>>,
 ) -> Result<EvalBatch, CliError> {
-    evaluate_os(ctx, req, Some(visit))
+    let placement = Placement::for_evaluation(flags, !req.schemas.is_empty())?;
+    evaluate_os(ctx, req, placement.as_ref(), visit)
 }
 
 fn evaluate_os(
     ctx: &mut CliContext<'_>,
     req: &EvalRequest<'_>,
+    placement: Option<&Placement>,
     visit: Option<&mut ValidationVisitor<'_>>,
 ) -> Result<EvalBatch, CliError> {
     let evaluator = CueEvaluator::new();
     let uses_stdin = req.inputs.iter().any(|raw| raw == "-"
         || raw.strip_suffix(":-").and_then(input_encoding).is_some());
     if !uses_stdin {
-        return evaluate_inputs(ctx, &OsFileSystem, DefaultCueLoader::default(), &evaluator, req, visit);
+        return evaluate_inputs(
+            ctx,
+            &OsFileSystem,
+            DefaultCueLoader::default(),
+            &evaluator,
+            req,
+            placement,
+            visit,
+        );
     }
     use rscue_loader::{
         CueModFileParser, CueModuleRegistry, DefaultBuildFilter, FastHeaderScanner,
@@ -532,7 +547,7 @@ fn evaluate_os(
         CueModuleRegistry::new(&fs, CueModFileParser, UreqOciRegistryClient::default(), true),
         FastHeaderScanner, CueModFileParser, DefaultBuildFilter,
     );
-    evaluate_inputs(ctx, &fs, loader, &evaluator, req, visit)
+    evaluate_inputs(ctx, &fs, loader, &evaluator, req, placement, visit)
 }
 
 fn evaluate_inputs<F: FileSystem>(
@@ -541,6 +556,7 @@ fn evaluate_inputs<F: FileSystem>(
     mut loader: impl PackageLoader,
     evaluator: &CueEvaluator,
     req: &EvalRequest<'_>,
+    placement: Option<&Placement>,
     mut visit: Option<&mut ValidationVisitor<'_>>,
 ) -> Result<EvalBatch, CliError> {
     // The CUE lexer takes UTF-8. Report the first invalid byte before passing
@@ -571,6 +587,7 @@ fn evaluate_inputs<F: FileSystem>(
         ));
     }
     if req.require_schema_for_data
+        && placement.is_none()
         && has_data
         && classified.cue_targets.is_empty()
         && schemas.is_empty()
@@ -617,6 +634,79 @@ fn evaluate_inputs<F: FileSystem>(
     }
     let mut options = req.eval_options.clone();
     if !has_data {
+        let mut batch = eval_loaded_cue_only(
+            fs,
+            ctx,
+            evaluator,
+            &base_loaded,
+            source_map,
+            loader_diags.into_diagnostics(),
+            &options,
+            req.expressions,
+        )?;
+        if let Some(paths) = placement
+            && visit.is_none()
+            && !has_diagnostic_errors(&batch.diagnostics)
+        {
+            batch.items = batch
+                .items
+                .into_iter()
+                .map(|(name, value)| paths.wrap_cue(value).map(|value| (name, value)))
+                .collect::<Result<_, _>>()?;
+        }
+        return Ok(batch);
+    }
+
+    // Like Go CUE, reject ambiguous data targets before selecting a primary root.
+    if base_loaded.roots.len() > 1 {
+        return Err(CliError::Usage(
+            "cannot combine data files with multiple packages; select a single package".into(),
+        ));
+    }
+
+    let primary_idx = base_loaded
+        .roots
+        .first()
+        .copied()
+        .ok_or_else(|| CliError::Usage("no CUE package root loaded".to_string()))?;
+    let pkg_name = base_loaded.packages[primary_idx]
+        .package_name
+        .clone()
+        .or_else(|| options.package_name.clone())
+        .filter(|name| !rawarg::has_escaped_bytes(name));
+
+    if visit.is_none()
+        && let (Some(requested), Some(actual)) = (
+            &options.package_name,
+            &base_loaded.packages[primary_idx].package_name,
+        )
+        && !actual.is_empty()
+        && actual != "_"
+        && requested != actual
+    {
+        return Err(CliError::Plain(format!(
+            r#""package" flag clashes with existing package name ({requested} vs {actual})"#
+        )));
+    }
+    if let Some(paths) = placement {
+        let mut documents = documents.peekable();
+        while let Some(first) = documents.next() {
+            let first = first?;
+            let path = first.path.clone();
+            let mut group = vec![first];
+            while matches!(documents.peek(), Some(Ok(doc)) if doc.doc_index > 0 && doc.path == path)
+            {
+                group.push(documents.next().expect("peeked document")?);
+            }
+            let records = paths.records(&work_dir, group)?;
+            let text = paths.render(&records, pkg_name.as_deref())?;
+            let file_id = source_map.add_file(rawarg::decode(path.as_os_str()).into_owned(), text);
+            base_loaded.packages[primary_idx].files.push(LoadedFile {
+                file_id,
+                path,
+                header: Default::default(),
+            });
+        }
         return eval_loaded_cue_only(
             fs,
             ctx,
@@ -627,13 +717,6 @@ fn evaluate_inputs<F: FileSystem>(
             &options,
             req.expressions,
         );
-    }
-
-    // Like Go CUE, reject ambiguous data targets before selecting a primary root.
-    if base_loaded.roots.len() > 1 {
-        return Err(CliError::Usage(
-            "cannot combine data files with multiple packages; select a single package".into(),
-        ));
     }
 
     // A schema referring to a field introduced by the data may require joint
@@ -694,18 +777,6 @@ fn evaluate_inputs<F: FileSystem>(
         );
     }
 
-    // No `-d`: unify data docs into the primary root package.
-    let primary_idx = base_loaded
-        .roots
-        .first()
-        .copied()
-        .ok_or_else(|| CliError::Usage("no CUE package root loaded".to_string()))?;
-    let pkg_name = base_loaded.packages[primary_idx]
-        .package_name
-        .clone()
-        .or_else(|| options.package_name.clone())
-        .filter(|name| !rawarg::has_escaped_bytes(name));
-
     if req.independent_data_docs {
         let mut all_items = Vec::new();
         let mut all_diags = Diagnostics::new(loader_diags.into_diagnostics());
@@ -722,15 +793,31 @@ fn evaluate_inputs<F: FileSystem>(
                 pkg_name.as_deref(),
             );
 
-            let out = run_eval_loaded(fs, ctx, evaluator, &doc_loaded, batch_map, &options)?;
-            all_diags.extend(out.diagnostics);
-            batch_map = out.source_map;
+            let batch = eval_loaded_cue_only(
+                fs,
+                ctx,
+                evaluator,
+                &doc_loaded,
+                batch_map,
+                Vec::new(),
+                &options,
+                req.expressions,
+            )?;
+            all_diags.extend(batch.diagnostics);
+            batch_map = batch.source_map;
             // Only the injected file changes between independent evaluations.
             doc_loaded.packages[primary_idx].files.pop();
-            if let Some(consume) = &mut visit {
-                consume(&out.value);
-            } else {
-                all_items.push((doc.display_name(), out.value));
+            for (expr, value) in batch.items {
+                if let Some(consume) = &mut visit {
+                    consume(&value);
+                } else {
+                    let label = if req.expressions.is_empty() {
+                        doc.display_name()
+                    } else {
+                        expr
+                    };
+                    all_items.push((label, value));
+                }
             }
         }
 

@@ -27,7 +27,7 @@ mod module_root;
 mod render;
 mod rewrite;
 mod sources;
-mod placement;
+pub(crate) mod placement;
 mod proto;
 mod generated;
 pub(crate) mod schema;
