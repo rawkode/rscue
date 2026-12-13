@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 from statistics import median
 import sys
-from subprocess import run
+from subprocess import TimeoutExpired, run
 from time import perf_counter
 
 
@@ -64,13 +64,20 @@ def benchmark(root, repo, package, binaries, runs):
             if binary in rejected:
                 continue
             start = perf_counter()
-            result = run([binary, "export", "--out", "json", package], cwd=root / repo,
-                         capture_output=True, timeout=90)
-            elapsed = (perf_counter() - start) * 1000
-            if result.returncode:
-                raise SystemExit(f"{binary} failed on {repo} {package}\n"
-                                 f"{result.stderr.decode(errors='replace')}")
-            actual = documents(result.stdout.decode())
+            try:
+                result = run([binary, "export", "--out", "json", package], cwd=root / repo,
+                             capture_output=True, timeout=90)
+                elapsed = (perf_counter() - start) * 1000
+                if result.returncode:
+                    reason = result.stderr.decode(errors="replace").strip()
+                    raise ValueError(reason or f"exit status {result.returncode}")
+                actual = documents(result.stdout.decode())
+            except (TimeoutExpired, ValueError) as error:
+                print(f"{binary} failed on {repo} {package}\n{error}", file=sys.stderr)
+                if binary == binaries[0]:
+                    return False
+                rejected.add(binary)
+                continue
             if expected is None:
                 expected = actual
             elif not equal(expected, actual):
