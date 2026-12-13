@@ -506,8 +506,23 @@ pub struct GetArgs {
 
 #[derive(Clone,Debug,PartialEq,Eq,Subcommand)]
 pub enum GetLanguage {
+    /// Generate version packages from Kubernetes CustomResourceDefinitions.
+    Crd(GetCrdArgs),
     /// Generate CUE definitions from Go package declarations.
     Go(GetGoArgs),
+}
+
+/// Arguments for Kubernetes CRD conversion.
+#[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
+pub struct GetCrdArgs {
+    /// Select one group when the input contains several groups.
+    #[arg(short = 'g', long)]
+    pub group: Option<String>,
+    /// Target language version for the generated packages.
+    #[arg(long)]
+    pub language_version: Option<String>,
+    /// Individual YAML or JSON files. Use yaml: - or json: - for stdin.
+    pub files: Vec<String>,
 }
 
 #[derive(Clone,Debug,Default,Args,PartialEq,Eq)]

@@ -100,6 +100,7 @@ fn go_source_with_toolchain() {
 
 fn is_conversion(name: &str) -> bool {
     name.starts_with("def_")
+        || name.starts_with("get_crd_")
         || name.starts_with("import_")
         || matches!(
             name,

@@ -1,3 +1,6 @@
+mod kubernetes;
+pub(in crate::commands) use kubernetes::crd;
+
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -151,7 +154,11 @@ fn render(
     let mut context = Context {
         imports: BTreeSet::new(),
         explicit,
-        importing,
+        mode: if importing {
+            Mode::Import
+        } else {
+            Mode::Conversion
+        },
     };
     let mut sections = Vec::new();
     let mut titles = vec![];
@@ -176,7 +183,7 @@ fn render(
                     sections.push(format!(
                         "{}: {}",
                         definition(name, true),
-                        context.expression(def, true)?
+                        context.expression(def)?
                     ));
                 }
             }
@@ -185,7 +192,7 @@ fn render(
             if !doc.is_empty() {
                 titles.push(doc);
             }
-            let mut value = context.expression(schema, !args.placement.paths.is_empty())?;
+            let mut value = context.expression(schema)?;
             if args.placement.paths.is_empty() && value.starts_with('{') && value.ends_with('}') {
                 value = value[1..value.len() - 1].trim().to_owned();
             }
@@ -201,7 +208,7 @@ fn render(
             {
                 for (name, def) in defs {
                     let doc = description(def);
-                    let expr = context.expression(def, true)?;
+                    let expr = context.expression(def)?;
                     sections.push(format!(
                         "{}{}: {expr}",
                         if doc.is_empty() {
@@ -281,13 +288,37 @@ fn description(schema: &Value) -> String {
         .join("\n//\n")
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Conversion,
+    Import,
+    Kubernetes { unary_eq: bool },
+}
+
+/// Only a direct field value may use the shorthand `outer: inner: value`.
+/// List elements and operands of validators always need explicit braces.
+#[derive(Clone, Copy)]
+enum Position<'a> {
+    Expression,
+    Field,
+    Resource(&'a str),
+}
+
 struct Context {
     imports: BTreeSet<&'static str>,
     explicit: bool,
-    importing: bool,
+    mode: Mode,
 }
 impl Context {
-    fn expression(&mut self, schema: &Value, definition_context: bool) -> Result<String, CliError> {
+    fn expression(&mut self, schema: &Value) -> Result<String, CliError> {
+        self.expression_at(schema, Position::Expression)
+    }
+
+    fn expression_at(
+        &mut self,
+        schema: &Value,
+        position: Position<'_>,
+    ) -> Result<String, CliError> {
         if let Some(yes) = schema.as_bool() {
             return Ok(if yes { "_" } else { "_|_" }.into());
         }
@@ -295,6 +326,7 @@ impl Context {
             return Err(plain("expected a schema object or boolean"));
         }
         let mut terms = vec![];
+        let crd = matches!(self.mode, Mode::Kubernetes { .. });
         if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
             let Some(path) = ["#/$defs/", "#/definitions/", "#/components/schemas/"]
                 .iter()
@@ -326,26 +358,53 @@ impl Context {
         if let Some(constant) = schema.get("const") {
             terms.push(literal(constant, false));
         }
-        if let Some(values) = schema.get("enum").and_then(Value::as_array) {
-            if values.is_empty() {
-                return Ok("_|_".into());
+        let mut ty = schema.get("type").and_then(Value::as_str);
+        if crd {
+            if schema.get("x-kubernetes-embedded-resource").is_some() {
+                if ty.is_some_and(|t| t != "object") {
+                    return Ok(kubernetes::DISALLOWED.into());
+                }
+                ty = Some("object");
             }
-            terms.push(
-                values
-                    .iter()
-                    .map(|v| literal(v, false))
-                    .collect::<Vec<_>>()
-                    .join(" | "),
-            );
+            if schema.get("x-kubernetes-int-or-string").is_some() {
+                match ty {
+                    None => terms.push("int | string".into()),
+                    Some("integer") => terms.push("int".into()),
+                    Some("number") => ty = Some("integer"),
+                    Some("string") => {}
+                    Some(_) => return Ok(kubernetes::DISALLOWED.into()),
+                }
+            }
+        }
+
+        if let Some(values) = schema.get("enum").and_then(Value::as_array) {
+            if let Mode::Kubernetes { unary_eq } = self.mode {
+                let Some(expr) = kubernetes::enumeration(values, ty, unary_eq) else {
+                    return Ok(kubernetes::DISALLOWED.into());
+                };
+                terms.push(expr);
+            } else if values.is_empty() {
+                return Ok("_|_".into());
+            } else {
+                terms.push(
+                    values
+                        .iter()
+                        .map(|v| literal(v, false))
+                        .collect::<Vec<_>>()
+                        .join(" | "),
+                );
+            }
         }
         for (key, op) in [("allOf", " & "), ("anyOf", " | "), ("oneOf", " | ")] {
             if let Some(items) = schema.get(key).and_then(Value::as_array) {
                 let values = items
                     .iter()
-                    .map(|v| self.expression(v, definition_context))
+                    .map(|v| self.expression(v))
                     .collect::<Result<Vec<_>, _>>()?;
                 if key == "oneOf" {
                     terms.push(format!("matchN(1, [{}])", values.join(", ")));
+                } else if crd && key == "anyOf" {
+                    terms.insert(0, format!("matchN(>=1, [{}])", values.join(", ")));
                 } else if !values.is_empty() {
                     terms.push(values.join(op));
                 }
@@ -365,7 +424,7 @@ impl Context {
                         fields.push("...".into());
                         format!("{{{}}}", fields.join(", "))
                     } else {
-                        self.expression(rule, definition_context)?
+                        self.expression(rule)?
                     };
                     terms.push(format!(
                         "matchIf({{{}!: _, ...}}, {then}, _)",
@@ -375,32 +434,37 @@ impl Context {
             }
         }
         if let Some(test) = schema.get("if") {
-            let test = self.expression(test, definition_context)?;
+            let test = self.expression(test)?;
             let yes = self.expression(
                 schema.get("then").unwrap_or(&Value::Bool(true)),
-                definition_context,
             )?;
             let no = self.expression(
                 schema.get("else").unwrap_or(&Value::Bool(true)),
-                definition_context,
             )?;
             terms.push(format!("matchIf({test}, {yes}, {no})"));
         }
         if let Some(exclude) = schema.get("not") {
-            terms.push(format!("matchN(0, [{}])", self.expression(exclude, false)?));
+            terms.push(format!("matchN(0, [{}])", self.expression(exclude)?));
         }
         if let Some(choices) = schema.get("type").and_then(Value::as_array) {
             let mut values = vec![];
             for choice in choices {
                 let mut sub = schema.clone();
                 sub["type"] = choice.clone();
-                values.push(self.expression(&sub, definition_context)?);
+                values.push(self.expression(&sub)?);
             }
             return Ok(values.join(" | "));
         }
-        let ty = schema.get("type").and_then(Value::as_str);
+        if crd {
+            kubernetes::constraints(schema, ty, &mut self.imports, &mut terms)?;
+        }
+        let position = match position {
+            Position::Field if !terms.is_empty() || schema["nullable"] == true => Position::Expression,
+            other => other,
+        };
         let shape = match ty {
-            Some("object") => self.object(schema, definition_context)?,
+            Some("object") => self.object(schema, position)?,
+            None if matches!(position, Position::Resource(_)) => self.object(schema, position)?,
             Some("array") => {
                 let mut elems = vec![];
                 if let Some(prefix) = schema
@@ -409,7 +473,7 @@ impl Context {
                     .and_then(Value::as_array)
                 {
                     for item in prefix {
-                        elems.push(self.expression(item, false)?);
+                        elems.push(self.expression(item)?);
                     }
                 }
                 let tail = schema
@@ -419,25 +483,28 @@ impl Context {
                 match tail {
                     Some(Value::Bool(false)) => {}
                     Some(item) if !item.is_boolean() => {
-                        elems.push(format!("...{}", self.expression(item, false)?))
+                        elems.push(format!("...{}", self.expression(item)?))
                     }
                     _ => elems.push("...".into()),
                 }
                 let mut array = format!("[{}]", elems.join(", "));
-                for (k, func) in [("minItems", "MinItems"), ("maxItems", "MaxItems")] {
-                    if let Some(n) = schema.get(k).and_then(Value::as_u64) {
-                        self.imports.insert("list");
-                        array.push_str(&format!(" & list.{func}({n})"));
+                if !crd {
+                    for (k, func) in [("minItems", "MinItems"), ("maxItems", "MaxItems")] {
+                        if let Some(n) = schema.get(k).and_then(Value::as_u64) {
+                            self.imports.insert("list");
+                            array.push_str(&format!(" & list.{func}({n})"));
+                        }
                     }
-                }
-                if schema["uniqueItems"] == true {
-                    self.imports.insert("list");
-                    array.push_str(" & list.UniqueItems");
+                    if schema["uniqueItems"] == true {
+                        self.imports.insert("list");
+                        array.push_str(" & list.UniqueItems");
+                    }
                 }
                 array
             }
+            Some("integer" | "number" | "string") if crd => String::new(),
             Some("integer" | "number") => {
-                let mut expr = numeric(schema, ty == Some("integer"), self.importing);
+                let mut expr = numeric(schema, ty == Some("integer"), self.mode);
                 if let Some(multiple) = schema.get("multipleOf") {
                     if !multiple.as_f64().is_some_and(|v| v > 0.) {
                         return Err(plain("multipleOf must be a positive number"));
@@ -466,6 +533,7 @@ impl Context {
                     parts.join(" & ")
                 }
             }
+            Some(other) if crd => return Err(plain(format!("unknown type {other:?}"))),
             Some(other) => return Err(plain(format!("unknown JSON Schema type {other:?}"))),
             // Type-specific keywords only constrain instances of that
             // type. For example minLength alone must accept numbers.
@@ -521,9 +589,16 @@ impl Context {
                             found = true;
                         }
                     }
+                    if crd
+                        && ty == "object"
+                        && schema["x-kubernetes-preserve-unknown-fields"] == true
+                    {
+                        sub["x-kubernetes-preserve-unknown-fields"] = Value::Bool(true);
+                        found = true;
+                    }
                     constrained |= found;
                     union.push(if found {
-                        self.expression(&sub, definition_context)?
+                        self.expression(&sub)?
                     } else {
                         base.to_owned()
                     });
@@ -535,7 +610,9 @@ impl Context {
                 }
             }
         };
-        if !shape.is_empty() {
+        if !shape.is_empty()
+            && !(crd && schema.get("enum").is_some() && matches!(shape.as_str(), "bool" | "null"))
+        {
             terms.push(shape);
         }
         let mut value = match terms.len() {
@@ -554,13 +631,23 @@ impl Context {
                 .join(" & "),
         };
         if schema["nullable"] == true {
-            value.push_str(" | null");
+            if crd {
+                value = format!("null | {value}");
+            } else {
+                value.push_str(" | null");
+            }
         }
         Ok(value)
     }
 
-    fn object(&mut self, schema: &Value, in_definition: bool) -> Result<String, CliError> {
+    fn object(&mut self, schema: &Value, position: Position<'_>) -> Result<String, CliError> {
         let mut lines = vec![];
+        let crd = matches!(self.mode, Mode::Kubernetes { .. });
+        if matches!(position, Position::Resource(_))
+            || crd && schema.get("x-kubernetes-embedded-resource").is_some()
+        {
+            lines.push("_embeddedResource".to_owned());
+        }
         for (key, name) in [("$schema", "schema"), ("$id", "id")] {
             if let Some(v) = schema.get(key).and_then(Value::as_str) {
                 let suffix = if key == "$schema"
@@ -595,7 +682,7 @@ impl Context {
                 } else {
                     "?"
                 };
-                let expr = self.expression(property, in_definition)?;
+                let expr = self.expression_at(property, Position::Field)?;
                 lines.push(format!("{}{marker}: {expr}", label(key)));
                 seen.insert(key.as_str());
             }
@@ -610,9 +697,13 @@ impl Context {
                 lines.push(format!(
                     "[=~{}]: {}",
                     quoted(pattern),
-                    self.expression(sub, in_definition)?
+                    self.expression(sub)?
                 ));
             }
+        }
+        if let Position::Resource(fields) = position {
+            lines.push(String::new());
+            lines.push(fields.to_owned());
         }
         let extra = schema.get("additionalProperties");
         match extra {
@@ -636,12 +727,26 @@ impl Context {
                 };
                 lines.push(format!(
                     "[{filter}]: {}",
-                    self.expression(v, in_definition)?
-                ))
+                    self.expression(v)?
+                ));
+                if crd && schema["x-kubernetes-preserve-unknown-fields"] == true {
+                    lines.push("...".into());
+                }
             }
             Some(Value::Bool(false)) => {}
-            None if self.explicit => {}
+            None if self.explicit
+                && !(crd && schema["x-kubernetes-preserve-unknown-fields"] == true) => {}
             _ => lines.push("...".into()),
+        }
+        if crd
+            && matches!(position, Position::Field)
+            && lines.len() == 1
+            && schema
+                .get("properties")
+                .and_then(Value::as_object)
+                .is_some_and(|m| m.len() == 1)
+        {
+            return Ok(lines.pop().expect("one property"));
         }
         let body = if lines.len() <= 1 {
             format!("{{{}}}", lines.join(""))
@@ -653,6 +758,9 @@ impl Context {
         } else {
             body
         };
+        if crd {
+            return Ok(expr);
+        }
         for (k, func) in [
             ("minProperties", "MinFields"),
             ("maxProperties", "MaxFields"),
@@ -666,8 +774,8 @@ impl Context {
     }
 }
 
-fn numeric(schema: &Value, integer: bool, importing: bool) -> String {
-    let unsigned = !importing
+fn numeric(schema: &Value, integer: bool, mode: Mode) -> String {
+    let unsigned = mode == Mode::Conversion
         && integer
         && schema.get("minimum").is_some_and(|v| v == 0)
         && schema["exclusiveMinimum"] != true;
@@ -695,7 +803,7 @@ fn numeric(schema: &Value, integer: bool, importing: bool) -> String {
             terms.push(format!("{sign}{eq}{limit}"));
         }
     }
-    if importing {
+    if mode == Mode::Import {
         terms[1..].reverse();
     }
     terms.join(" & ")

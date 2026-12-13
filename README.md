@@ -61,7 +61,7 @@ rscue version
 | Inspect values or definitions | `rscue eval`, `rscue def` |
 | Produce concrete output or validate data | `rscue export`, `rscue vet` |
 | Format, simplify or migrate a package | `rscue fmt`, `rscue trim`, `rscue fix` |
-| Generate CUE from existing data or code | `rscue import`, `rscue get go` |
+| Generate CUE from existing data or code | `rscue import`, `rscue get go`, [`rscue get crd`](docs/cli.md#generate-cue-from-kubernetes-crds) |
 | Manage modules, registries and credentials | [`rscue mod`, `rscue login`](docs/modules.md) |
 | Run a trusted workflow | [`rscue cmd`](docs/cli.md#run-a-workflow) |
 | Start an editor server | [`rscue lsp`](docs/cli.md#connect-an-editor) |

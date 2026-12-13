@@ -1,5 +1,6 @@
-//! Generate CUE schemas from Go declarations. Package lookup, declaration
+//! Generate CUE schemas from Go and Kubernetes. Package lookup, declaration
 //! filtering and translation are separate so validation precedes file writes.
+mod crd;
 mod discover;
 mod emit;
 mod options;
@@ -22,7 +23,10 @@ impl CliCommand for GetCommand {
     }
 
     fn execute(&self, ctx: &mut CliContext<'_>) -> Result<i32, CliError> {
-        let GetLanguage::Go(args) = &self.0.command;
+        let args = match &self.0.command {
+            GetLanguage::Crd(args) => return crd::run(ctx, args),
+            GetLanguage::Go(args) => args,
+        };
         let version = sources::fallback_version(args.language_version.as_deref())?;
         if args.local && args.outfile.is_some() {
             return Err(plain("--local and --outfile are mutually exclusive"));

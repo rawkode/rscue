@@ -196,6 +196,54 @@ vendored discovery only. This fallback cannot reproduce every Go build
 constraint. The converter reads declarations and tags and does not
 implement a full Go type checker.
 
+## Generate CUE from Kubernetes CRDs
+
+Run `get crd` in a directory reserved for generated packages. Each version
+gets its own directory and each resource gets a file named for its singular
+name. Running the command again replaces existing files at those paths.
+
+```sh
+mkdir -p generated
+cd generated
+rscue get crd yaml: - <<'YAML'
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+spec:
+  group: example.org
+  scope: Namespaced
+  names: {kind: Widget, plural: widgets, singular: widget}
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              required: [replicas]
+              properties:
+                replicas: {type: integer, minimum: 1}
+YAML
+rscue vet -c -d '#Widget' v1/widget.cue yaml: - <<'YAML'
+apiVersion: example.org/v1
+kind: Widget
+metadata: {name: demo, namespace: default}
+spec: {replicas: 2}
+YAML
+```
+
+The command reads individual YAML or JSON files, including streams with
+other Kubernetes objects. Use `--group example.org` to select one API group
+from a mixed input. Generated definitions check the resource kind, API
+version, required metadata and structural schema. Namespaced resources
+require `metadata.namespace`. The converter recognizes embedded resources,
+integer-or-string fields and maps that preserve unknown fields. It does
+not evaluate CEL rules in `x-kubernetes-validations`. Keep server-side
+validation enabled.
+
 ## Read configuration files and build variables
 
 Run the command inside the module. The CLI uses the working directory's

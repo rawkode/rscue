@@ -15,7 +15,9 @@ workspace crates at the same version when migrating. See the checklist below.
   `mirror`, `publish` and `registry` for module maintenance. The last command
   starts a temporary in-memory registry on loopback by default.
 - Validate with `matchN` and `matchIf`. Each candidate schema is checked
-  independently. Partial checks remain visible in CUE output. `vet` can
+  independently. Validators on a list element see fields contributed by
+  every list at that position, including when the validator is named.
+  Partial checks remain visible in CUE output. `vet` can
   reuse one compiled schema across independent JSONL records.
   [JSON and YAML validators](cli.md#validate-encoded-strings) check the
   original constraints and report independent conflicts in one document.
@@ -23,6 +25,9 @@ workspace crates at the same version when migrating. See the checklist below.
   nested values and reports independent `list.Contains` failures in source
   order. `list.UniqueItems` indexes concrete values and rechecks provisional
   duplicates when more data arrives.
+- Generate one package per version with [`get crd`](cli.md#generate-cue-from-kubernetes-crds)
+  and validate Kubernetes resources with `vet -d`. Repeated runs replace
+  the generated files. CEL validation rules still need a Kubernetes server.
 - Use `fmt`, `def`, `trim`, `fix`, `import` and `get go` for source maintenance.
   Review diffs before committing changes, especially after a language upgrade.
   `trim` compares results with the current defaults and build settings.
@@ -168,7 +173,12 @@ m: #Meta & {}
 v: m.meta & {extra: 1}
 ```
 
-Use `m.meta...` to open the selected value explicitly. Generated source,
+Use `m.meta...` to open the selected value explicitly. The same rule applies
+to list elements. In `#S: [...(matchN(1, [{kind?: "a"}, {kind?: "b"}]) & {kind?: string})]`,
+rscue rejects extra fields on the elements even where Go CUE v0.18.0
+accepts them. Write `{kind?: string, ...}` to admit other fields.
+
+Generated source,
 diagnostics, recursive schemas and default selection in nested disjunctions
 can also differ from Go CUE. Support for experimental user-defined functions
 and named arguments is incomplete. Use project-specific tests for schema conversion.

@@ -6,7 +6,7 @@ Copyright The CUE Authors, Apache License 2.0.
 
 [`go_scripts.rs`](../../go_scripts.rs) runs the selected scripts against
 `rscue`. The suite covers module management, registry authentication, source
-formatting and migration, definitions, data import, Go package conversion,
+formatting and migration, definitions, data import, Go package and CRD conversion,
 evaluation, validation, export, workflows and the language server.
 
 ```sh

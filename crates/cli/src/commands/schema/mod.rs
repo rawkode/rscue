@@ -5,7 +5,7 @@ mod output;
 use super::mod_common::plain;
 use crate::error::CliError;
 pub(crate) use input::{convert, read_schema};
-pub(super) use input::{decode, import};
+pub(super) use input::{crd, decode, import};
 pub(super) use output::write;
 use rscue_parser::format::{Options, format_source};
 use serde_json::Value;
