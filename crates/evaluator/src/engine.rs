@@ -144,6 +144,13 @@ impl<'hir, R> EngineState<'hir, R> {
 
     #[inline]
     pub(crate) fn resolve_speculative(&mut self, mut id: VertexId) -> VertexId {
+        // A recursive read must not retain the ID of the vertex it
+        // constrains. That would put a disjunction into its own alternatives.
+        if self.arena.vertex(id).state == EvalState::Evaluating
+            && let Some(value) = fixed_scalar_on_cycle(id, self)
+        {
+            return self.arena.alloc_val(value, self.arena.vertex(id).span);
+        }
         if self.speculative_redirects.is_empty() {
             return id;
         }
@@ -2474,6 +2481,47 @@ where
         }
     }
     combined
+}
+
+/// A literal on an active conjunction fixes the scalar for any solution.
+/// Only inspect direct conjuncts. A default, reference or alternative cannot
+/// supply that guarantee. The outer evaluation still checks every constraint.
+fn fixed_scalar_on_cycle<R>(id: VertexId, state: &EngineState<'_, R>) -> Option<VertexValue> {
+    let mut pending = SmallVec::<[HirExprId; 4]>::new();
+    for c in &state.arena.vertex(id).conjuncts {
+        match &c.source {
+            ConjunctSource::Expr(id) => pending.push(*id),
+            ConjunctSource::Value(value) if value.is_concrete_scalar() => {
+                return Some((**value).clone());
+            }
+            _ => continue,
+        }
+        while let Some(id) = pending.pop() {
+            match state.hir.expr(id) {
+                HirExpr::Binary {
+                    op: HirBinaryOp::And,
+                    lhs,
+                    rhs,
+                    ..
+                } => {
+                    pending.push(*rhs);
+                    pending.push(*lhs);
+                }
+                HirExpr::Null(_) => return Some(VertexValue::Null),
+                HirExpr::Bool { value, .. } => return Some(VertexValue::Bool(Some(*value))),
+                HirExpr::Int { value, .. } => return Some(VertexValue::int(value.clone())),
+                HirExpr::Float { value, .. } => return Some(VertexValue::float(value.clone())),
+                HirExpr::String { value, .. } => {
+                    return Some(VertexValue::string(state.hir.str(*value).to_owned()));
+                }
+                HirExpr::Bytes { value, .. } => {
+                    return Some(VertexValue::bytes(state.hir.bytes(*value).to_vec()));
+                }
+                _ => {}
+            }
+        }
+    }
+    None
 }
 
 pub(crate) fn eval_vertex_with_policies<R, B, C, CD, DR>(

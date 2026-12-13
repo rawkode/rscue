@@ -232,3 +232,19 @@ fn list_comprehensions_can_select_earlier_elements() {
         json!([{"st":"A"},{"st":"B"},{"st":"B"}])
     );
 }
+
+#[test]
+fn mutual_bounds_can_read_a_fixed_scalar_without_retaining_a_cycle() {
+    for fields in [
+        "a: 0 | 1, a: !=b, b: 0 | 1, b: !=a, a: 0",
+        "b: 0 | 1, b: !=a, a: 0 | 1, a: !=b, a: 0",
+        "a: (0 | 1) & !=b & 0, b: (0 | 1) & !=a",
+        "a: 0 | 1, a: !=b, b: 0 | 1, b: !=a, b: 1",
+    ] {
+        assert_eq!(export(fields), json!({"a":0, "b":1}), "{fields}");
+        assert!(evaluate(&format!("{fields}, a:b")).has_errors());
+    }
+    assert_eq!(export("a:a|1,a:0"), json!({"a": 0}));
+    assert!(export_json(&evaluate("a:a|1,a:int").value).is_err());
+    assert!(evaluate("a:a+1,a:0").has_errors());
+}

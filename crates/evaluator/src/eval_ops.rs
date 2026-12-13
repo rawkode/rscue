@@ -505,6 +505,17 @@ where
                     cycle_detector,
                     default_resolver,
                 );
+                // A bare self-reference contributes no constraint to a
+                // disjunction. Keep it as top so a later conjunct can refine it.
+                if cycle_detector.current_vertex() == Some(vid)
+                    && matches!(&state.arena.vertex(vid).value, VertexValue::Bottom(b) if b.kind == BottomKind::Cycle)
+                {
+                    branches.push((
+                        arm.is_default,
+                        state.arena.alloc_val(VertexValue::Top, span),
+                    ));
+                    continue;
+                }
                 // A selector can read a sibling while a field of that
                 // sibling is being evaluated. Only a value that contains
                 // the disjunction creates a structural cycle here.
