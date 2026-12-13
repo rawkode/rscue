@@ -652,3 +652,47 @@ age: conflicting values \"bad\" and int (mismatched types string and int):
         );
     }
 }
+
+#[test]
+fn definitions_inline_data_and_preserve_constraints_without_input_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    std::fs::create_dir(cwd.join("cue.mod")).unwrap();
+    std::fs::write(
+        cwd.join("cue.mod/module.cue"),
+        "module: \"example.com/project@v0\"\nlanguage: version: \"v0.18.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        cwd.join("source.cue"),
+        r#"@extern(embed)
+package example
+msg: string @embed(file=message.txt) @other(flag)
+config: _ @embed(file=one.json) @embed(file=two.json)
+data: {
+    @embed(file=two.json)
+    @other(data)
+    child: _ @embed(file=one.json)
+}
+#Type: {id: int}
+"#,
+    )
+    .unwrap();
+    std::fs::write(cwd.join("one.json"), r#"{"id":4}"#).unwrap();
+    std::fs::write(cwd.join("two.json"), r#"{"title":"Demo"}"#).unwrap();
+    std::fs::write(cwd.join("message.txt"), "hello").unwrap();
+    let expected = success(run(cwd, &["export", "source.cue"]));
+    let generated = String::from_utf8(success(run(cwd, &["def", "source.cue"]))).unwrap();
+    for part in ["string", "@other(flag)", "@other(data)", "#Type", "int"] {
+        assert!(generated.contains(part), "missing {part}: {generated}");
+    }
+    assert!(!generated.contains("@embed"), "{generated}");
+    let standalone = tempfile::tempdir().unwrap();
+    std::fs::write(standalone.path().join("def.cue"), &generated).unwrap();
+    let as_json = |data: &[u8]| serde_json::from_slice::<serde_json::Value>(data).unwrap();
+    assert_eq!(
+        as_json(&success(run(standalone.path(), &["export", "def.cue"]))),
+        as_json(&expected),
+        "{generated}"
+    );
+}

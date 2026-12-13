@@ -3,20 +3,28 @@
 use std::path::{Component, Path, PathBuf};
 
 use rscue_core::{
-    FileId, FileSystem, IdxRange, InMemorySourceMap, Interner, LabelKind, MaterializedValue,
-    SourceFile, SourceMap, Span, decode_source,
+    Diagnostic, FileSystem, IdxRange, InMemorySourceMap, Interner, LabelKind, MaterializedStruct,
+    MaterializedValue, SourceFile, SourceMap, Span, VfsError, VfsErrorKind, decode_source,
 };
 use rscue_hir::{
-    HirArena, HirBinaryOp, HirClause, HirDecl, HirExpr, HirExprId, HirField, HirFieldConjunct,
-    HirInterpPart, HirPackageId, HirStruct, HirStructId,
+    HirArena, HirAttrId, HirAttrItemId, HirBinaryOp, HirDecl, HirDeclId, HirExpr, HirExprId,
+    HirField, HirFieldConjunct, HirPackageId, HirStruct, HirStructId, HirVisitor,
 };
 use rscue_parser::FieldConstraint;
 use rscue_parser::ast::{AstArena, AttrId, File};
 use rscue_parser::visit::{AstVisitor, walk_file};
-use rscue_stdlib::{json_fmt, yaml};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rscue_stdlib::{
+    json_fmt,
+    pkg::path::{clean_unix, match_unix},
+    yaml,
+};
+use rustc_hash::FxHashSet;
+use smallvec::SmallVec;
 
 use crate::error::EvalError;
+
+/// Decoded attributes keyed by location, for source-preserving tools.
+pub type EmbeddedValues = std::collections::HashMap<Span, MaterializedValue>;
 
 /// Parsed `@embed(...)` directive.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +83,10 @@ impl AstVisitor for EmbedPatternCollector {
 /// Parses the body of an `@embed(...)` attribute.
 #[must_use]
 pub fn parse_embed_body(body: &str) -> Option<EmbedSpec> {
+    parse_spec(body).ok()
+}
+
+fn parse_spec(body: &str) -> Result<EmbedSpec, &'static str> {
     let mut file_val: Option<String> = None;
     let mut glob_val: Option<String> = None;
     let mut kind: Option<String> = None;
@@ -100,22 +112,24 @@ pub fn parse_embed_body(body: &str) -> Option<EmbedSpec> {
     }
 
     let target = match (file_val, glob_val) {
+        (Some(_), Some(_)) => return Err("attribute cannot have both file and glob field"),
+        (None, None) => return Err("attribute must have file or glob field"),
+        (Some(_), None) if allow_empty_glob => {
+            return Err("allowEmptyGlob must be specified with a glob field");
+        }
         (Some(file), None) => EmbedTarget::File(file),
         (None, Some(glob)) => EmbedTarget::Glob(glob),
-        _ => return None,
     };
 
-    Some(EmbedSpec {
+    Ok(EmbedSpec {
         target,
         kind,
         allow_empty_glob,
     })
 }
 
-/// Resolves and injects `@embed(...)` values into all fields of `hir_pkg`.
-///
-/// Mutates matching [`HirFieldConjunct`] and [`HirDynamicField`] values directly inside `hir`,
-/// preserving all original source spans and line numbers.
+/// Resolve and inject the embedded values of a package. When an attribute is
+/// invalid, return the first error and leave the original declarations intact.
 pub fn inject_embeds_in_package<F: FileSystem>(
     fs: &F,
     module_root: &Path,
@@ -123,259 +137,185 @@ pub fn inject_embeds_in_package<F: FileSystem>(
     hir: &mut HirArena,
     hir_pkg: HirPackageId,
 ) -> Result<(), EvalError> {
-    let pkg = hir.package(hir_pkg).clone();
-    let mut file_embed_enabled: FxHashMap<FileId, bool> = FxHashMap::default();
-    let module_ids: Vec<_> = hir.module_list(pkg.modules).to_vec();
-    for mod_id in module_ids {
-        let module = hir.module(mod_id);
-        let file_id = module.file_id;
-        let attrs: Vec<_> = hir.attr_list(module.attrs).to_vec();
-        let has_extern = attrs.into_iter().any(|aid| {
-            let attr = hir.attr(aid);
-            hir.str(attr.name) == "extern" && hir.str(attr.body).trim() == "embed"
-        });
-        file_embed_enabled.insert(file_id, has_extern);
+    match inject_embeds(fs, module_root, source_map, hir, hir_pkg, None)
+        .into_iter()
+        .next()
+    {
+        Some(error) => Err(EvalError::Embed(error.message)),
+        None => Ok(()),
     }
+}
 
-    let mut injector = PackageEmbedInjector {
+#[derive(Default)]
+struct EmbedSites {
+    visited: FxHashSet<HirStructId>,
+    attrs: Vec<(HirStructId, HirDeclId, HirAttrId)>,
+}
+
+impl HirVisitor for EmbedSites {
+    fn visit_struct(&mut self, hir: &HirArena, id: HirStructId) {
+        if !self.visited.insert(id) {
+            return;
+        }
+        // Walk individual declarations. A merged field's attributes can
+        // have identical text but refer to different files.
+        for &decl in hir.decl_list(hir.hir_struct(id).decls) {
+            let attrs = match hir.decl(decl) {
+                HirDecl::Attr(a) => std::slice::from_ref(a),
+                HirDecl::Field { conjunct, .. } => {
+                    hir.attr_list(hir.field_conjunct(*conjunct).attrs)
+                }
+                HirDecl::DynamicField(d) => hir.attr_list(hir.dynamic_field(*d).attrs),
+                HirDecl::Pattern(p) => hir.attr_list(hir.pattern(*p).attrs),
+                _ => &[],
+            };
+            for &attr in attrs {
+                if hir.str(hir.attr(attr).name) == "embed" {
+                    self.attrs.push((id, decl, attr));
+                }
+            }
+            self.visit_decl(hir, decl);
+        }
+    }
+}
+
+/// The evaluator reports all failed attributes with their own source spans.
+pub(crate) fn inject_embeds<F: FileSystem>(
+    fs: &F,
+    module_root: &Path,
+    source_map: &InMemorySourceMap,
+    hir: &mut HirArena,
+    hir_pkg: HirPackageId,
+    mut captured: Option<&mut EmbeddedValues>,
+) -> Vec<Diagnostic> {
+    let pkg = hir.package(hir_pkg);
+    let mut sites = EmbedSites::default();
+    sites.visit_struct(hir, pkg.root_struct);
+    if sites.attrs.is_empty() {
+        return Vec::new();
+    }
+    let enabled = hir
+        .module_list(pkg.modules)
+        .iter()
+        .filter_map(|&id| {
+            let module = hir.module(id);
+            hir.attr_list(module.attrs)
+                .iter()
+                .any(|&id| {
+                    let attr = hir.attr(id);
+                    hir.str(attr.name) == "extern" && hir.str(attr.body).trim() == "embed"
+                })
+                .then_some(module.file_id)
+        })
+        .collect::<FxHashSet<_>>();
+    let injector = PackageEmbedLoader {
         fs,
         module_root,
         source_map,
-        hir,
-        file_embed_enabled,
-        visited_structs: FxHashSet::default(),
     };
-    injector.visit_struct(pkg.root_struct)
+    let mut values = Vec::with_capacity(sites.attrs.len());
+    let mut errors = Vec::new();
+    for (owner, decl, id) in sites.attrs {
+        let attr = hir.attr(id);
+        let span = attr.span;
+        if !enabled.contains(&span.file) {
+            errors.push(Diagnostic::error(
+                span,
+                "@embed attribute requires a file-level @extern(embed) declaration",
+            ));
+            continue;
+        }
+        match injector.resolve_embed(hir.str(attr.body), span) {
+            Ok(value) => {
+                let expr = materialized_to_hir_expr(&value, span, hir);
+                values.push((owner, decl, expr, span));
+                if let Some(captured) = captured.as_deref_mut() {
+                    captured.insert(span, value);
+                }
+            }
+            Err(error) => {
+                let message = match error {
+                    EvalError::Embed(msg) => msg,
+                    err => err.to_string(),
+                };
+                errors.push(Diagnostic::error(span, format!("@embed: {message}")));
+            }
+        }
+    }
+    if !errors.is_empty() {
+        errors.sort_by_key(|d| d.primary_span().map(|s| (s.file, s.start)));
+        return errors;
+    }
+    let mut changed = FxHashSet::default();
+    for (owner, decl, expr, span) in values {
+        let merge = |lhs, hir: &mut HirArena| {
+            hir.alloc_expr(HirExpr::Binary {
+                op: HirBinaryOp::And,
+                lhs,
+                rhs: expr,
+                span,
+            })
+        };
+        match *hir.decl(decl) {
+            HirDecl::Attr(_) => {
+                hir[decl] = HirDecl::Embedding(expr);
+                changed.insert(owner);
+            }
+            HirDecl::Field { field, conjunct } => {
+                hir[conjunct].value = merge(hir[conjunct].value, hir);
+                hir[conjunct].attrs = without_embeds(hir[conjunct].attrs, hir);
+                hir[field].attrs = without_embeds(hir[field].attrs, hir);
+            }
+            HirDecl::DynamicField(id) => {
+                hir[id].value = merge(hir[id].value, hir);
+                hir[id].attrs = without_embeds(hir[id].attrs, hir);
+            }
+            HirDecl::Pattern(id) => {
+                hir[id].value = merge(hir[id].value, hir);
+                hir[id].attrs = without_embeds(hir[id].attrs, hir);
+            }
+            _ => unreachable!("only declarations with @embed attributes are collected"),
+        }
+    }
+    for id in changed {
+        let embeddings = hir
+            .decl_list(hir.hir_struct(id).decls)
+            .iter()
+            .filter_map(|&decl| match hir.decl(decl) {
+                HirDecl::Embedding(expr) => Some(*expr),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        hir[id].embeddings = hir.alloc_expr_list(embeddings);
+        hir[id].attrs = without_embeds(hir[id].attrs, hir);
+    }
+    Vec::new()
 }
 
-struct PackageEmbedInjector<'ctx, 'hir, F: FileSystem> {
+// Once consumed, the directive must not survive as an ordinary attribute
+// in a self-contained CUE value. Preserve the order of all other attributes.
+fn without_embeds(attrs: IdxRange<HirAttrItemId>, hir: &mut HirArena) -> IdxRange<HirAttrItemId> {
+    let keep: SmallVec<[_; 2]> = hir
+        .attr_list(attrs)
+        .iter()
+        .copied()
+        .filter(|&id| hir.str(hir.attr(id).name) != "embed")
+        .collect();
+    if keep.len() == hir.attr_list(attrs).len() {
+        return attrs;
+    }
+    hir.alloc_attr_list(keep)
+}
+
+struct PackageEmbedLoader<'ctx, F: FileSystem> {
     fs: &'ctx F,
     module_root: &'ctx Path,
     source_map: &'ctx InMemorySourceMap,
-    hir: &'hir mut HirArena,
-    file_embed_enabled: FxHashMap<FileId, bool>,
-    visited_structs: FxHashSet<HirStructId>,
 }
 
-impl<F: FileSystem> PackageEmbedInjector<'_, '_, F> {
-    fn visit_struct(&mut self, struct_id: HirStructId) -> Result<(), EvalError> {
-        if !self.visited_structs.insert(struct_id) {
-            return Ok(());
-        }
-        let st = self.hir.hir_struct(struct_id).clone();
-
-        if !st.fields.is_empty() {
-            let fields: Vec<_> = self.hir.field_list(st.fields).to_vec();
-            for field_id in fields {
-                let conjuncts_range = self.hir.field(field_id).conjuncts;
-                for conjunct_id in conjuncts_range.iter() {
-                    let conjunct = *self.hir.field_conjunct(conjunct_id);
-                    if let Some((body, span)) = self.find_embed_attr(conjunct.attrs) {
-                        let embedded_expr = self.resolve_embed(&body, span)?;
-                        let merged = self.hir.alloc_expr(HirExpr::Binary {
-                            op: HirBinaryOp::And,
-                            lhs: conjunct.value,
-                            rhs: embedded_expr,
-                            span,
-                        });
-                        self.hir[conjunct_id].value = merged;
-                    }
-                    self.visit_expr(conjunct.value)?;
-                }
-            }
-        }
-
-        if !st.dynamic_fields.is_empty() {
-            let dyn_fields: Vec<_> = self.hir.dynamic_field_list(st.dynamic_fields).to_vec();
-            for df_id in dyn_fields {
-                let df = self.hir.dynamic_field(df_id).clone();
-                if let Some((body, span)) = self.find_embed_attr(df.attrs) {
-                    let embedded_expr = self.resolve_embed(&body, span)?;
-                    let merged = self.hir.alloc_expr(HirExpr::Binary {
-                        op: HirBinaryOp::And,
-                        lhs: df.value,
-                        rhs: embedded_expr,
-                        span,
-                    });
-                    self.hir[df_id].value = merged;
-                }
-                self.visit_expr(df.key)?;
-                self.visit_expr(df.value)?;
-            }
-        }
-
-        if !st.patterns.is_empty() {
-            let patterns: Vec<_> = self.hir.pattern_list(st.patterns).to_vec();
-            for pat_id in patterns {
-                let pat = self.hir.pattern(pat_id).clone();
-                self.visit_expr(pat.pattern)?;
-                self.visit_expr(pat.value)?;
-            }
-        }
-
-        if !st.lets.is_empty() {
-            let lets: Vec<_> = self.hir.let_list(st.lets).to_vec();
-            for let_id in lets {
-                let let_val = self.hir.hir_let(let_id).value;
-                self.visit_expr(let_val)?;
-            }
-        }
-
-        if !st.embeddings.is_empty() {
-            let embeddings: Vec<_> = self.hir.expr_list(st.embeddings).to_vec();
-            for expr_id in embeddings {
-                self.visit_expr(expr_id)?;
-            }
-        }
-
-        if !st.comprehensions.is_empty() {
-            let comprehensions: Vec<_> = self.hir.comprehension_list(st.comprehensions).to_vec();
-            for comp_id in comprehensions {
-                self.visit_comprehension(comp_id)?;
-            }
-        }
-
-        Ok(())
-    }
-
-    fn find_embed_attr(&self, attrs: IdxRange<rscue_hir::HirAttrItemId>) -> Option<(String, Span)> {
-        if attrs.is_empty() {
-            return None;
-        }
-        for &aid in self.hir.attr_list(attrs) {
-            let attr = self.hir.attr(aid);
-            if self.hir.str(attr.name) == "embed" {
-                return Some((self.hir.str(attr.body).to_owned(), attr.span));
-            }
-        }
-        None
-    }
-
-    fn visit_comprehension(
-        &mut self,
-        comp_id: rscue_hir::HirComprehensionId,
-    ) -> Result<(), EvalError> {
-        let comp = self.hir.comprehension(comp_id).clone();
-        if !comp.clauses.is_empty() {
-            let clauses: Vec<_> = self.hir.clause_list(comp.clauses).to_vec();
-            for clause_id in clauses {
-                match self.hir.clause(clause_id).clone() {
-                    HirClause::For { source, .. } => self.visit_expr(source)?,
-                    HirClause::If { cond, .. } => self.visit_expr(cond)?,
-                    HirClause::Let { value, .. } => self.visit_expr(value)?,
-                    HirClause::Try { value, .. } => {
-                        if let Some(expr_id) = value {
-                            self.visit_expr(expr_id)?;
-                        }
-                    }
-                }
-            }
-        }
-        self.visit_expr(comp.body)?;
-        if let Some(fallback) = comp.fallback {
-            self.visit_expr(fallback.body)?;
-        }
-        Ok(())
-    }
-
-    fn visit_expr(&mut self, expr_id: HirExprId) -> Result<(), EvalError> {
-        match self.hir.expr(expr_id).clone() {
-            HirExpr::Struct { struct_id, .. } => self.visit_struct(struct_id),
-            HirExpr::List {
-                elems, ellipsis, ..
-            } => {
-                if !elems.is_empty() {
-                    let items: Vec<_> = self.hir.expr_list(elems).to_vec();
-                    for item in items {
-                        self.visit_expr(item)?;
-                    }
-                }
-                if let Some(ell) = ellipsis
-                    && let Some(ty) = ell.ty
-                {
-                    self.visit_expr(ty)?;
-                }
-                Ok(())
-            }
-            HirExpr::Comprehension { comp_id, .. } => self.visit_comprehension(comp_id),
-            HirExpr::Selector { base, .. }
-            | HirExpr::Unary { expr: base, .. }
-            | HirExpr::Bound { expr: base, .. }
-            | HirExpr::PostfixOpen { expr: base, .. }
-            | HirExpr::PostfixOptional { expr: base, .. }
-            | HirExpr::ValueAlias { expr: base, .. } => self.visit_expr(base),
-            HirExpr::Index { base, index, .. } => {
-                self.visit_expr(base)?;
-                self.visit_expr(index)
-            }
-            HirExpr::Slice {
-                base, low, high, ..
-            } => {
-                self.visit_expr(base)?;
-                if let Some(lo) = low {
-                    self.visit_expr(lo)?;
-                }
-                if let Some(hi) = high {
-                    self.visit_expr(hi)?;
-                }
-                Ok(())
-            }
-            HirExpr::Call { func, args, .. } => {
-                self.visit_expr(func)?;
-                if !args.is_empty() {
-                    let arg_list: Vec<_> = self.hir.expr_list(args).to_vec();
-                    for arg in arg_list {
-                        self.visit_expr(arg)?;
-                    }
-                }
-                Ok(())
-            }
-            HirExpr::Binary { lhs, rhs, .. } => {
-                self.visit_expr(lhs)?;
-                self.visit_expr(rhs)
-            }
-            HirExpr::Disjunction { arms, .. } => {
-                if !arms.is_empty() {
-                    let arm_list: Vec<_> = self.hir.disjunction_arms(arms).to_vec();
-                    for arm in arm_list {
-                        self.visit_expr(arm.expr)?;
-                    }
-                }
-                Ok(())
-            }
-            HirExpr::Interpolate { parts, .. } => {
-                if !parts.is_empty() {
-                    let part_list: Vec<_> = self.hir.interp_parts(parts).to_vec();
-                    for part in part_list {
-                        if let HirInterpPart::Expr { expr, .. } = part {
-                            self.visit_expr(expr)?;
-                        }
-                    }
-                }
-                Ok(())
-            }
-            _ => Ok(()),
-        }
-    }
-
-    fn resolve_embed(&mut self, body: &str, span: Span) -> Result<HirExprId, EvalError> {
-        let enabled = self
-            .file_embed_enabled
-            .get(&span.file)
-            .copied()
-            .unwrap_or(false);
-        if !enabled {
-            return Err(EvalError::Embed(
-                "cannot embed files when file does not declare @extern(embed)".to_owned(),
-            ));
-        }
-
-        let Some(spec) = parse_embed_body(body) else {
-            return Err(EvalError::Embed(format!(
-                "invalid @embed attribute: @embed({body})"
-            )));
-        };
-
+impl<F: FileSystem> PackageEmbedLoader<'_, F> {
+    fn resolve_embed(&self, body: &str, span: Span) -> Result<MaterializedValue, EvalError> {
+        let spec = parse_spec(body).map_err(|message| EvalError::Embed(message.to_owned()))?;
         let Some(source_file) = self.source_map.get_file(span.file) else {
             return Err(EvalError::Embed(
                 "cannot resolve @embed source file path".to_owned(),
@@ -387,124 +327,72 @@ impl<F: FileSystem> PackageEmbedInjector<'_, '_, F> {
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(self.module_root);
 
+        if module_relative(self.module_root, &cue_file_path).is_none() {
+            return Err(EvalError::Embed(
+                "cannot embed files from a file outside of the current module".to_owned(),
+            ));
+        }
         match &spec.target {
             EmbedTarget::File(rel_path) => {
                 let target_path =
                     resolve_embed_path(self.fs, base_dir, rel_path, self.module_root)?;
                 if self.fs.is_dir(&target_path) {
-                    return Err(EvalError::Embed(format!(
-                        "@embed file {rel_path:?} is a directory"
-                    )));
+                    return Err(EvalError::Embed("cannot embed directories".to_owned()));
                 }
-                let data = self.fs.read_bytes(&target_path).map_err(|error| {
-                    EvalError::Embed(format!("@embed file {rel_path:?}: {error}"))
-                })?;
+                let data = self
+                    .fs
+                    .read_bytes(&target_path)
+                    .map_err(|error| embed_io(rel_path, error))?;
                 let effective_kind = infer_embed_kind(&target_path, spec.kind.as_deref())?;
-                decode_embed_bytes(&data, effective_kind, span, self.hir)
+                decode_embed_bytes(data, effective_kind)
             }
-            EmbedTarget::Glob(pattern) => {
-                self.resolve_embed_glob(base_dir, pattern, &spec, span)
-            }
+            EmbedTarget::Glob(pattern) => self.resolve_embed_glob(base_dir, pattern, &spec),
         }
     }
 
     fn resolve_embed_glob(
-        &mut self,
+        &self,
         base_dir: &Path,
         pattern: &str,
         spec: &EmbedSpec,
-        span: Span,
-    ) -> Result<HirExprId, EvalError> {
+    ) -> Result<MaterializedValue, EvalError> {
         validate_relative_embed_spec(pattern)?;
-        let normalized_pat = pattern.strip_prefix("./").unwrap_or(pattern);
-        let pat_segs: Vec<&str> = normalized_pat
-            .split('/')
-            .filter(|s| !s.is_empty() && *s != ".")
-            .collect();
-        if pat_segs.is_empty() || normalized_pat.ends_with('/') {
-            return Err(EvalError::Embed(format!(
-                "invalid @embed glob {pattern:?}"
-            )));
+        let segments: Vec<_> = pattern.split('/').collect();
+        for &segment in &segments {
+            if segment != "**" {
+                match_unix(segment, "").map_err(|e| {
+                    EvalError::Embed(format!("invalid glob pattern {pattern:?}: {}", e.message))
+                })?;
+            }
         }
-        for &seg in &pat_segs {
-            validate_glob_segment(seg)?;
+        if spec.kind.is_none()
+            && !segments
+                .last()
+                .and_then(|name| name.rsplit_once('.'))
+                .is_some_and(|(_, ext)| !ext.contains(['*', '?', '[', '\\']))
+        {
+            return Err(EvalError::Embed(
+                "extension not fully specified; type argument required".to_owned(),
+            ));
         }
 
-        let mut matched: Vec<(String, PathBuf)> = Vec::new();
-        if self.fs.is_dir(base_dir) {
-            let mut rel_parts = Vec::new();
-            walk_glob_dir(
-                self.fs,
-                self.module_root,
-                base_dir,
-                &pat_segs,
-                &mut rel_parts,
-                &mut matched,
-            )?;
-        }
+        let mut matched = glob_files(self.fs, self.module_root, base_dir, &segments)?;
         matched.sort_by(|left, right| left.0.cmp(&right.0));
 
         if matched.is_empty() && !spec.allow_empty_glob {
             return Err(EvalError::Embed(format!(
-                "@embed glob {pattern:?} matched no files"
+                "no matches for glob pattern {pattern:?}"
             )));
         }
 
-        let mut hir_fields = Vec::with_capacity(matched.len());
-        let mut hir_decls = Vec::with_capacity(matched.len());
-        for (rel_key, file_path) in matched {
-            let data = self.fs.read_bytes(&file_path).map_err(|error| {
-                EvalError::Embed(format!("@embed glob file {rel_key:?}: {error}"))
-            })?;
-            let effective_kind = infer_embed_kind(&file_path, spec.kind.as_deref())?;
-            let val_expr = decode_embed_bytes(&data, effective_kind, span, self.hir)?;
-            let label = self
-                .hir
-                .interner_mut()
-                .intern_label(&rel_key, LabelKind::Regular, None);
-            let conjuncts = self.hir.alloc_field_conjuncts([HirFieldConjunct {
-                value: val_expr,
-                constraint: FieldConstraint::None,
-                attrs: IdxRange::empty(),
-                module: None,
-                span,
-            }]);
-            let conjunct_id = conjuncts.iter().next();
-            let field_id = self.hir.alloc_field(HirField {
-                label,
-                binds_in_scope: false,
-                constraint: FieldConstraint::None,
-                conjuncts,
-                attrs: IdxRange::empty(),
-                span,
-            });
-            hir_fields.push(field_id);
-            if let Some(cid) = conjunct_id {
-                hir_decls.push(self.hir.alloc_decl(HirDecl::Field {
-                    field: field_id,
-                    conjunct: cid,
-                }));
-            }
+        let mut files = MaterializedStruct::new();
+        files.fields.reserve(matched.len());
+        for (name, path) in matched {
+            let data = self.fs.read_bytes(&path).map_err(|e| embed_io(&name, e))?;
+            let kind = infer_embed_kind(&path, spec.kind.as_deref())?;
+            files = files.with_field(name, decode_embed_bytes(data, kind)?);
         }
-
-        let fields_range = self.hir.alloc_field_list(hir_fields);
-        let decls_range = self.hir.alloc_decl_list(hir_decls);
-        let struct_id = self.hir.alloc_struct(HirStruct {
-            fields: fields_range,
-            dynamic_fields: IdxRange::empty(),
-            patterns: IdxRange::empty(),
-            ellipses: IdxRange::empty(),
-            lets: IdxRange::empty(),
-            aliases: IdxRange::empty(),
-            embeddings: IdxRange::empty(),
-            comprehensions: IdxRange::empty(),
-            attrs: IdxRange::empty(),
-            decls: decls_range,
-            closed_hash: false,
-            has_ellipsis: false,
-            span,
-        });
-        Ok(self.hir.alloc_expr(HirExpr::Struct { struct_id, span }))
+        Ok(MaterializedValue::Struct(files))
     }
 }
 
@@ -517,25 +405,39 @@ enum EmbedKind {
     Binary,
 }
 
+fn embed_io(name: &str, error: VfsError) -> EvalError {
+    let reason = match error.kind {
+        VfsErrorKind::NotFound => "no such file or directory",
+        VfsErrorKind::PermissionDenied => "permission denied",
+        _ => &error.message,
+    };
+    EvalError::Embed(format!("open {name}: {reason}"))
+}
+
 fn validate_relative_embed_spec(rel: &str) -> Result<(), EvalError> {
-    if rel.is_empty() {
-        return Err(EvalError::Embed("@embed path cannot be empty".to_owned()));
-    }
-    let path = Path::new(rel);
-    if path.is_absolute() {
+    // CUE attributes use slash-separated paths on every platform.
+    let clean = clean_unix(rel);
+    if clean != rel {
         return Err(EvalError::Embed(format!(
-            "@embed path {rel:?} must be relative"
+            "path not normalized, use {clean:?} instead"
         )));
     }
-    for component in path.components() {
-        if matches!(
-            component,
-            Component::ParentDir | Component::RootDir | Component::Prefix(_)
-        ) {
-            return Err(EvalError::Embed(format!(
-                "@embed path {rel:?} cannot contain parent directory references"
-            )));
-        }
+    let mut components = Path::new(rel).components();
+    if matches!(
+        components.next(),
+        Some(Component::RootDir | Component::Prefix(_))
+    ) {
+        return Err(EvalError::Embed(
+            "only relative files are allowed".to_owned(),
+        ));
+    }
+    if Path::new(rel)
+        .components()
+        .any(|part| part == Component::ParentDir)
+    {
+        return Err(EvalError::Embed(
+            "cannot refer to parent directory".to_owned(),
+        ));
     }
     Ok(())
 }
@@ -550,12 +452,12 @@ fn resolve_embed_path<F: FileSystem>(
     let full = lexical_normalize(&base_dir.join(rel));
     if module_relative(module_root, &full).is_none() {
         return Err(EvalError::Embed(format!(
-            "@embed path {rel:?} escapes module root"
+            "path {rel:?} escapes module root"
         )));
     }
     if crosses_nested_module(fs, base_dir, &full) {
         return Err(EvalError::Embed(format!(
-            "@embed path {rel:?} crosses into another CUE module"
+            "cannot embed file {rel:?}: in different module"
         )));
     }
     Ok(full)
@@ -569,7 +471,10 @@ fn lexical_normalize(path: &Path) -> PathBuf {
             Component::ParentDir => {
                 if let Some(Component::Normal(_)) = parts.last() {
                     parts.pop();
-                } else if !matches!(parts.last(), Some(Component::RootDir | Component::Prefix(_))) {
+                } else if !matches!(
+                    parts.last(),
+                    Some(Component::RootDir | Component::Prefix(_))
+                ) {
                     parts.push(component);
                 }
             }
@@ -582,7 +487,10 @@ fn lexical_normalize(path: &Path) -> PathBuf {
 fn module_relative(module_root: &Path, target: &Path) -> Option<PathBuf> {
     let root_norm = lexical_normalize(module_root);
     let target_norm = lexical_normalize(target);
-    target_norm.strip_prefix(&root_norm).ok().map(Path::to_path_buf)
+    target_norm
+        .strip_prefix(&root_norm)
+        .ok()
+        .map(Path::to_path_buf)
 }
 
 fn crosses_nested_module<F: FileSystem>(fs: &F, base_dir: &Path, target: &Path) -> bool {
@@ -610,7 +518,7 @@ fn infer_embed_kind(path: &Path, explicit: Option<&str>) -> Result<EmbedKind, Ev
             "text" => Ok(EmbedKind::Text),
             "binary" => Ok(EmbedKind::Binary),
             other => Err(EvalError::Embed(format!(
-                "unsupported @embed type {other:?}"
+                "encoding {other:?} not (yet) supported"
             ))),
         };
     }
@@ -623,48 +531,26 @@ fn infer_embed_kind(path: &Path, explicit: Option<&str>) -> Result<EmbedKind, Ev
         Some("yaml" | "yml") => Ok(EmbedKind::Yaml),
         Some("jsonl" | "ndjson") => Ok(EmbedKind::Jsonl),
         Some("txt") => Ok(EmbedKind::Text),
-        _ => Err(EvalError::Embed(format!(
-            "cannot infer @embed file type for {}; specify type=text or type=binary",
-            path.display()
-        ))),
+        Some("cue") => Err(EvalError::Embed(
+            "encoding \"cue\" not (yet) supported".to_owned(),
+        )),
+        Some(ext) => Err(EvalError::Embed(format!("unknown file extension .{ext}"))),
+        None => Err(EvalError::Embed("no file extension".to_owned())),
     }
 }
 
-fn decode_embed_bytes(
-    bytes: &[u8],
-    kind: EmbedKind,
-    span: Span,
-    hir: &mut HirArena,
-) -> Result<HirExprId, EvalError> {
+fn decode_embed_bytes(bytes: Vec<u8>, kind: EmbedKind) -> Result<MaterializedValue, EvalError> {
     match kind {
-        EmbedKind::Text => {
-            let text = std::str::from_utf8(bytes)
-                .map_err(|e| EvalError::Embed(format!("@embed text file is not valid UTF-8: {e}")))?;
-            let id = hir.intern_str(text);
-            Ok(hir.alloc_expr(HirExpr::String { value: id, span }))
-        }
-        EmbedKind::Binary => {
-            let byte_span = hir.alloc_bytes(bytes);
-            Ok(hir.alloc_expr(HirExpr::Bytes {
-                value: byte_span,
-                span,
-            }))
-        }
-        EmbedKind::Json => {
-            let val = json_fmt::unmarshal_json(decode_source(bytes).as_bytes())
-                .map_err(|e| EvalError::Embed(format!("@embed JSON parse error: {e}")))?;
-            Ok(materialized_to_hir_expr(&val, span, hir))
-        }
-        EmbedKind::Yaml => {
-            let val = yaml::unmarshal_yaml(decode_source(bytes).as_bytes())
-                .map_err(|e| EvalError::Embed(format!("@embed YAML parse error: {e}")))?;
-            Ok(materialized_to_hir_expr(&val, span, hir))
-        }
-        EmbedKind::Jsonl => {
-            let val = json_fmt::unmarshal_json_stream(decode_source(bytes).as_bytes())
-                .map_err(|e| EvalError::Embed(format!("@embed JSONL parse error: {e}")))?;
-            Ok(materialized_to_hir_expr(&val, span, hir))
-        }
+        EmbedKind::Text => String::from_utf8(bytes)
+            .map(MaterializedValue::string)
+            .map_err(|e| EvalError::Embed(format!("text file is not valid UTF-8: {e}"))),
+        EmbedKind::Binary => Ok(MaterializedValue::bytes(bytes)),
+        EmbedKind::Json => json_fmt::unmarshal_json(decode_source(&bytes).as_bytes())
+            .map_err(|e| EvalError::Embed(format!("JSON parse error: {e}"))),
+        EmbedKind::Yaml => yaml::unmarshal_yaml(decode_source(&bytes).as_bytes())
+            .map_err(|e| EvalError::Embed(format!("YAML parse error: {e}"))),
+        EmbedKind::Jsonl => json_fmt::unmarshal_json_stream(decode_source(&bytes).as_bytes())
+            .map_err(|e| EvalError::Embed(format!("JSONL parse error: {e}"))),
     }
 }
 
@@ -675,9 +561,7 @@ pub(crate) fn materialized_to_hir_expr(
 ) -> HirExprId {
     match value {
         MaterializedValue::Null => hir.alloc_expr(HirExpr::Null(span)),
-        MaterializedValue::Bool(Some(flag)) => {
-            hir.alloc_expr(HirExpr::Bool { value: *flag, span })
-        }
+        MaterializedValue::Bool(Some(flag)) => hir.alloc_expr(HirExpr::Bool { value: *flag, span }),
         MaterializedValue::Int(Some(n)) => hir.alloc_expr(HirExpr::Int {
             value: n.clone(),
             span,
@@ -767,188 +651,77 @@ pub(crate) fn materialized_to_hir_expr(
     }
 }
 
-fn walk_glob_dir<F: FileSystem>(
+/// Advance the set of matching pattern positions once per path component.
+/// A recursive ** can consume a directory or match zero components. Keeping
+/// both options active avoids revisiting subtrees for overlapping matches.
+fn glob_files<F: FileSystem>(
     fs: &F,
     module_root: &Path,
-    dir: &Path,
-    pat_segs: &[&str],
-    rel_parts: &mut Vec<String>,
-    matched: &mut Vec<(String, PathBuf)>,
-) -> Result<(), EvalError> {
-    let entries = fs.read_dir(dir).map_err(|error| {
-        EvalError::Embed(format!(
-            "@embed glob directory read failed at {}: {error}",
-            dir.display()
-        ))
-    })?;
-
-    let depth = rel_parts.len();
-    for entry in entries {
-        if entry.file_name == "cue.mod" {
-            continue;
-        }
-        if module_relative(module_root, &entry.path).is_none() {
-            continue;
-        }
-        if entry.is_dir {
-            if fs.exists(&entry.path.join("cue.mod")) {
+    base_dir: &Path,
+    segments: &[&str],
+) -> Result<Vec<(String, PathBuf)>, EvalError> {
+    type Positions = SmallVec<[usize; 4]>;
+    let mut matches = Vec::new();
+    if !fs.is_dir(base_dir) {
+        return Ok(matches);
+    }
+    let mut pending = vec![(
+        base_dir.to_owned(),
+        String::new(),
+        Positions::from_slice(&[0]),
+    )];
+    while let Some((dir, prefix, active)) = pending.pop() {
+        let entries = fs
+            .read_dir(&dir)
+            .map_err(|e| embed_io(&dir.to_string_lossy(), e))?;
+        for entry in entries {
+            let name = &entry.file_name;
+            if name == "cue.mod" {
                 continue;
             }
-            if !can_descend_glob(pat_segs, depth, &entry.file_name) {
+            let mut next = Positions::new();
+            let mut is_match = false;
+            for &start in &active {
+                let mut i = start;
+                if segments[i] == "**" {
+                    if !name.starts_with('.') {
+                        next.push(i);
+                    }
+                    while segments.get(i) == Some(&"**") {
+                        i += 1;
+                    }
+                    if i == segments.len() {
+                        is_match |= !name.starts_with('.');
+                        continue;
+                    }
+                }
+                let part = segments[i];
+                if name.starts_with('.') && !part.starts_with('.') {
+                    continue;
+                }
+                if match_unix(part, name).map_err(|e| EvalError::Embed(e.message))? {
+                    if i + 1 == segments.len() {
+                        is_match = true;
+                    } else {
+                        next.push(i + 1);
+                    }
+                }
+            }
+            if next.is_empty() && !is_match || module_relative(module_root, &entry.path).is_none() {
                 continue;
             }
-            rel_parts.push(entry.file_name);
-            walk_glob_dir(fs, module_root, &entry.path, pat_segs, rel_parts, matched)?;
-            rel_parts.pop();
-        } else if entry.is_file || (fs.exists(&entry.path) && !fs.is_dir(&entry.path)) {
-            rel_parts.push(entry.file_name);
-            let seg_refs: Vec<&str> = rel_parts.iter().map(String::as_str).collect();
-            if match_glob_segments(pat_segs, &seg_refs) {
-                matched.push((seg_refs.join("/"), entry.path));
+            if entry.is_dir {
+                if !next.is_empty() && !fs.exists(&entry.path.join("cue.mod")) {
+                    next.sort_unstable();
+                    next.dedup();
+                    pending.push((entry.path, format!("{prefix}{name}/"), next));
+                }
+            } else if is_match && (entry.is_file || fs.is_file(&entry.path)) {
+                matches.push((format!("{prefix}{name}"), entry.path));
             }
-            rel_parts.pop();
         }
     }
-    Ok(())
-}
-
-fn can_descend_glob(pat_segs: &[&str], depth: usize, dir_name: &str) -> bool {
-    let prefix_end = depth.min(pat_segs.len().saturating_sub(1));
-    if pat_segs[..=prefix_end].contains(&"**") {
-        return true;
-    }
-    depth + 1 < pat_segs.len() && match_segment(pat_segs[depth], dir_name)
-}
-
-fn validate_glob_segment(seg: &str) -> Result<(), EvalError> {
-    if seg == "**" {
-        return Ok(());
-    }
-    let chars: Vec<char> = seg.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '[' {
-            let mut j = i + 1;
-            if j < chars.len() && (chars[j] == '!' || chars[j] == '^') {
-                j += 1;
-            }
-            if j < chars.len() && chars[j] == ']' {
-                j += 1;
-            }
-            while j < chars.len() && chars[j] != ']' {
-                j += 1;
-            }
-            if j >= chars.len() {
-                return Err(EvalError::Embed(format!(
-                    "unclosed character class in @embed glob segment {seg:?}"
-                )));
-            }
-            i = j + 1;
-        } else {
-            i += 1;
-        }
-    }
-    Ok(())
-}
-
-fn match_glob_segments(mut pat: &[&str], path: &[&str]) -> bool {
-    if pat.first() == Some(&"**") {
-        while pat.first() == Some(&"**") {
-            pat = &pat[1..];
-        }
-        if pat.is_empty() {
-            return true;
-        }
-        return (0..=path.len()).any(|idx| match_glob_segments(pat, &path[idx..]));
-    }
-    match (pat.first(), path.first()) {
-        (None, None) => true,
-        (Some(&p), Some(&s)) => match_segment(p, s) && match_glob_segments(&pat[1..], &path[1..]),
-        _ => false,
-    }
-}
-
-fn match_segment(pat: &str, text: &str) -> bool {
-    let p: Vec<char> = pat.chars().collect();
-    let t: Vec<char> = text.chars().collect();
-    match_segment_chars(&p, &t)
-}
-
-fn match_segment_chars(p: &[char], t: &[char]) -> bool {
-    let mut pi = 0usize;
-    let mut ti = 0usize;
-    let mut star_pi: Option<usize> = None;
-    let mut star_ti = 0usize;
-
-    while ti < t.len() {
-        if pi < p.len() && p[pi] == '*' {
-            star_pi = Some(pi);
-            star_ti = ti;
-            pi += 1;
-        } else if pi < p.len() && p[pi] == '?' {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == '[' {
-            if let Some((matched, next_pi)) = match_char_class(&p[pi..], t[ti])
-                && matched
-            {
-                pi += next_pi;
-                ti += 1;
-                continue;
-            }
-            if let Some(sp) = star_pi {
-                star_ti += 1;
-                ti = star_ti;
-                pi = sp + 1;
-            } else {
-                return false;
-            }
-        } else if pi < p.len() && p[pi] == t[ti] {
-            pi += 1;
-            ti += 1;
-        } else if let Some(sp) = star_pi {
-            star_ti += 1;
-            ti = star_ti;
-            pi = sp + 1;
-        } else {
-            return false;
-        }
-    }
-
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
-    pi == p.len()
-}
-
-fn match_char_class(pat: &[char], ch: char) -> Option<(bool, usize)> {
-    let mut idx = 1usize;
-    let mut negated = false;
-    if idx < pat.len() && (pat[idx] == '!' || pat[idx] == '^') {
-        negated = true;
-        idx += 1;
-    }
-    let first_pos = idx;
-    let mut matched = false;
-    while idx < pat.len() {
-        if pat[idx] == ']' && idx > first_pos {
-            return Some((if negated { !matched } else { matched }, idx + 1));
-        }
-        let start = pat[idx];
-        if idx + 2 < pat.len() && pat[idx + 1] == '-' && pat[idx + 2] != ']' {
-            let end = pat[idx + 2];
-            if start <= ch && ch <= end {
-                matched = true;
-            }
-            idx += 3;
-        } else {
-            if ch == start {
-                matched = true;
-            }
-            idx += 1;
-        }
-    }
-    None
+    Ok(matches)
 }
 
 /// Splits a CUE attribute body at top-level commas outside strings and delimiters.
@@ -999,7 +772,7 @@ fn end_of_cue_string(body: &str, start: usize) -> usize {
             pos += 2;
             continue;
         }
-        if body[pos..].starts_with(&closing) {
+        if bytes[pos..].starts_with(closing.as_bytes()) {
             return pos + closing.len() - 1;
         }
         pos += 1;
@@ -1008,26 +781,7 @@ fn end_of_cue_string(body: &str, start: usize) -> usize {
 }
 
 fn unquote_attribute_value(value: &str) -> String {
-    if value.starts_with('"')
-        && value.ends_with('"')
-        && value.len() >= 2
-        && let Ok(MaterializedValue::String(Some(unquoted))) =
-            json_fmt::unmarshal_json(value.as_bytes())
-    {
-        return unquoted;
-    }
-    let trimmed_hashes = value.trim_start_matches('#');
-    let hashes = value.len() - trimmed_hashes.len();
-    if hashes > 0 && trimmed_hashes.starts_with('"') {
-        let suffix = format!("\"{}", "#".repeat(hashes));
-        if let Some(inner) = trimmed_hashes
-            .strip_prefix('"')
-            .and_then(|s| s.strip_suffix(&suffix))
-        {
-            return inner.to_owned();
-        }
-    }
-    value.to_owned()
+    rscue_parser::unquote_string(value).unwrap_or_else(|_| value.to_owned())
 }
 
 #[cfg(test)]
@@ -1043,9 +797,11 @@ mod tests {
         if out.has_errors() {
             return Err(crate::EvalError::Embed(format!("{:?}", out.diagnostics)));
         }
-        Ok(JsonExporter::new(JsonOptions::compact().with_trailing_newline(false))
-            .export_to_string(&out.value)
-            .expect("json export"))
+        Ok(
+            JsonExporter::new(JsonOptions::compact().with_trailing_newline(false))
+                .export_to_string(&out.value)
+                .expect("json export"),
+        )
     }
 
     #[test]
@@ -1092,6 +848,102 @@ mod tests {
     }
 
     #[test]
+    fn embed_globs_respect_dot_components_and_overlapping_recursive_matches() {
+        let fs = MemoryFileSystem::new()
+            .with_file(
+                "/proj/main.cue",
+                r#"@extern(embed)
+package proj
+visible: _ @embed(glob="**/**/*.json")
+hidden: _ @embed(glob="**/.*.json")
+dir: _ @embed(glob=".secrets/*.json")
+unicode: _ @embed(file="数据/į,sample.json")
+"#,
+            )
+            .with_file("/proj/ok.json", "1")
+            .with_file("/proj/.hidden.json", "2")
+            .with_file("/proj/nested/.dot.json", "3")
+            .with_file("/proj/.secrets/hidden.json", "4")
+            .with_file("/proj/数据/į,sample.json", "5");
+        assert_eq!(
+            eval_json(fs, "/proj").unwrap(),
+            r#"{"visible":{"ok.json":1,"数据/į,sample.json":5},"hidden":{".hidden.json":2,"nested/.dot.json":3},"dir":{".secrets/hidden.json":4},"unicode":5}"#
+        );
+    }
+
+    #[test]
+    fn same_embed_body_needs_its_own_file_declaration() {
+        let fs = MemoryFileSystem::new()
+            .with_file(
+                "/proj/a.cue",
+                "@extern(embed)\npackage proj\nv: _ @embed(file=x.json)\n",
+            )
+            .with_file("/proj/b.cue", "package proj\nv: _ @embed(file=x.json)\n")
+            .with_file("/proj/x.json", "7");
+        let out = CueEvaluator::new()
+            .eval_fs(
+                fs,
+                std::path::Path::new("/proj"),
+                &[],
+                &EvalOptions::default(),
+            )
+            .unwrap();
+        assert!(out.has_errors());
+        assert_eq!(out.diagnostics.len(), 1);
+        let error = &out.diagnostics[0];
+        assert!(error.message.contains("@extern(embed)"));
+        let span = error.primary_span().unwrap();
+        use rscue_core::{SourceFile, SourceMap};
+        assert_eq!(
+            out.source_map.get_file(span.file).unwrap().path(),
+            "/proj/b.cue"
+        );
+        assert_eq!(span.start as usize, "package proj\nv: _ ".len());
+    }
+
+    #[test]
+    fn embed_collects_parse_path_and_io_errors_in_source_order() {
+        let src = r#"@extern(embed)
+package proj
+a: _ @embed()
+b: _ @embed(file=x.json,glob=*.json)
+c: _ @embed(file="./x.json")
+d: _ @embed(glob="*.*",allowEmptyGlob)
+e: _ @embed(glob="bad[",type=text)
+f: _ @embed(file=x.json)
+"#;
+        let fs = MemoryFileSystem::new().with_file("/proj/main.cue", src);
+        let out = CueEvaluator::new()
+            .eval_fs(
+                fs,
+                std::path::Path::new("/proj"),
+                &[],
+                &EvalOptions::default(),
+            )
+            .unwrap();
+        assert!(out.has_errors());
+        let actual = out
+            .diagnostics
+            .iter()
+            .map(|d| (d.primary_span().unwrap().start as usize, d.message.as_str()))
+            .collect::<Vec<_>>();
+        let messages = [
+            "@embed: attribute must have file or glob field",
+            "@embed: attribute cannot have both file and glob field",
+            "@embed: path not normalized, use \"x.json\" instead",
+            "@embed: extension not fully specified; type argument required",
+            "@embed: invalid glob pattern \"bad[\": syntax error in pattern",
+            "@embed: open x.json: no such file or directory",
+        ];
+        let expected = src
+            .match_indices("@embed")
+            .map(|(i, _)| i)
+            .zip(messages)
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
     fn embed_errors_on_missing_extern_or_empty_glob_or_parent_escape() {
         let fs_no_extern = MemoryFileSystem::new()
             .with_file("/proj/main.cue", "package proj\nx: _ @embed(file=a.json)\n")
@@ -1099,16 +951,24 @@ mod tests {
         let err = eval_json(fs_no_extern, "/proj").unwrap_err().to_string();
         assert!(err.contains("@extern(embed)"), "got: {err}");
 
-        let fs_empty_glob = MemoryFileSystem::new()
-            .with_file("/proj/main.cue", "@extern(embed)\npackage proj\nx: _ @embed(glob=\"*.json\")\n");
+        let fs_empty_glob = MemoryFileSystem::new().with_file(
+            "/proj/main.cue",
+            "@extern(embed)\npackage proj\nx: _ @embed(glob=\"*.json\")\n",
+        );
         let err = eval_json(fs_empty_glob, "/proj").unwrap_err().to_string();
-        assert!(err.contains("matched no files"), "got: {err}");
+        assert!(err.contains("no matches for glob pattern"), "got: {err}");
 
         let fs_escape = MemoryFileSystem::new()
             .with_file("/proj/cue.mod/module.cue", "module: \"example.com/proj\"\n")
-            .with_file("/proj/main.cue", "@extern(embed)\npackage proj\nx: _ @embed(file=\"../secret.json\")\n")
+            .with_file(
+                "/proj/main.cue",
+                "@extern(embed)\npackage proj\nx: _ @embed(file=\"../secret.json\")\n",
+            )
             .with_file("/secret.json", "1");
         let err = eval_json(fs_escape, "/proj").unwrap_err().to_string();
-        assert!(err.contains("parent directory references"), "got: {err}");
+        assert!(
+            err.contains("cannot refer to parent directory"),
+            "got: {err}"
+        );
     }
 }

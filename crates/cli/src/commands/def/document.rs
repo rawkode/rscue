@@ -104,7 +104,7 @@ impl<'a> Part<'a> {
                 let expr = self.arena.expr(field.value);
                 let value_span = expr.span();
                 result.push_str(&self.text[span.start as usize..value_span.start as usize]);
-                result.push_str(&self.expression(field.value, true));
+                result.push_str(&self.expression(field.value, field.attrs.is_empty()));
                 result.push_str(&self.text[value_span.end as usize..span.end as usize]);
             }
             _ => result.push_str(self.raw(span)),

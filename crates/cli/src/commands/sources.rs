@@ -96,6 +96,27 @@ impl Sources {
             &self.options,
             expressions,
         )?;
+        Self::check_output(ctx, out)
+    }
+
+    pub(super) fn evaluate_with_embeds(
+        &self,
+        ctx: &mut CliContext<'_>,
+        expressions: &[String],
+        embeds: &mut rscue_evaluator::embed::EmbeddedValues,
+    ) -> Result<EvalOutput, CliError> {
+        let out = CueEvaluator::new().eval_expressions_with_embeds(
+            &self.graph,
+            self.map.clone(),
+            &rscue_core::OsFileSystem,
+            &self.options,
+            expressions,
+            embeds,
+        )?;
+        Self::check_output(ctx, out)
+    }
+
+    fn check_output(ctx: &mut CliContext<'_>, out: EvalOutput) -> Result<EvalOutput, CliError> {
         let mut errors: Vec<_> = out
             .diagnostics
             .iter()

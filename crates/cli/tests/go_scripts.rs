@@ -23,6 +23,7 @@ const LANGUAGE_VERSION: &str = "v0.18.0";
 fn go_mod_scripts() {
     run_scripts(|name| {
         !name.starts_with("lsp_")
+            && !name.starts_with("embed")
             && !name.starts_with("cmd_")
             && !name.starts_with("get_go_")
             && !name.starts_with("fmt")
@@ -56,6 +57,11 @@ fn is_value_script(name: &str) -> bool {
 #[test]
 fn go_value_scripts() {
     run_scripts(is_value_script);
+}
+
+#[test]
+fn go_embed_scripts() {
+    run_scripts(|name| name.starts_with("embed"));
 }
 
 #[test]

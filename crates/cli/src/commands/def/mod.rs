@@ -1,5 +1,6 @@
 //! Consolidate a CUE package without discarding its schema expressions.
 mod document;
+mod embeds;
 
 use std::path::Path;
 
@@ -104,7 +105,14 @@ impl CliCommand for DefCommand {
                         header: Default::default(),
                     });
             }
-            let checked = sources.evaluate(ctx, &args.expressions)?;
+            let checked = if format == "cue" {
+                let mut values = Default::default();
+                let out = sources.evaluate_with_embeds(ctx, &args.expressions, &mut values)?;
+                embeds::inline(&mut sources, values)?;
+                out
+            } else {
+                sources.evaluate(ctx, &args.expressions)?
+            };
             if place_data {
                 for &root in &sources.graph.roots {
                     sources.graph.packages[root].package_name = None;

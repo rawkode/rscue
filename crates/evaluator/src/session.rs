@@ -352,6 +352,31 @@ impl CueEvaluator {
         )
     }
 
+    /// Evaluate selectors and record the decoded value at each `@embed` span.
+    /// This lets source-preserving tools inline exactly what was evaluated
+    /// without reading files a second time. The supplied map is cleared first.
+    pub fn eval_expressions_with_embeds(
+        &self,
+        loaded: &LoadResult,
+        source_map: InMemorySourceMap,
+        fs: &impl FileSystem,
+        options: &EvalOptions,
+        expressions: &[String],
+        embeds: &mut crate::embed::EmbeddedValues,
+    ) -> Result<EvalOutput, EvalError> {
+        embeds.clear();
+        let mut request = selection::Request::batch(expressions, &loaded.roots);
+        request.embeds = Some(embeds);
+        self.evaluate(
+            loaded,
+            source_map,
+            VecDiagnosticSink::new(),
+            fs,
+            options,
+            request,
+        )
+    }
+
     /// Parse and compile a loaded package graph without evaluating its values.
     /// Uses the same per-module dialect, tag bindings, embeds, built-ins and
     /// unused binding checks as evaluation, including for multiple roots.
@@ -381,7 +406,7 @@ impl CueEvaluator {
         diags: &mut VecDiagnosticSink,
         fs: &impl FileSystem,
         options: &EvalOptions,
-        request: selection::Request<'_>,
+        mut request: selection::Request<'_>,
     ) -> Result<(std::borrow::Cow<'a, LoadResult>, Program), EvalError> {
         if loaded.packages.is_empty() || loaded.roots.is_empty() {
             return Err(EvalError::MissingPackage(
@@ -523,16 +548,27 @@ impl CueEvaluator {
                     pfs.push(ParsedFile::new(file, arena));
                 }
             }
+            let first_attr = hir.attrs().len();
             let hir_pkg = compiler.compile_package(&pfs, pkg_id, &mut hir, diags);
 
             let pkg_module_root = lpkg.module_root.as_deref().unwrap_or(lpkg.dir.as_path());
-            crate::embed::inject_embeds_in_package(
-                fs,
-                pkg_module_root,
-                source_map,
-                &mut hir,
-                hir_pkg,
-            )?;
+            // Skip the HIR walk on packages with no embed attributes.
+            // Use the parsed attributes rather than scanning the source again.
+            if hir.attrs()[first_attr..]
+                .iter()
+                .any(|a| hir.str(a.name) == "embed")
+            {
+                for error in crate::embed::inject_embeds(
+                    fs,
+                    pkg_module_root,
+                    source_map,
+                    &mut hir,
+                    hir_pkg,
+                    request.embeds.as_deref_mut(),
+                ) {
+                    diags.emit(error);
+                }
+            }
 
             compiled_pkgs.push((idx, pkg_id, hir_pkg, allow_siblings));
         }
@@ -556,6 +592,8 @@ impl CueEvaluator {
         options: &EvalOptions,
         request: selection::Request<'_>,
     ) -> Result<EvalOutput, EvalError> {
+        let expressions = request.expressions;
+        let root_indices = request.roots;
         let (linked, program) = self.prepare(
             loaded,
             &mut source_map,
@@ -583,7 +621,7 @@ impl CueEvaluator {
             .unwrap_or(1)
             .min(loaded.roots.len())
             .min(PARALLEL_EVAL_MAX_WORKERS);
-        if request.expressions.is_empty() && workers > 1 && loaded.roots.len() >= PARALLEL_ROOTS_MIN
+        if expressions.is_empty() && workers > 1 && loaded.roots.len() >= PARALLEL_ROOTS_MIN
         {
             let all_diags = diags.into_diagnostics();
             let roots = self.eval_roots_parallel(
@@ -623,9 +661,9 @@ impl CueEvaluator {
             let shared: Arc<[Diagnostic]> = all_diags.clone().into();
 
             if !selectors.is_empty() {
-                let mut roots = Vec::with_capacity(request.roots.len() * selectors.len());
+                let mut roots = Vec::with_capacity(root_indices.len() * selectors.len());
                 let mut memo = FxHashMap::default();
-                for &idx in request.roots {
+                for &idx in root_indices {
                     // Detach all selectors before evaluating any of them. A
                     // reference to self must see only the user's fields.
                     let vertices: smallvec::SmallVec<[_; 2]> = selectors

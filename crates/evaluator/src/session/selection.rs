@@ -90,11 +90,11 @@ pub(super) fn origin(
 
 /// A selector passed through EvalOptions historically returned ExprPath on
 /// parse errors. Batch callers instead need the source spans for every error.
-#[derive(Clone, Copy)]
 pub(super) struct Request<'a> {
     pub expressions: &'a [String],
     pub roots: &'a [usize],
     report_syntax: bool,
+    pub embeds: Option<&'a mut crate::embed::EmbeddedValues>,
 }
 
 impl<'a> Request<'a> {
@@ -102,6 +102,7 @@ impl<'a> Request<'a> {
         Self {
             expressions: options.expression.as_slice(),
             roots,
+            embeds: None,
             report_syntax: false,
         }
     }
@@ -110,6 +111,7 @@ impl<'a> Request<'a> {
         Self {
             expressions,
             roots,
+            embeds: None,
             report_syntax: true,
         }
     }
@@ -117,7 +119,7 @@ impl<'a> Request<'a> {
     /// Bind a standalone expression to a hidden field without reparsing or
     /// modifying its source. Offsets remain relative to the user's expression.
     pub fn parse(
-        self,
+        &self,
         id: FileId,
         expression: &str,
         name: &str,

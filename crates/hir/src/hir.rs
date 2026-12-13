@@ -1373,6 +1373,11 @@ impl HirArena {
     pub fn attr(&self, id: HirAttrId) -> &HirAttr {
         self.data.attrs.get(id)
     }
+    /// Attributes in allocation order, including those on individual conjuncts.
+    #[inline]
+    pub fn attrs(&self) -> &[HirAttr] {
+        self.data.attrs.as_slice()
+    }
 
     #[inline]
     pub fn alloc_imports<I: IntoIterator<Item = ImportRef>>(
