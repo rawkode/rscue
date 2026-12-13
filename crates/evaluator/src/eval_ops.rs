@@ -3,6 +3,7 @@
 
 mod alternatives;
 mod inline;
+mod siblings;
 pub(crate) use inline::InlineSelection;
 
 use std::sync::Arc;
@@ -4461,7 +4462,11 @@ impl Materialize {
         }
     }
 
-    fn children(&self, definitions_first: bool) -> impl Iterator<Item = (VertexId, bool)> + '_ {
+    fn children<'a>(
+        &'a self,
+        definitions_first: bool,
+        order: Option<&'a [usize]>,
+    ) -> impl Iterator<Item = (VertexId, bool)> + 'a {
         let (fields, elements, default) = match self {
             Self::Struct(st) => {
                 let elements = match st.embedded_scalar.as_deref() {
@@ -4475,14 +4480,11 @@ impl Materialize {
         };
         // Resolve shared definitions before traversing their instances.
         // Branch probes retain their own order for early conflict checks.
-        fields
-            .iter()
+        let slots = (0..fields.len()).map(move |i| &fields[order.map_or(i, |o| o[i])]);
+        slots
+            .clone()
             .filter(move |slot| definitions_first && slot.label.is_definition())
-            .chain(
-                fields
-                    .iter()
-                    .filter(move |slot| !definitions_first || !slot.label.is_definition()),
-            )
+            .chain(slots.filter(move |slot| !definitions_first || !slot.label.is_definition()))
             .filter(|slot| slot.constraint != FieldConstraint::Optional)
             .map(|slot| (slot.value, slot.label.is_regular()))
             .chain(elements.iter().copied().chain(default).map(|id| (id, true)))
@@ -4598,7 +4600,11 @@ pub(crate) fn materialize_vertex_with_policies<R, B, C, CD, DR>(
             }
         }
     }
-    for (child, _) in item.children(definitions_first) {
+    let order = match &item {
+        Materialize::Struct(st) => siblings::dependency_order(id, st, &state.arena, state.hir),
+        _ => None,
+    };
+    for (child, _) in item.children(definitions_first, order.as_deref()) {
         materialize_vertex_with_policies(
             child,
             depth + 1,
@@ -4823,7 +4829,7 @@ fn materialize_regular_for_disjunction_inner<R, B, C, CD, DR>(
 
     let mut early_break = false;
     let item = Materialize::from_value(&state.arena.vertex(id).value);
-    for (child, regular) in item.children(false) {
+    for (child, regular) in item.children(false, None) {
         if !regular && state.arena.vertex(child).conjuncts.len() < 2 {
             continue;
         }

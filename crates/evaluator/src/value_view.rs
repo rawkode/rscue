@@ -1361,6 +1361,16 @@ fn freeze_vertex_impl(
             conjunct: None,
             ellipsis: None,
         })
+    } else if matches!(
+        vertex.value,
+        VertexValue::List(_) | VertexValue::Struct(_) | VertexValue::Disjunction(_)
+    ) {
+        // Freezing follows source order even when the evaluator visited
+        // dependencies first. A flat map can contain a long acyclic path
+        // through sibling lists. Memoization only cuts off repeat visits.
+        crate::engine::with_stack_space(|| {
+            freeze_value_impl(&vertex.value, arena, interner, memo, export_only, origin)
+        })
     } else {
         freeze_value_impl(&vertex.value, arena, interner, memo, export_only, origin)
     };

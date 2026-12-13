@@ -512,3 +512,92 @@ fn schema_probes_check_data_without_overwriting_the_subject() {
     let extended = format!("{source}\na: extra: 1");
     assert!(evaluate(&extended).has_errors());
 }
+
+#[test]
+fn reverse_sibling_chains_are_evaluated_before_freezing_in_source_order() {
+    use rscue_core::ValueView;
+    use std::fmt::Write;
+
+    // #4540. Resolving this from the first item by recursing into every
+    // dependency used to exceed the structural recursion guard by d=400.
+    // The value is a shared DAG. Walking one path avoids a quadratic export.
+    const DEPTH: usize = 2000;
+    let mut source = String::from(
+        r#"
+        #Task: {cmd: string, deps?: [...#Node]}
+        #Group: {type: "group"}
+        #Node: #Task | #Group
+        tasks: [string]: (#Task | #Group)
+        tasks: {
+        "#,
+    );
+    for i in (1..=DEPTH).rev() {
+        writeln!(source, "n{i}: {{cmd: \"{i}\", deps: [n{}]}}", i - 1).unwrap();
+    }
+    source.push_str("n0: {cmd: \"0\"}\n}\n");
+    let result = evaluate(&source);
+    assert!(!result.has_errors(), "{:?}", result.diagnostics);
+    let tasks = result.value.lookup_field("tasks").unwrap();
+    assert_eq!(tasks.struct_len(), DEPTH + 1);
+    let (first, mut node) = tasks.struct_field(0).unwrap();
+    assert_eq!(first.label, format!("n{DEPTH}"));
+    for i in (0..=DEPTH).rev() {
+        assert_eq!(
+            node.lookup_field("cmd").unwrap().as_str().unwrap(),
+            i.to_string()
+        );
+        if i > 0 {
+            node = node.lookup_field("deps").unwrap().list_elem(0).unwrap();
+        }
+    }
+    assert_eq!(tasks.struct_field(DEPTH).unwrap().0.label, "n0");
+}
+
+#[test]
+fn planning_sibling_reads_preserves_invalid_branches_and_optional_fields() {
+    let source = r#"
+        #Task: {cmd: string, deps?: [...#Node]}
+        #Group: {type: "group"}
+        #Node: #Task | #Group
+        tasks: [string]: #Node
+        tasks: {
+            child: {cmd: "build", deps: [parent, parent]}
+            a: {cmd:"a"}, b: {cmd:"b"}, c: {cmd:"c"}, d: {cmd:"d"}
+            e: {cmd:"e"}, f: {cmd:"f"}, g: {cmd:"g"}, h: {cmd:"h"}
+            missing?: _|_
+            parent: {type: "group"}
+        }
+    "#;
+    let data = export(source);
+    assert!(data["tasks"].get("missing").is_none());
+    assert_eq!(data["tasks"]["child"]["deps"][1], json!({"type":"group"}));
+    let invalid = source.replace("parent: {type:", "parent: {extra: true, type:");
+    assert!(evaluate(&invalid).has_errors());
+}
+
+#[test]
+fn sibling_order_uses_lexical_scope_for_explicit_schemas_and_scalar_expressions() {
+    use std::fmt::Write;
+    use rscue_core::ValueView;
+
+    let mut source =
+        String::from("#Node: {cmd: string, deps?: [...#Node]} | {type: \"group\"}\ntasks: {\n");
+    for i in (1..=420).rev() {
+        writeln!(source, "n{i}: #Node & {{cmd: \"x\", deps: [n{}]}}", i - 1).unwrap();
+    }
+    source.push_str("n0: {cmd: \"x\"}\n}\n");
+    let out = evaluate(&source);
+    assert!(!out.has_errors(), "{:?}", out.diagnostics);
+    assert_eq!(out.value.lookup_field("tasks").unwrap().struct_len(), 421);
+
+    // Local n1 shadows the sibling with the same spelling. The earlier
+    // field must still see it when visiting the outer fields in dependency order.
+    let mut source = String::from("local: {n1: 9, use: n1}\n");
+    for i in (1..=2000).rev() {
+        writeln!(source, "n{i}: n{} + 1", i - 1).unwrap();
+    }
+    source.push_str("n0: 0\n");
+    let data = export(&source);
+    assert_eq!(data["n2000"], json!(2000));
+    assert_eq!(data["local"]["use"], json!(9));
+}

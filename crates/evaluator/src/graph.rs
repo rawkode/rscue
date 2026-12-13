@@ -1,6 +1,6 @@
 //! Arena-backed graph nodes, environments, conjuncts, bounds, and regex cache.
 
-mod order;
+pub(crate) mod order;
 
 use std::borrow::Cow;
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};

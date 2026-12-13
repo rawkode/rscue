@@ -5,7 +5,7 @@ use std::collections::BinaryHeap;
 
 use smallvec::SmallVec;
 
-pub(super) type Edges = SmallVec<[usize; 2]>;
+pub(crate) type Edges = SmallVec<[usize; 2]>;
 type Members = SmallVec<[usize; 1]>;
 
 pub(super) fn sort<'a>(edges: &[Edges], name: impl Fn(usize) -> &'a str) -> Vec<usize> {
@@ -46,7 +46,7 @@ pub(super) fn sort<'a>(edges: &[Edges], name: impl Fn(usize) -> &'a str) -> Vec<
     fields
 }
 
-fn topological<K: Ord>(edges: &[Edges], key: impl Fn(usize) -> K) -> Option<Vec<usize>> {
+pub(crate) fn topological<K: Ord>(edges: &[Edges], key: impl Fn(usize) -> K) -> Option<Vec<usize>> {
     // Count parallel edges on both passes. Searching for duplicates at
     // insertion time would make a high fan-out vertex quadratic.
     let mut incoming = vec![0usize; edges.len()];

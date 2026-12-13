@@ -2620,14 +2620,18 @@ fn fixed_scalar_on_cycle<R>(id: VertexId, state: &EngineState<'_, R>) -> Option<
     None
 }
 
-/// The evaluation worker has a large stack. Deep inline calls can still
-/// exhaust it before reaching the language recursion limits, particularly
-/// in debug builds. Probe periodically on each recursive path, growing only
-/// when the next group of calls would have little space left.
+/// Deep calls or a long path through a shared value can still exhaust
+/// the worker stack in a debug build. Grow only near the end of the stack.
+#[inline]
+pub(crate) fn with_stack_space<T>(evaluate: impl FnOnce() -> T) -> T {
+    stacker::maybe_grow(2 * 1024 * 1024, 8 * 1024 * 1024, evaluate)
+}
+
+/// Probe periodically on recursive expression and evaluation paths.
 #[inline]
 pub(crate) fn with_eval_stack<T>(depth: usize, evaluate: impl FnOnce() -> T) -> T {
     if depth.is_multiple_of(8) {
-        stacker::maybe_grow(2 * 1024 * 1024, 8 * 1024 * 1024, evaluate)
+        with_stack_space(evaluate)
     } else {
         evaluate()
     }
