@@ -1426,8 +1426,10 @@ where
         }
 
         if !all_packages_mode && pkg_first_file.len() > 1 && spec.requested_pkg.is_none() {
-            let packages: Vec<String> = pkg_first_file.keys().cloned().collect();
-            let files: Vec<String> = pkg_first_file.values().cloned().collect();
+            // Report the first two packages encountered in file order.
+            let mut entries = pkg_first_file.into_iter().collect::<Vec<_>>();
+            entries.sort_unstable_by(|a, b| a.1.cmp(&b.1));
+            let (packages, files) = entries.into_iter().unzip();
             return Err(LoaderError::MultiplePackages {
                 dir: primary_dir,
                 packages,
@@ -1786,6 +1788,13 @@ where
                     match &mut error {
                         LoaderError::ModulePackageNotFound { reason, .. } => {
                             return input.import_failed(session, &raw, import, reason);
+                        }
+                        LoaderError::Vfs(err) if err.kind == VfsErrorKind::PermissionDenied => {
+                            let name = rawarg::decode(err.path.file_name().unwrap_or(err.path.as_os_str()));
+                            let detail = crate::modload_error::format_vfs_path_error("open", &name, err);
+                            return input.import_failed(
+                                session, &raw, import, &format!("cannot get imports: {detail}"),
+                            );
                         }
                         LoaderError::PlainDiagnostic(reason) if want_pkg == "*" => {
                             return session.import_diagnostic(
@@ -2294,9 +2303,21 @@ where
             || self.registry.fs().is_dir(&resolved_dir);
 
         if is_local {
-            let mod_ctx = self
-                .registry
-                .find_module_root(&resolved_dir)?;
+            // A trailing slash or package qualifier disambiguates a directory
+            // whose name would otherwise be parsed as a file with an extension.
+            if explicit_pkg.is_none() && trimmed_dir == base_target
+                && let Some(ext) = dir.extension().filter(|ext| !ext.is_empty())
+                && self.registry.fs().is_dir(&resolved_dir)
+            {
+                return Err(LoaderError::PlainDiagnostic(format!(
+                    "unknown file extension .{}", rawarg::decode(ext)
+                )));
+            }
+            let mod_ctx = if is_inside_cue_mod(&resolved_dir) && !is_inside_cue_mod(&clean_wd) {
+                None
+            } else {
+                self.registry.find_module_root(&resolved_dir)?
+            };
             let bound = mod_ctx
                 .as_ref()
                 .map(|m| m.root.clone())
@@ -2512,7 +2533,13 @@ where
         }
 
         let probe_dir = abs_files[0].parent().unwrap_or(&clean_wd);
-        let mod_ctx = self.registry.find_module_root(probe_dir)?;
+        // Files explicitly named from outside cue.mod are ordinary source
+        // files. Running a command from within cue.mod is still disallowed.
+        let mod_ctx = if is_inside_cue_mod(probe_dir) && !is_inside_cue_mod(&clean_wd) {
+            self.registry.find_module_root(&clean_wd)?
+        } else {
+            self.registry.find_module_root(probe_dir)?
+        };
         let scanned = self.read_and_scan_files(&abs_files, options)?;
 
         let file_ctx = BuildFilterContext {

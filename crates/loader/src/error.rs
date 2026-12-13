@@ -37,12 +37,7 @@ pub enum LoaderError {
         span: Option<Span>,
     },
 
-    #[error(
-        "found multiple packages ({}) in directory '{}' ({})",
-        packages.join(", "),
-        rawarg::decode(.dir.as_os_str()),
-        files.join(", ")
-    )]
+    #[error("{}", format_package_conflict(.dir, .packages, .files))]
     MultiplePackages {
         dir: PathBuf,
         packages: Vec<String>,
@@ -162,7 +157,6 @@ impl LoaderError {
             Self::InvalidImportPath { .. } => "L003",
             Self::InvalidBuildAttr { .. } => "L004",
             Self::SyntaxError { .. } => "L005",
-            Self::MultiplePackages { .. } => "L006",
             Self::NoCueFiles { .. } => "L007",
             Self::PackageNotFound { .. } => "L008",
             Self::ImportFailed(_) | Self::ModuleGraph(_) => "L002",
@@ -177,10 +171,22 @@ impl LoaderError {
             Self::CacheError { .. } => "L014",
             Self::ZipError { .. } => "L015",
             Self::AuthError { .. } => "L016",
-            Self::PlainDiagnostic(_)
+            Self::MultiplePackages { .. }
+            | Self::PlainDiagnostic(_)
             | Self::ImportDiagnostic { .. }
             | Self::ModulePackageNotFound { .. } => return None,
         })
+    }
+}
+
+fn format_package_conflict(dir: &Path, packages: &[String], files: &[String]) -> String {
+    use crate::module::go_quote;
+    let dir = rawarg::decode(dir.file_name().unwrap_or(dir.as_os_str()));
+    let mut entries = packages.iter().zip(files)
+        .map(|(pkg, file)| format!("{} ({file})", go_quote(pkg, '"')));
+    match (entries.next(), entries.next()) {
+        (Some(a), Some(b)) => format!("found packages {a} and {b} in {}", go_quote(&dir, '"')),
+        _ => format!("found multiple packages in {}", go_quote(&dir, '"')),
     }
 }
 
