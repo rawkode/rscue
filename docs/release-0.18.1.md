@@ -67,7 +67,10 @@ overwrites. Use `-f` with `eval` or `export` when replacing existing output.
 
 [Conformance results](../AGENTS.md#4-recorded-differential--benchmark-baselines)
 distinguish export comparisons from exit status and compile-only checks.
-Two upstream evaluation archives have known export differences. Generated
+Two upstream evaluation archives have known export differences. A selector
+such as `-e x.a` can also succeed despite a conflicting sibling `x._b`.
+This follows the intended behavior in [CUE issue 3930](https://github.com/cue-lang/cue/issues/3930).
+Selecting the entire `x` still reports the conflict. Generated
 source, diagnostics and some recursive or incomplete expressions can also
 differ from Go CUE. Use project-specific tests for schema conversion.
 The [CLI guide](cli.md) covers Go build constraints, workflow ordering and

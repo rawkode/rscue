@@ -1546,3 +1546,59 @@ fn standalone_expressions_follow_the_module_dialect_and_lexical_scope() {
         assert!(!message.contains("_rscue_eval_expr_"), "{message}");
     }
 }
+
+#[test]
+fn selecting_the_package_does_not_select_the_expression_itself() {
+    let dir = FixtureDir::new("select-package");
+    dir.write("a.cue", "package app\na: 1\nif true {after: 2}\n");
+    let out = run_rscue(
+        dir.path(),
+        &[
+            "export",
+            "-e",
+            "self",
+            "-e",
+            "self & {more: 3}",
+            "-e",
+            "self.a",
+            "a.cue",
+        ],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let objects = serde_json::Deserializer::from_slice(&out.stdout)
+        .into_iter::<serde_json::Value>()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        objects,
+        [
+            serde_json::json!({"a":1,"after":2}),
+            serde_json::json!({"a":1,"after":2,"more":3}),
+            serde_json::json!(1),
+        ]
+    );
+    let all = run_rscue(dir.path(), &["eval", "-a", "-e", "__self", "a.cue"]);
+    assert!(all.status.success(), "{all:?}");
+    assert!(!String::from_utf8_lossy(&all.stdout).contains("_rscue_eval_expr_"));
+}
+
+#[test]
+fn selecting_one_field_ignores_unrelated_sibling_failures() {
+    // Upstream issue 3930. Go CUE v0.18.0 still evaluates x._b when
+    // selecting x.a. Demand-driven selection can answer both paths.
+    let dir = FixtureDir::new("selector-errors");
+    dir.write(
+        "a.cue",
+        "a: 123\n_b: int & \"foo\"\nx: {a: 123, _b: int & \"foo\"}\n",
+    );
+    for expr in ["a", "x.a"] {
+        let out = run_rscue(dir.path(), &["export", "-e", expr, "a.cue"]);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, b"123\n");
+    }
+    for expr in ["_b", "x._b", "x", "self"] {
+        let out = run_rscue(dir.path(), &["export", "-e", expr, "a.cue"]);
+        assert!(!out.status.success(), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("conflicting values"));
+    }
+}

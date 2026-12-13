@@ -626,8 +626,14 @@ impl CueEvaluator {
                 let mut roots = Vec::with_capacity(request.roots.len() * selectors.len());
                 let mut memo = FxHashMap::default();
                 for &idx in request.roots {
-                    for label in &selectors {
-                        let (vertex, found) = selector_vertex(&mut engine, idx, label);
+                    // Detach all selectors before evaluating any of them. A
+                    // reference to self must see only the user's fields.
+                    let vertices: smallvec::SmallVec<[_; 2]> = selectors
+                        .iter()
+                        .rev()
+                        .map(|label| selector_vertex(&mut engine, idx, label))
+                        .collect();
+                    for (vertex, found) in vertices.into_iter().rev() {
                         if found {
                             engine.eval_vertex(vertex);
                             engine.materialize_recursive(vertex);
@@ -853,10 +859,21 @@ fn selector_vertex(
             .hir
             .interner_mut()
             .intern_label(label, LabelKind::Hidden, Some(pkg_id));
-    if let VertexValue::Struct(st) = &engine.state.arena.vertex(root).value
-        && let Some(slot) = st.get_field(label)
-    {
-        return (slot.value, true);
+    if let VertexValue::Struct(st) = &mut engine.state.arena.vertex_mut(root).value {
+        let fields = Arc::make_mut(st);
+        // The synthetic declarations follow the package files, so normal
+        // selections come off the end without rebuilding the field index.
+        if fields.fields.last().is_some_and(|slot| slot.label == label) {
+            if let Some(index) = &mut fields.field_index {
+                index.remove(&label);
+            }
+            return (fields.fields.pop().unwrap().value, true);
+        }
+        if let Some(at) = fields.fields.iter().position(|slot| slot.label == label) {
+            let slot = fields.fields.remove(at);
+            fields.rebuild_field_index();
+            return (slot.value, true);
+        }
     }
     (root, false)
 }
