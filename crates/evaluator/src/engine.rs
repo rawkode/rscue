@@ -2664,6 +2664,62 @@ where
     combined
 }
 
+fn scalar_literal(expr: &HirExpr, hir: &HirArena) -> Option<VertexValue> {
+    Some(match expr {
+        HirExpr::Null(_) => VertexValue::Null,
+        HirExpr::Bool { value, .. } => VertexValue::Bool(Some(*value)),
+        HirExpr::Int { value, .. } => VertexValue::int(value.clone()),
+        HirExpr::Float { value, .. } => VertexValue::float(value.clone()),
+        HirExpr::String { value, .. } => VertexValue::string(hir.str(*value)),
+        HirExpr::Bytes { value, .. } => VertexValue::bytes(hir.bytes(*value)),
+        _ => return None,
+    })
+}
+
+// Only direct, matching primitive types can skip the general recipe
+// collector. Preserve source vertices for conflicts and diagnostics.
+fn typed_literal(a: &Conjunct, b: &Conjunct, hir: &HirArena) -> Option<(VertexValue, VertexValue)> {
+    use rscue_hir::UniverseSymbol as Type;
+    let (ConjunctSource::Expr(a), ConjunctSource::Expr(b)) = (&a.source, &b.source) else {
+        return None;
+    };
+    let (lhs, rhs) = (hir.expr(*a), hir.expr(*b));
+    let (literal, ty, swapped) = match (lhs, rhs) {
+        (
+            literal,
+            HirExpr::Ref {
+                reference: ResolvedRef::Universe(ty),
+                ..
+            },
+        ) => (literal, *ty, false),
+        (
+            HirExpr::Ref {
+                reference: ResolvedRef::Universe(ty),
+                ..
+            },
+            literal,
+        ) => (literal, *ty, true),
+        _ => return None,
+    };
+    if !matches!(
+        (literal, ty),
+        (HirExpr::Bool { .. }, Type::Bool)
+            | (HirExpr::Int { .. }, Type::Int | Type::Number)
+            | (HirExpr::Float { .. }, Type::Float | Type::Number)
+            | (HirExpr::String { .. }, Type::String)
+            | (HirExpr::Bytes { .. }, Type::Bytes)
+    ) {
+        return None;
+    }
+    let value = scalar_literal(literal, hir)?;
+    let constraint = eval_universe(ty);
+    Some(if swapped {
+        (constraint, value)
+    } else {
+        (value, constraint)
+    })
+}
+
 /// A literal on an active conjunction fixes the scalar for any solution.
 /// Only inspect direct conjuncts. A default, reference or alternative cannot
 /// supply that guarantee. The outer evaluation still checks every constraint.
@@ -2688,17 +2744,11 @@ fn fixed_scalar_on_cycle<R>(id: VertexId, state: &EngineState<'_, R>) -> Option<
                     pending.push(*rhs);
                     pending.push(*lhs);
                 }
-                HirExpr::Null(_) => return Some(VertexValue::Null),
-                HirExpr::Bool { value, .. } => return Some(VertexValue::Bool(Some(*value))),
-                HirExpr::Int { value, .. } => return Some(VertexValue::int(value.clone())),
-                HirExpr::Float { value, .. } => return Some(VertexValue::float(value.clone())),
-                HirExpr::String { value, .. } => {
-                    return Some(VertexValue::string(state.hir.str(*value).to_owned()));
+                expr => {
+                    if let Some(value) = scalar_literal(expr, state.hir) {
+                        return Some(value);
+                    }
                 }
-                HirExpr::Bytes { value, .. } => {
-                    return Some(VertexValue::bytes(state.hir.bytes(*value).to_vec()));
-                }
-                _ => {}
             }
         }
     }
@@ -3001,6 +3051,42 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
 
     if conj_len == 0 {
         state.arena.vertex_mut(id).state = EvalState::Evaluated;
+        return;
+    }
+
+    // Scalars have no children to materialize. Write them straight to
+    // their field slot instead of allocating temporary arena vertices.
+    let direct = match state.arena.vertex(id).conjuncts.as_slice() {
+        [
+            Conjunct {
+                source: ConjunctSource::Expr(expr),
+                ..
+            },
+        ] => scalar_literal(state.hir.expr(*expr), state.hir),
+        [a, b] if !state.arena.vertex(id).lazy_list_pair => {
+            typed_literal(a, b, state.hir).map(|(lhs, rhs)| {
+                call_unifier(
+                    &lhs,
+                    &rhs,
+                    None,
+                    None,
+                    span,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                )
+            })
+        }
+        _ => None,
+    };
+    if let Some(value) = direct {
+        let vertex = state.arena.vertex_mut(id);
+        vertex.value = value;
+        vertex.origin_structs.clear();
+        vertex.state = EvalState::Evaluated;
         return;
     }
 
@@ -6696,6 +6782,14 @@ fn install_hir_struct<R: StdlibRegistry>(
         }
     }
     let field_count = state.hir.field_list(st_hir.fields).len();
+    if field_count > 8 && st_data.fields.is_empty() {
+        // HIR fields already group repeated declarations by label.
+        st_data.fields.reserve_exact(field_count);
+        st_data.field_index = Some(Box::new(FxHashMap::with_capacity_and_hasher(
+            field_count,
+            Default::default(),
+        )));
+    }
     for f_idx in 0..field_count {
         let fid = state.hir.field_list(st_hir.fields)[f_idx];
         let (hf_label, hf_span, hf_conjuncts, hf_attrs) = {

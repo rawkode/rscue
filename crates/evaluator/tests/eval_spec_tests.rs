@@ -1899,3 +1899,18 @@ fn declaration_attributes_preserve_embedded_list_and_scalar_semantics() {
         }
     }
 }
+
+#[test]
+fn primitive_constraints_and_literals_agree_in_both_field_orders() {
+    let types = "b: bool, i: int, f: float, s: string, raw: bytes, n: number, d: number";
+    let values = r#"b: false, i: 10, f: 2.5, s: "hello", raw: 'cue', n: 9, d: 0.25"#;
+    let expected = eval_json(values);
+    for source in [format!("{types}\n{values}"), format!("{values}\n{types}")] {
+        assert_eq!(eval_json(&source), expected);
+        let conflict = eval_src(&format!("{source}\ni: 11"));
+        let field = conflict.value.lookup_field("i").unwrap();
+        assert_eq!(field.bottom_info().unwrap().kind, BottomKind::Conflict);
+    }
+    // A user binding named like a builtin still participates in unification.
+    assert!(eval_src("int: 2, x: int, x: 1").has_errors());
+}
