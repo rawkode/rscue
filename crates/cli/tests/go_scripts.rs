@@ -7,9 +7,11 @@
 #[path = "support/go_source.rs"]
 mod go_source;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::LazyLock;
 
 use regex::Regex;
 use rscue_core::OsFileSystem;
@@ -355,7 +357,8 @@ impl Script {
                 for path in paths {
                     let path = self.path(path);
                     let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-                    std::fs::write(&path, self.expand(&text)).map_err(|e| e.to_string())?;
+                    std::fs::write(&path, self.expand(&text).as_bytes())
+                        .map_err(|e| e.to_string())?;
                 }
                 Ok(())
             }
@@ -589,7 +592,7 @@ impl Script {
         let got = self.contents(got)?;
         let mut want = self.contents(want)?;
         if expand {
-            want = self.expand(&want);
+            want = self.expand(&want).into_owned();
         }
         if (got == want) == negated {
             return Err(format!("got:\n{got}\nwant:\n{want}"));
@@ -609,15 +612,17 @@ impl Script {
         self.cwd.join(path)
     }
 
-    /// Expands `$VAR` and `${VAR}`; unknown variables expand to nothing, as in testscript.
-    fn expand(&self, text: &str) -> String {
-        let pattern = Regex::new(r"\$(?:\{(\w+|/)\}|(\w+))").unwrap();
-        pattern
-            .replace_all(text, |caps: &regex::Captures| {
-                let key = caps.get(1).or(caps.get(2)).unwrap().as_str();
-                self.env.get(key).cloned().unwrap_or_default()
-            })
-            .into_owned()
+    /// Expand testscript variables, using an empty string for unknown names.
+    fn expand<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        if !text.contains('$') {
+            return Cow::Borrowed(text);
+        }
+        static VARIABLE: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"\$(?:\{(\w+|/)\}|(\w+))").unwrap());
+        VARIABLE.replace_all(text, |caps: &regex::Captures| {
+            let key = caps.get(1).or(caps.get(2)).unwrap().as_str();
+            self.env.get(key).map_or("", String::as_str)
+        })
     }
 
     /// Splits a command line into words: single quotes group literally (`''` is a quote),
@@ -735,7 +740,8 @@ fn registry_ids(work: &Path) -> Vec<String> {
 
 /// Publishes each `<path with _ for />_<version>` module directory like Go's `modregistrytest`.
 fn push_modules(publisher: &UreqOciRegistryClient, dir: &Path) {
-    let module_line = Regex::new(r#"(?m)^module:\s*"([^"]+)""#).unwrap();
+    static MODULE_LINE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?m)^module:\s*"([^"]+)""#).unwrap());
     for entry in std::fs::read_dir(dir).unwrap() {
         let module_dir = entry.unwrap().path();
         if !module_dir.is_dir() {
@@ -743,7 +749,7 @@ fn push_modules(publisher: &UreqOciRegistryClient, dir: &Path) {
         }
         let module_file = std::fs::read_to_string(module_dir.join("cue.mod/module.cue"))
             .unwrap_or_else(|error| panic!("reading module.cue in {}: {error}", module_dir.display()));
-        let module = &module_line.captures(&module_file).unwrap()[1];
+        let module = &MODULE_LINE.captures(&module_file).unwrap()[1];
         let base = module.split_once('@').map_or(module, |(base, _)| base);
         let dir_name = module_dir.file_name().unwrap().to_string_lossy();
         let version = dir_name
