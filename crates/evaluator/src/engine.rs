@@ -3529,7 +3529,12 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
     } else if !deferred_cyclic.is_empty() && (!has_acc || !acc.is_bottom()) {
         acc = state.arena.vertex(deferred_cyclic[0]).value.clone();
     }
-    state.transient_cycles.truncate(tc_mark);
+    // When this vertex is itself unresolved, the enclosing conjunction
+    // may retry with a concrete constraint. Keep the entire chain of
+    // dependent expressions so it can discard every provisional result.
+    if !matches!(&acc, VertexValue::Bottom(b) if b.kind == BottomKind::Cycle) {
+        state.transient_cycles.truncate(tc_mark);
+    }
     state.current_eval_vertex = prev_eval_target;
 
     if let VertexValue::Struct(ref st) = acc {

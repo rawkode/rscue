@@ -248,3 +248,24 @@ fn mutual_bounds_can_read_a_fixed_scalar_without_retaining_a_cycle() {
     assert!(export_json(&evaluate("a:a|1,a:int").value).is_err());
     assert!(evaluate("a:a+1,a:0").has_errors());
 }
+
+#[test]
+fn repeated_arithmetic_cycles_retry_all_intermediate_values() {
+    let direct = r#"
+        total: {a: x, b: a + 2, c: b - 2, x: c, x: 5.0}
+        total: {a: x, b: a + 2, c: b - 2, x: c, x: 5.0}
+    "#;
+    let sources = r#"
+        items: {
+            first:  {a: x, b: a * 2, y: b, c: y, d: c / 2, x: d, x: 5.0}
+            second: {c: y, d: c / 2, x: d, x: 5.0, a: x, b: a * 2, y: b}
+        }
+        total: {for _, v in items {v}}
+    "#;
+    for (src, value) in [(direct, 7.0), (sources, 10.0)] {
+        let total = &export(src)["total"];
+        assert_eq!(total["x"].as_f64(), Some(5.0));
+        assert_eq!(total["b"].as_f64(), Some(value));
+        assert!(evaluate(&format!("{src}\ntotal: a: 6.0")).has_errors());
+    }
+}
