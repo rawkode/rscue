@@ -124,27 +124,25 @@ borrow field metadata when traversing evaluated values.
 
 ## Performance
 
-CLI wall-clock medians (`rscue export` vs Go `cue export --out json` `v0.18.0` on Linux `x86_64`, measured on commit `2b96988` with mimalloc, wildcard build/dependency pruning, parallel `./...` loading/evaluation with shared dependency pre-evaluation, `Arc`-shared HIR, lazy stdlib, and unification/export-freeze optimizations):
+The [benchmark report](docs/performance.md) compares release build
+`675c35d` with `fa1cf61` and Go CUE v0.18.0 on Linux x86-64. The
+table shows median time including startup. The candidate matched
+Go CUE on all nine project exports in each of nine runs. The report includes
+validation, peak memory, 32 paired runs of each session workload and
+reproduction commands.
 
-| Benchmark | `rscue` | Go `cue` | Speedup |
-| --- | ---: | ---: | --- |
-| `rawkode-academy` root (`.:cuenv`) | **15.72 ms** | 34.72 ms | **2.2x faster** |
-| `rawkode-academy` website | **18.88 ms** | 100.64 ms | **5.3x faster** |
-| `rawkode-academy` courses | **19.93 ms** | 81.81 ms | **4.1x faster** |
-| `rawkode-academy` tartan | **16.67 ms** | 99.27 ms | **6.0x faster** |
-| `rawkode-academy` `./projects/rawkode.academy/...` | **84.95 ms** | 4,650.89 ms | **54.8x faster** |
-| `cuenv` schema | **9.60 ms** | 33.37 ms | **3.5x faster** |
-| `cuenv` `examples/ci-aws-secrets` | **9.18 ms** | 25.51 ms | **2.8x faster** |
-| Deep union chain (`#4512`, depth 30) | **9.80 ms** | 401.63 ms | **41.0x faster** |
-| Inline union chain (`#4540`, depth 100) | **7.58 ms** | >1,500 ms (timeout) | **>197x faster** |
+| Workload | Earlier rscue | Candidate | Go CUE |
+| --- | ---: | ---: | ---: |
+| cuenv schema | 25.34 ms | 18.04 ms | 86.07 ms |
+| Intar project | Different output | 108.48 ms | 702.69 ms |
+| Rawkode Academy website | 42.55 ms | 38.58 ms | 191.30 ms |
+| Rawkode Academy, 55 packages | Rejected | 236.00 ms | 8,385.25 ms |
 
-To compare two Linux release builds, run the following commands. Both scripts
-report median elapsed time and peak RSS across five interleaved runs.
-
-```bash
-python3 scripts/bench_session.py /path/to/baseline target/release/rscue
-python3 scripts/bench_vet.py /path/to/baseline target/release/rscue
-```
+Validating 10,000 JSONL records with `vet -d '#Row'` took 90.3 ms,
+down from 352.5 ms. Selecting one field across 128 packages took
+36.1 ms, down from 783.4 ms. Peak memory on the selection workload
+rose from 39.8 to 48.5 MiB. Exporting all fields in those packages
+took 38.6 ms, up from 35.8 ms.
 
 ## Compatibility & Status
 

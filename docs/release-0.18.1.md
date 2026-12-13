@@ -71,11 +71,13 @@ overwrites. Use `-f` with `eval` or `export` when replacing existing output.
 ## Rust migration checklist
 
 1. Update the Rust toolchain and all direct `rscue-*` dependencies together.
-   Check the resolved versions with `cargo tree`. A partial update can
-   leave 0.18.0 code matching an older set of enum variants against newer
-   types. In local build checks, the published 0.18.0 CLI, evaluator, export,
-   HIR and standard library crates failed to compile against the new libraries.
-   Keep a known working lockfile until the upgrade builds and tests.
+   Keep a known working lockfile until the upgrade builds and tests. Check
+   the resolved versions with `cargo tree`. Cargo can select a stable
+   `0.18.1` for an older `^0.18.0` requirement during a partial update.
+   In a local check, five published 0.18.0 crates failed to compile with
+   the new libraries. The CLI matched the older `ExportFormat` variants.
+   The evaluator, export, HIR and standard library crates also relied on
+   changed types. The 0.18.0 parser and loader compiled in that check.
 2. Construct options using `..Default::default()` or the builders. For CLI
    language behavior, set `EvalOptions::fallback_language_version` to
    `Some("v0.18.0".into())`, then enable `check_unused` and
@@ -106,9 +108,11 @@ overwrites. Use `-f` with `eval` or `export` when replacing existing output.
 4. Use `ValueView::struct_field_ref` to borrow field information and
    `FieldInfo::presence` for optional or required fields. Use
    `BottomData::new` and `as_info()` to preserve the additional context for
-   paths, related spans and alternative failures. Diagnostics can carry a
-   value path for input location mapping. Construct internal errors with
-   `BottomPayload::new`. Its `is_custom` field distinguishes a call to
+   paths, related spans and alternative failures. Direct `BottomInfo`
+   constructors must supply `relative_path`, `related` and `group`.
+   Diagnostics can carry a value path for input location mapping.
+   Construct internal errors with `BottomPayload::new`. Its `is_custom`
+   field distinguishes a call to
    `error(message)` from a bottom literal. To keep source comments in
    CUE output, enable `EvalOptions::retain_field_docs` and
    `CueExporter::with_documentation(true)`. The `ValueView` method
@@ -125,7 +129,8 @@ overwrites. Use `-f` with `eval` or `export` when replacing existing output.
    a spread with `CloseStrength`. `ListData` records `closed_by_definition`.
    List and struct variants of `ArenaView` and `EvalNode` also retain
    closure information. AST and HIR list and slice nodes carry
-   `open_by_default`. HIR references and universe symbols also cover
+   `open_by_default`. Handle `ScopeKind::List` when visiting scopes.
+   HIR references and universe symbols also cover
    `self`, `matchN`, `matchIf`, `__closeAll` and `__reclose`.
    `ValueView::struct_attrs` also exposes declaration attributes on
    embedded scalars and lists. `EvalNode::Annotated` also carries
