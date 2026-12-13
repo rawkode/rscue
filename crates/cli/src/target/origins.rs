@@ -268,7 +268,7 @@ impl ValidationInput<'_> {
 
 // Diagnostic labels are already CUE-quoted. Split on separators outside
 // strings, keeping literal dots in names such as "example.org/label".
-fn segments(mut path: &str) -> impl Iterator<Item = &str> {
+pub(super) fn segments(mut path: &str) -> impl Iterator<Item = &str> {
     std::iter::from_fn(move || {
         if path.is_empty() {
             return None;

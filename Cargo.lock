@@ -1452,6 +1452,7 @@ dependencies = [
 name = "rscue-cli"
 version = "0.18.1"
 dependencies = [
+ "base64 0.22.1",
  "clap",
  "ctrlc",
  "glob",

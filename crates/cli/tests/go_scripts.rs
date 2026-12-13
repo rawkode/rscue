@@ -76,7 +76,7 @@ fn go_lsp_scripts() {
 #[test]
 #[cfg(unix)]
 fn go_workflow_scripts() {
-    run_scripts(|name| name.starts_with("cmd_"));
+    run_scripts(|name| name.starts_with("cmd_") && !is_conversion(name));
 }
 
 /// The archive already contains the JSON emitted by Go. Exercise the Rust
@@ -101,7 +101,14 @@ fn is_conversion(name: &str) -> bool {
         || name.starts_with("import_")
         || matches!(
             name,
-            "encoding_toml" | "issue116" | "issue217" | "issue289" | "issue304" | "issue3464"
+            "cmd_jsonpb"
+                | "filetypes_pb"
+                | "encoding_toml"
+                | "issue116"
+                | "issue217"
+                | "issue289"
+                | "issue304"
+                | "issue3464"
         )
 }
 

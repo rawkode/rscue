@@ -32,13 +32,21 @@ pub(crate) fn checked_inputs(
         .map(|p| (p.files, p.forms))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum InputMode<'a> {
+    Auto,
+    Data,
+    Schema(&'a str),
+    Protobuf,
+}
+
 #[derive(Default)]
 pub(super) struct Plan<'a> {
     pub files: ClassifiedInputs,
     pub forms: InputForms,
     // A mode per data file distinguishes automatic schema detection from
     // explicitly requested data, without changing the DataFileSpec API.
-    pub modes: Vec<Option<&'a str>>,
+    pub modes: Vec<InputMode<'a>>,
     problem: Option<String>,
 }
 
@@ -91,7 +99,9 @@ impl<'a> Plan<'a> {
                 _ => (scope, raw.as_str()),
             };
             let mut format = current.and_then(|s| s.encoding);
-            if let Some(form) = current.and_then(|s| s.form) {
+            let protobuf = current.is_some_and(|s| s.protobuf);
+            let form = current.and_then(|s| s.form);
+            if form.is_some() || protobuf {
                 let name = rawarg::path(path);
                 if format.is_none() {
                     format = if path == "-" || name.extension().is_some_and(|ext| ext == "cue") {
@@ -107,12 +117,19 @@ impl<'a> Plan<'a> {
                         continue;
                     };
                 }
-                if matches!(format, Some(InputEncoding::Cue)) && form != FileForm::Schema {
-                    plan.forms.insert(clean_path(&work_dir.join(name)), form);
+                if matches!(format, Some(InputEncoding::Cue)) {
+                    if protobuf {
+                        plan.problem.get_or_insert(
+                            "no schema specified for protobuf interpretation.".into(),
+                        );
+                    }
+                    if let Some(form) = form.filter(|f| *f != FileForm::Schema) {
+                        plan.forms.insert(clean_path(&work_dir.join(name)), form);
+                    }
                 }
             }
             let (format, mode) = match format {
-                Some(InputEncoding::Data(format)) => (format, None),
+                Some(InputEncoding::Data(format)) => (format, InputMode::Data),
                 Some(InputEncoding::Schema(mode)) => {
                     let path = rawarg::path(path);
                     let yaml = path
@@ -124,14 +141,14 @@ impl<'a> Plan<'a> {
                         } else {
                             DataFormat::Json
                         },
-                        Some(mode),
+                        InputMode::Schema(mode),
                     )
                 }
                 Some(InputEncoding::Cue) => {
                     plan.files.cue_targets.push(format!("cue:{path}"));
                     continue;
                 }
-                None if let Some(format) = Self::detect(work_dir, path, fs) => (format, Some("")),
+                None if let Some(format) = Self::detect(work_dir, path, fs) => (format, InputMode::Auto),
                 _ => {
                     plan.files.cue_targets.push(path.to_owned());
                     continue;
@@ -141,7 +158,8 @@ impl<'a> Plan<'a> {
                 path: rawarg::path(path).into_owned(),
                 format,
             });
-            plan.modes.push(mode);
+            plan.modes
+                .push(if protobuf { InputMode::Protobuf } else { mode });
         }
         if let Some(old) = pending {
             plan.no_file(old);
@@ -192,24 +210,34 @@ pub(super) fn uses_stdin(raw: &str) -> bool {
 struct Scope<'a> {
     encoding: Option<InputEncoding<'a>>,
     form: Option<FileForm>,
+    protobuf: bool,
 }
 
 impl<'a> Scope<'a> {
     fn recognized(s: &str) -> bool {
         let first = s.split('+').next().unwrap_or_default();
-        FileForm::parse(first).is_some() || input_encoding(first).is_some()
+        first == "pb" || FileForm::parse(first).is_some() || input_encoding(first).is_some()
     }
 
     fn parse(prefix: &'a str) -> Result<Self, String> {
         let mut scope = Self::default();
         // Schema interpretation has its own options, including version,
         // dialect and the underlying JSON or YAML encoding.
+        if prefix.split('+').any(|tag| tag == "pb")
+            && prefix
+                .split('+')
+                .any(|tag| matches!(tag, "jsonschema" | "openapi"))
+        {
+            return Err("invalid tag combination".into());
+        }
         if let Some(enc @ InputEncoding::Schema(_)) = input_encoding(prefix) {
             scope.encoding = Some(enc);
             return Ok(scope);
         }
         for part in prefix.split('+') {
-            if let Some(form) = FileForm::parse(part) {
+            if part == "pb" {
+                scope.protobuf = true;
+            } else if let Some(form) = FileForm::parse(part) {
                 if scope.form.replace(form).is_some() {
                     return Err("invalid tag combination".into());
                 }

@@ -1,6 +1,7 @@
 //! Interpret schema documents before loading their data. Explicit data
 //! encodings suppress detection, and JSONL feeds remain lazy.
 use super::*;
+use super::inputs::InputMode;
 use crate::args::ConversionArgs;
 use crate::commands::schema;
 use rscue_loader::{FastHeaderScanner, HeaderScanner};
@@ -10,23 +11,21 @@ pub(super) struct Schema {
     source: String,
 }
 
-pub(super) enum Feed<'a> {
-    File(&'a DataFileSpec),
-    Parsed(&'a Path, Vec<DataDocument>),
+pub(super) struct Feed<'a> {
+    spec: &'a DataFileSpec,
+    parsed: Option<Vec<DataDocument>>,
+    pub protobuf: bool,
 }
 
 impl Feed<'_> {
     pub(super) fn path(&self) -> &Path {
-        match self {
-            Self::File(spec) => &spec.path,
-            Self::Parsed(path, _) => path,
-        }
+        &self.spec.path
     }
 
     pub(super) fn read(self, dir: &Path, fs: &impl FileSystem) -> documents::Documents {
-        match self {
-            Self::File(spec) => documents::read(dir, spec, fs),
-            Self::Parsed(_, docs) => Box::new(docs.into_iter().map(Ok)),
+        match self.parsed {
+            Some(docs) => Box::new(docs.into_iter().map(Ok)),
+            None => documents::read(dir, self.spec, fs),
         }
     }
 }
@@ -41,16 +40,21 @@ pub(super) struct Prepared<'a> {
 pub(super) fn prepare<'a>(
     dir: &Path,
     files: &'a [DataFileSpec],
-    modes: &[Option<&str>],
+    modes: &[InputMode<'_>],
     fs: &impl FileSystem,
 ) -> Result<Prepared<'a>, CliError> {
     let mut out = Prepared::default();
-    for (spec, mode) in files.iter().zip(modes) {
+    for (spec, &mode) in files.iter().zip(modes) {
+        let protobuf = mode == InputMode::Protobuf;
         if matches!(
             spec.format,
             DataFormat::JsonLines | DataFormat::Binary | DataFormat::Text
         ) {
-            out.feeds.push(Feed::File(spec));
+            out.feeds.push(Feed {
+                spec,
+                parsed: None,
+                protobuf,
+            });
             continue;
         }
         let src = fs
@@ -60,8 +64,13 @@ pub(super) fn prepare<'a>(
                 message: err.to_string(),
             })?;
         let name = rawarg::decode(spec.path.as_os_str());
-        if let Some(mode) =
-            mode.filter(|_| matches!(spec.format, DataFormat::Json | DataFormat::Yaml))
+        let schema_mode = match mode {
+            InputMode::Auto => Some(""),
+            InputMode::Schema(tags) => Some(tags),
+            InputMode::Data | InputMode::Protobuf => None,
+        };
+        if let Some(mode) = schema_mode
+            && matches!(spec.format, DataFormat::Json | DataFormat::Yaml)
             && let Some(schema) =
                 schema::read_schema(&src, &name, mode, spec.format == DataFormat::Yaml)?
         {
@@ -78,8 +87,7 @@ pub(super) fn prepare<'a>(
                 source,
             });
         } else {
-            out.feeds
-                .push(Feed::Parsed(&spec.path, parse_data_text(spec, &src)?));
+            out.feeds.push(Feed {spec, parsed: Some(parse_data_text(spec, &src)?), protobuf});
             out.original_inputs
                 .insert(name.into_owned(), super::OriginalInput::new(spec.format, src));
         }

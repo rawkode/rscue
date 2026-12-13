@@ -8,6 +8,7 @@ pub(crate) use inputs::checked_inputs;
 pub use inputs::classify_inputs;
 mod interpret;
 mod origins;
+mod protobuf;
 pub(crate) mod stdin;
 use std::path::{Path, PathBuf};
 
@@ -653,16 +654,59 @@ fn evaluate_inputs<F: FileSystem>(
             r#""package" flag clashes with existing package name ({requested} vs {actual})"#
         )));
     }
+    // Interpret only explicitly qualified inputs. The schema must be
+    // evaluated before a quoted integer or a byte string can be decoded.
+    let prototype;
+    let protobuf = if feeds.iter().any(|f| f.protobuf) {
+        if classified.cue_targets.is_empty() && schemas.is_empty() {
+            return Err(CliError::Plain(
+                "no schema specified for protobuf interpretation.".into(),
+            ));
+        }
+        let mut probe = options.clone();
+        probe.concrete = false;
+        probe.export_data_only = false;
+        probe.skip_teardown = false;
+        probe.expression = (!req.schemas.is_empty()).then(|| schema_expression(req.schemas));
+        // The merged command can append files to the graph. Keep the
+        // interpreter's view fixed for the entire stream.
+        prototype = base_loaded.clone();
+        let compiled = evaluator.compile_schema(&prototype, &mut source_map, fs, &probe)?;
+        if has_diagnostic_errors(compiled.diagnostics()) {
+            ctx.emit_diagnostics(compiled.diagnostics(), &source_map)?;
+            return Err(CliError::Reported {
+                count: compiled.diagnostics().len(),
+            });
+        }
+        Some(protobuf::Decoder::new(compiled)?)
+    } else {
+        None
+    };
     if let Some(paths) = placement {
         // Render each input separately, including an empty JSONL file.
         // --list places [] for such a file, which participates in unification.
         let schema_files = base_loaded.packages[primary_idx].files.len();
         for feed in feeds {
             let path = feed.path().to_owned();
+            let schema = protobuf.as_ref().filter(|_| feed.protobuf);
             let group = feed.read(&work_dir, fs).collect::<Result<Vec<_>, _>>()?;
             let name = rawarg::decode(path.as_os_str()).into_owned();
-            let placements = original_inputs.get_mut(&name).map(|i| &mut i.placements);
-            let records = paths.records(&work_dir, group, placements)?;
+            // A stream has no retained source, but the protobuf decoder
+            // still needs the original document index and the placed path.
+            let mut stream_paths = Vec::new();
+            let placements = original_inputs
+                .get_mut(&name)
+                .map(|i| &mut i.placements)
+                .or_else(|| schema.is_some().then_some(&mut stream_paths));
+            let mut records = paths.records(&work_dir, group, placements)?;
+            if let Some(schema) = schema {
+                let original = original_inputs.get(&name);
+                let placed = original.map_or(&stream_paths, |i| &i.placements);
+                let mut decoder = schema.records();
+                for ((_, value), (doc, prefix)) in records.iter_mut().zip(placed) {
+                    decoder.decode(value, &path, *doc, original, prefix)?;
+                }
+            }
             let text = paths.render(&records, pkg_name.as_deref())?;
             let file_id = source_map.add_file(name, text);
             base_loaded.packages[primary_idx].files.push(LoadedFile {
@@ -697,7 +741,21 @@ fn evaluate_inputs<F: FileSystem>(
         return Ok(batch);
     }
 
-    let mut input = feeds.into_iter().flat_map(|feed| feed.read(&work_dir, fs));
+    let mut input = feeds.into_iter().flat_map(|feed| {
+        let schema = protobuf.as_ref().filter(|_| feed.protobuf);
+        let source = schema.and_then(|_| {
+            let label = rawarg::decode(feed.path().as_os_str());
+            original_inputs.get(label.as_ref())
+        });
+        let mut decoder = schema.map(protobuf::Decoder::records);
+        feed.read(&work_dir, fs).map(move |entry| {
+            let mut doc = entry?;
+            if let Some(decoder) = &mut decoder {
+                decoder.decode(&mut doc.value, &doc.path, doc.doc_index, source, "")?;
+            }
+            Ok::<_, CliError>(doc)
+        })
+    });
     let first = input.next().transpose()?;
     let empty = first.is_none();
     let documents = first.into_iter().map(Ok).chain(input);
@@ -730,8 +788,15 @@ fn evaluate_inputs<F: FileSystem>(
         if !req.schemas.is_empty() {
             schema_options.expression = Some(schema_expression(req.schemas));
         }
-        let schema =
-            evaluator.compile_schema(&base_loaded, &mut source_map, fs, &schema_options)?;
+        // The decoder and validator see exactly the same schema selection.
+        // Reuse its immutable graph, keeping document arenas independent.
+        let fresh;
+        let schema = if let Some(decoder) = &protobuf {
+            &decoder.compiled
+        } else {
+            fresh = evaluator.compile_schema(&base_loaded, &mut source_map, fs, &schema_options)?;
+            &fresh
+        };
         let invalid = has_diagnostic_errors(schema.diagnostics());
         // An explicit selector is resolved in the package's own scope.
         // Adding a document cannot repair a missing reference in it.
