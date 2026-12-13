@@ -635,8 +635,7 @@ impl CueEvaluator {
                         }
                         let node = freeze_evaluated(
                             vertex,
-                            &engine.state.arena,
-                            engine.state.hir,
+                            &engine.state,
                             &mut memo,
                             false,
                         );
@@ -671,8 +670,7 @@ impl CueEvaluator {
                 let root_vid = engine.eval_package(ridx);
                 let node = freeze_evaluated(
                     root_vid,
-                    &engine.state.arena,
-                    engine.state.hir,
+                    &engine.state,
                     &mut memo,
                     options.export_data_only,
                 );
@@ -786,8 +784,7 @@ impl CueEvaluator {
                 let root_vid = engine.eval_package(ridx);
                 let node = freeze_evaluated(
                     root_vid,
-                    &engine.state.arena,
-                    engine.state.hir,
+                    &engine.state,
                     &mut memo,
                     options.export_data_only,
                 );

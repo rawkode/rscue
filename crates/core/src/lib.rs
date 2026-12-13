@@ -31,7 +31,7 @@ pub use span::{
 };
 pub use value::{
     Attr, AttrTarget, BottomContext, BottomData, BottomGroup, BottomInfo, BottomKind, BoundOp, DisjunctionVariant, FieldInfo,
-    FieldPresence, MaterializedList, MaterializedStruct, MaterializedValue, ValidatorConstraint,
+    FieldPresence, IncompleteExpression, MaterializedList, MaterializedStruct, MaterializedValue, ValidatorConstraint,
     ValidatorError, ValidatorFn, ValueKind, ValueView, ValueViewExt,
 };
 pub use vfs::{

@@ -426,6 +426,17 @@ pub trait ValidatorFn: Send + Sync + fmt::Debug {
     }
 }
 
+/// CUE syntax that explains an incomplete result. The value stays
+/// non-concrete for validation and data exports. A conjunct, when present,
+/// is the current input of a validator that still needs more data.
+#[derive(Copy, Clone)]
+pub struct IncompleteExpression<'a> {
+    pub expression: &'a str,
+    pub conjunct: Option<&'a dyn ValueView>,
+    /// An explicit ellipsis on the conjunct, with its element type when present.
+    pub ellipsis: Option<&'a str>,
+}
+
 /// Read-only inspection trait over any evaluated CUE value.
 ///
 /// Decouples `rscue-stdlib` and `rscue-export` from `rscue-evaluator`'s internal
@@ -494,6 +505,13 @@ pub trait ValueView {
     /// Returns diagnostic information if this value is bottom (`_|_`).
     #[inline]
     fn bottom_info(&self) -> Option<BottomInfo<'_>> {
+        None
+    }
+
+    /// A source expression that can still be inspected when this value's
+    /// diagnostic is incomplete, such as a validator on an open list.
+    #[inline]
+    fn incomplete_expression(&self) -> Option<IncompleteExpression<'_>> {
         None
     }
 

@@ -24,6 +24,13 @@ pub struct CueExporter {
     inline_errors: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StructLayout {
+    Compact,
+    Expanded,
+    WithEllipsis,
+}
+
 impl CueExporter {
     /// Creates a [`CueExporter`] with the specified [`CueOptions`].
     #[inline]
@@ -92,6 +99,41 @@ impl CueExporter {
         V: ValueView + ?Sized,
         W: FormatWriter + ?Sized,
     {
+        if self.cli_layout
+            && !self.options.concrete_only
+            && value.kind() == ValueKind::Bottom
+            && let Some(partial) = value.incomplete_expression()
+        {
+            w.write_cue_expression(partial.expression)?;
+            if let Some(conjunct) = partial.conjunct {
+                w.write_str(" & ")?;
+                if conjunct.kind() == ValueKind::List {
+                    return self.write_list(conjunct, w, depth, path, partial.ellipsis);
+                }
+                if conjunct.kind() == ValueKind::Struct && partial.ellipsis.is_some() {
+                    return self.write_struct(
+                        conjunct,
+                        w,
+                        depth,
+                        path,
+                        false,
+                        in_definition,
+                        StructLayout::WithEllipsis,
+                    );
+                }
+                self.write_value(
+                    conjunct,
+                    w,
+                    depth,
+                    path,
+                    false,
+                    in_definition,
+                    true,
+                    allow_trailing_comment,
+                )?;
+            }
+            return Ok(());
+        }
         if self.inline_errors && self.invalid_leaf(value) {
             w.write_str("_|_")?;
             if allow_trailing_comment && self.options.show_bottom_comments {
@@ -169,9 +211,9 @@ impl CueExporter {
                 None => Err(incomplete_error(value, path)),
             },
             ValueKind::Struct => {
-                self.write_struct(value, w, depth, path, is_root, in_definition, true)
+                self.write_struct(value, w, depth, path, is_root, in_definition, StructLayout::Compact)
             }
-            ValueKind::List => self.write_list(value, w, depth, path),
+            ValueKind::List => self.write_list(value, w, depth, path, None),
             ValueKind::Bound => {
                 if self.options.concrete_only {
                     Err(incomplete_error(value, path))
@@ -227,7 +269,7 @@ impl CueExporter {
         path: Option<&PathNode<'_>>,
         is_root: bool,
         in_definition: bool,
-        compact: bool,
+        style: StructLayout,
     ) -> Result<(), ExportError>
     where
         V: ValueView + ?Sized,
@@ -286,7 +328,10 @@ impl CueExporter {
         } else {
             None
         };
-        let total_items = visible_attrs.len() + visible_fields + visible_patterns;
+        let total_items = visible_attrs.len()
+            + visible_fields
+            + visible_patterns
+            + usize::from(style == StructLayout::WithEllipsis);
 
         if total_items == 0 && pending.is_none() {
             return if is_root && self.cli_layout && !self.options.top_level_braces {
@@ -299,7 +344,7 @@ impl CueExporter {
         }
 
         if self.cli_layout
-            && compact
+            && style == StructLayout::Compact
             && !is_root
             && let Some((info, child)) = self.singleton(value)
         {
@@ -375,6 +420,14 @@ impl CueExporter {
 
             let padding = rows.next().map_or(0, |row| row.width);
             self.write_field(w, &info, child, inner_depth, path, padding)?;
+        }
+
+        if style == StructLayout::WithEllipsis {
+            if need_newline {
+                w.write_byte(b'\n')?;
+            }
+            self.write_indent(w, inner_depth)?;
+            w.write_str("...")?;
         }
 
         if use_braces {
@@ -527,7 +580,7 @@ impl CueExporter {
         let mut expand = false;
         let mut structs_only = true;
         let elements = (0..value.list_len()).filter_map(|i| value.list_elem(i));
-        let tail = (!self.options.concrete_only && value.list_is_open())
+        let tail = (!self.cli_layout && !self.options.concrete_only && value.list_is_open())
             .then(|| value.list_open_elem())
             .flatten();
         for elem in elements.chain(tail) {
@@ -561,13 +614,17 @@ impl CueExporter {
         w: &mut W,
         depth: usize,
         path: Option<&PathNode<'_>>,
+        ellipsis: Option<&str>,
     ) -> Result<(), ExportError>
     where
         V: ValueView + ?Sized,
         W: FormatWriter + ?Sized,
     {
         let len = value.list_len();
-        let has_open_tail = !self.options.concrete_only && value.list_is_open();
+        // The CLI displays just the fixed prefix of an ordinary list.
+        // A deferred validator must retain the type of future elements.
+        let has_open_tail = ellipsis.is_some()
+            || !self.cli_layout && !self.options.concrete_only && value.list_is_open();
 
         if len == 0 && !has_open_tail {
             return w.write_str("[]");
@@ -613,7 +670,15 @@ impl CueExporter {
                 continue;
             }
             if layout == ListLayout::Braced {
-                self.write_struct(elem, w, depth, Some(&elem_path), false, false, false)?;
+                self.write_struct(
+                    elem,
+                    w,
+                    depth,
+                    Some(&elem_path),
+                    false,
+                    false,
+                    StructLayout::Expanded,
+                )?;
                 continue;
             }
             self.write_value(
@@ -646,7 +711,9 @@ impl CueExporter {
             }
 
             w.write_str("...")?;
-            if let Some(tail) = value.list_open_elem()
+            if let Some(ty) = ellipsis.filter(|ty| !ty.is_empty()) {
+                w.write_cue_expression(ty)?;
+            } else if let Some(tail) = value.list_open_elem()
                 && !tail.is_top()
             {
                 self.write_value(

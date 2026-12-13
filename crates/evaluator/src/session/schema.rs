@@ -144,8 +144,7 @@ impl SchemaSession<'_, '_> {
         }
         let node = freeze_evaluated(
             target,
-            &engine.state.arena,
-            engine.state.hir,
+            &engine.state,
             &mut FxHashMap::default(),
             false,
         );

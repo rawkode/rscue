@@ -1416,3 +1416,69 @@ f: list.MaxItems(5)
     assert!(again.status.success(), "{again:?}");
     assert_eq!(out.stdout, again.stdout);
 }
+
+#[test]
+fn partial_constraints_stay_readable_without_passing_concrete_validation() {
+    let dir = FixtureDir::new("partial-constraints");
+    let cases = [
+        (
+            "import \"list\"\nx: list.MinItems(1) & [...int]",
+            "x: list.MinItems(1) & [...int]",
+            "[1]",
+            "[true]",
+        ),
+        (
+            "import \"struct\"\nx: struct.MinFields(2) & {x!: 4, ...}",
+            "x: struct.MinFields(2) & {\n    x!: 4\n    ...\n}",
+            "{x: 4, y: 2}",
+            "{x: 5, y: 2}",
+        ),
+        (
+            "x: matchN(1, [{a!: int}]) & {}",
+            "x: matchN(1, [{a!: int}]) & {}",
+            "{a: 3}",
+            "{a: false}",
+        ),
+        (
+            "x: matchIf({a!: int}, {n!: string}, {b!: bool}) & {}",
+            "x: matchIf({a!: int}, {n!: string}, {b!: bool}) & {}",
+            "{b: true}",
+            "{b: \"s\"}",
+        ),
+    ];
+    for (src, want, good, bad) in cases {
+        dir.write("schema.cue", src);
+        let partial = run_rscue(dir.path(), &["eval", "schema.cue"]);
+        assert!(partial.status.success(), "{src}: {partial:?}");
+        let text = std::str::from_utf8(&partial.stdout).unwrap();
+        assert!(text.trim_end().ends_with(want), "{src}: {text}");
+        for args in [
+            &["export", "schema.cue"][..],
+            &["vet", "-c", "schema.cue"],
+            &["eval", "-c", "schema.cue"],
+        ] {
+            let out = run_rscue(dir.path(), args);
+            assert!(!out.status.success(), "{src} {args:?}: {out:?}");
+        }
+        for (extra, ok) in [(good, true), (bad, false)] {
+            dir.write("again.cue", &format!("{text}\nx: {extra}\n"));
+            let again = run_rscue(dir.path(), &["export", "again.cue"]);
+            assert_eq!(again.status.success(), ok, "{src} {extra}: {again:?}");
+        }
+    }
+
+    dir.write("list.cue", "a: [1, ...int]\nb: [...string]\n");
+    let out = run_rscue(dir.path(), &["eval", "list.cue"]);
+    assert_eq!(out.stdout, b"a: [1]\nb: []\n", "{out:?}");
+    dir.write("func.cue", "import \"encoding/json\"\nx: json.Marshal\n");
+    let out = run_rscue(dir.path(), &["eval", "func.cue"]);
+    assert_eq!(
+        out.stdout, b"import \"encoding/json\"\n\nx: json.Marshal\n",
+        "{out:?}"
+    );
+    assert!(
+        !run_rscue(dir.path(), &["export", "func.cue"])
+            .status
+            .success()
+    );
+}

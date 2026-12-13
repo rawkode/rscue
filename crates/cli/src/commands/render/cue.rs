@@ -32,6 +32,46 @@ impl Document {
         text.extend_from_slice(&self.body);
         text
     }
+
+    // matchN and matchIf carry the original call, including original
+    // whitespace. Format it at the current field's indentation. Leave
+    // literal indentation and raw contents untouched in multiline strings.
+    fn match_expression(&self, source: &str) -> Option<String> {
+        if !(source.starts_with("matchN(") || source.starts_with("matchIf("))
+            || source.contains("\"\"\"")
+            || source.contains("'''")
+        {
+            return None;
+        }
+        let mut formatted = rscue_parser::format::format_source(source, Default::default()).ok()?;
+        if formatted.ends_with('\n') {
+            formatted.pop();
+        }
+        if !formatted.contains('\n') {
+            return Some(formatted);
+        }
+        let prefix = self
+            .body
+            .rsplit(|&b| b == b'\n')
+            .next()
+            .unwrap_or_default()
+            .iter()
+            .take_while(|&&b| b == b' ')
+            .count();
+        let mut out = String::new();
+        for (i, line) in formatted.lines().enumerate() {
+            if i != 0 {
+                out.push('\n');
+            }
+            let rest = line.trim_start_matches('\t');
+            if !rest.is_empty() {
+                let indentation = (line.len() - rest.len()) * 4 + if i == 0 { 0 } else { prefix };
+                out.extend(std::iter::repeat_n(' ', indentation));
+                out.push_str(rest);
+            }
+        }
+        Some(out)
+    }
 }
 
 impl FormatWriter for Document {
@@ -51,6 +91,8 @@ impl FormatWriter for Document {
     }
 
     fn write_cue_expression(&mut self, text: &str) -> Result<(), ExportError> {
+        let formatted = self.match_expression(text);
+        let text = formatted.as_deref().unwrap_or(text);
         if !text.contains('.') {
             return self.write_str(text);
         }

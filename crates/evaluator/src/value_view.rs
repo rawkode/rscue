@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use rscue_core::{
     Attr, BottomData, BottomInfo, BottomKind, BoundOp, CueFloat, CueInt, CueNumericOps,
-    Diagnostic, FieldInfo, FxInterner, Interner, NumericOps, Span, Spanned, ValidatorConstraint,
+    Diagnostic, FieldInfo, FxInterner, IncompleteExpression, Interner, NumericOps, Span, Spanned, ValidatorConstraint,
     ValidatorError, ValueKind, ValueView,
 };
 use rscue_hir::HirArena;
@@ -365,6 +365,14 @@ pub struct StructDiagnostics {
 pub enum EvalNode {
     Top,
     Bottom(BottomData),
+    /// Preserve the expression for partial CUE output without making it a
+    /// concrete value or suppressing the validation error.
+    Deferred {
+        error: Box<BottomData>,
+        expression: Box<str>,
+        conjunct: Option<Arc<EvalNode>>,
+        ellipsis: Option<Box<str>>,
+    },
     Null,
     Bool(Option<bool>),
     Int(Option<CueInt>),
@@ -422,7 +430,7 @@ impl ValueView for EvalNode {
     fn kind(&self) -> ValueKind {
         match self {
             Self::Top => ValueKind::Top,
-            Self::Bottom(_) => ValueKind::Bottom,
+            Self::Bottom(_) | Self::Deferred { .. } => ValueKind::Bottom,
             Self::Null => ValueKind::Null,
             Self::Bool(_) => ValueKind::Bool,
             Self::Int(_) => ValueKind::Int,
@@ -482,6 +490,7 @@ impl ValueView for EvalNode {
                 }
                 EvalNode::Top
                 | EvalNode::Bottom(_)
+                | EvalNode::Deferred { .. }
                 | EvalNode::Bool(None)
                 | EvalNode::Int(None)
                 | EvalNode::Float(None)
@@ -506,6 +515,7 @@ impl ValueView for EvalNode {
             }
             Self::Top
             | Self::Bottom(_)
+            | Self::Deferred { .. }
             | Self::Bool(None)
             | Self::Int(None)
             | Self::Float(None)
@@ -562,8 +572,26 @@ impl ValueView for EvalNode {
     fn bottom_info(&self) -> Option<BottomInfo<'_>> {
         match self {
             Self::Bottom(b) => Some(b.as_info()),
+            Self::Deferred { error, .. } => Some(error.as_info()),
             _ => None,
         }
+    }
+
+    fn incomplete_expression(&self) -> Option<IncompleteExpression<'_>> {
+        if let Self::Deferred {
+            expression,
+            conjunct,
+            ellipsis,
+            ..
+        } = self
+        {
+            return Some(IncompleteExpression {
+                expression,
+                conjunct: conjunct.as_deref().map(|v| v as &dyn ValueView),
+                ellipsis: ellipsis.as_deref(),
+            });
+        }
+        None
     }
 
     fn pending_fields(&self) -> Option<BottomInfo<'_>> {
@@ -820,6 +848,10 @@ impl ValueView for EvalValueView<'_> {
         self.node.bottom_info()
     }
     #[inline]
+    fn incomplete_expression(&self) -> Option<IncompleteExpression<'_>> {
+        self.node.incomplete_expression()
+    }
+    #[inline]
     fn pending_fields(&self) -> Option<BottomInfo<'_>> {
         self.node.pending_fields()
     }
@@ -1066,6 +1098,10 @@ impl ValueView for EvaluatedValue {
         self.root.bottom_info()
     }
     #[inline]
+    fn incomplete_expression(&self) -> Option<IncompleteExpression<'_>> {
+        self.root.incomplete_expression()
+    }
+    #[inline]
     fn pending_fields(&self) -> Option<BottomInfo<'_>> {
         self.root.pending_fields()
     }
@@ -1185,15 +1221,56 @@ pub fn freeze_value(
     freeze_value_impl(val, arena, interner, memo, false, None)
 }
 
-/// A session can retain locations from the HIR before releasing it.
-pub(crate) fn freeze_evaluated(
+/// A session can retain locations and unevaluated list tail expressions.
+#[derive(Clone, Copy)]
+struct Origin<'a> {
+    hir: &'a HirArena,
+    sources: Option<&'a dyn rscue_core::DynSourceMap>,
+}
+
+impl Origin<'_> {
+    fn ellipsis(self, value: &VertexValue, arena: &EvalArena) -> Option<Box<str>> {
+        match value {
+            VertexValue::Struct(st) if st.has_ellipsis => Some("".into()),
+            VertexValue::List(list) => {
+                // Materialization only visits actual list elements. Evaluating
+                // a schema tail here could unroll a recursive type indefinitely.
+                let tail = arena.vertex(list.open_elem?);
+                let parts: Vec<_> = tail
+                    .conjuncts
+                    .iter()
+                    .filter_map(|conj| {
+                        let ConjunctSource::Expr(expr) = conj.source else {
+                            return None;
+                        };
+                        self.sources?.dyn_slice(self.hir.expr(expr).span())
+                    })
+                    .collect();
+                Some(parts.join(" & ").into())
+            }
+            _ => None,
+        }
+    }
+}
+
+pub(crate) fn freeze_evaluated<R>(
     id: VertexId,
-    arena: &EvalArena,
-    hir: &HirArena,
+    state: &crate::engine::EngineState<'_, R>,
     memo: &mut FxHashMap<VertexId, Arc<EvalNode>>,
     export_only: bool,
 ) -> Arc<EvalNode> {
-    freeze_vertex_impl(id, arena, hir.interner(), memo, export_only, Some(hir))
+    let origin = Origin {
+        hir: state.hir,
+        sources: state.sources,
+    };
+    freeze_vertex_impl(
+        id,
+        &state.arena,
+        state.hir.interner(),
+        memo,
+        export_only,
+        Some(origin),
+    )
 }
 
 fn freeze_vertex_impl(
@@ -1202,7 +1279,7 @@ fn freeze_vertex_impl(
     interner: &FxInterner,
     memo: &mut FxHashMap<VertexId, Arc<EvalNode>>,
     export_only: bool,
-    hir: Option<&HirArena>,
+    origin: Option<Origin<'_>>,
 ) -> Arc<EvalNode> {
     if let Some(cached) = memo.get(&id) {
         return Arc::clone(cached);
@@ -1215,7 +1292,7 @@ fn freeze_vertex_impl(
     let node = if vertex.state == EvalState::Unstarted && vertex.conjuncts.is_empty() {
         Arc::new(EvalNode::Top)
     } else {
-        freeze_value_impl(&vertex.value, arena, interner, memo, export_only, hir)
+        freeze_value_impl(&vertex.value, arena, interner, memo, export_only, origin)
     };
     memo.insert(id, Arc::clone(&node));
     node
@@ -1227,11 +1304,41 @@ fn freeze_value_impl(
     interner: &FxInterner,
     memo: &mut FxHashMap<VertexId, Arc<EvalNode>>,
     export_only: bool,
-    hir: Option<&HirArena>,
+    origin: Option<Origin<'_>>,
 ) -> Arc<EvalNode> {
     if let Some(error) = crate::schema_match::pending_error(val) {
-        return Arc::new(EvalNode::Bottom(error.to_bottom_data()));
+        if export_only || origin.is_none() {
+            return Arc::new(EvalNode::Bottom(error.to_bottom_data()));
+        }
+        let validators = match val {
+            VertexValue::Struct(st) => &st.validators,
+            VertexValue::List(list) => &list.validators,
+            _ => unreachable!("only composite values retain validators"),
+        };
+        let expression = validators
+            .iter()
+            .map(|v| v.describe())
+            .collect::<Vec<_>>()
+            .join(" & ");
+        let value = freeze_contents(val, arena, interner, memo, export_only, origin);
+        return Arc::new(EvalNode::Deferred {
+            error: Box::new(error.to_bottom_data()),
+            expression: expression.into(),
+            conjunct: Some(value),
+            ellipsis: origin.and_then(|o| o.ellipsis(val, arena)),
+        });
     }
+    freeze_contents(val, arena, interner, memo, export_only, origin)
+}
+
+fn freeze_contents(
+    val: &VertexValue,
+    arena: &EvalArena,
+    interner: &FxInterner,
+    memo: &mut FxHashMap<VertexId, Arc<EvalNode>>,
+    export_only: bool,
+    origin: Option<Origin<'_>>,
+) -> Arc<EvalNode> {
     let node = match val {
         VertexValue::Top => EvalNode::Top,
         VertexValue::Bottom(b) => EvalNode::Bottom(b.to_bottom_data()),
@@ -1384,7 +1491,7 @@ fn freeze_value_impl(
                 if let Some(b) = crate::lattice::extract_first_hard_bottom(val, arena) {
                     return Arc::new(EvalNode::Bottom(b.to_bottom_data()));
                 }
-                return freeze_value_impl(scalar, arena, interner, memo, export_only, hir);
+                return freeze_value_impl(scalar, arena, interner, memo, export_only, origin);
             }
             let mut fields = Vec::with_capacity(st.fields.len());
             let mut field_index = if !export_only && st.fields.len() > 8 {
@@ -1439,9 +1546,9 @@ fn freeze_value_impl(
                 {
                     Arc::clone(top)
                 } else {
-                    freeze_vertex_impl(slot.value, arena, interner, memo, export_only, hir)
+                    freeze_vertex_impl(slot.value, arena, interner, memo, export_only, origin)
                 };
-                if let Some(hir) = hir
+                if let Some(origin) = origin
                     && !is_optional
                     && !is_definition
                     && !is_hidden
@@ -1470,7 +1577,7 @@ fn freeze_value_impl(
                         v.conjuncts
                             .iter()
                             .find_map(|c| match c.source {
-                                ConjunctSource::Expr(expr) => Some(hir.expr(expr).span()),
+                                ConjunctSource::Expr(expr) => Some(origin.hir.expr(expr).span()),
                                 _ => None,
                             })
                             .unwrap_or(v.span)
@@ -1510,11 +1617,11 @@ fn freeze_value_impl(
             let elems = list
                 .elems
                 .iter()
-                .map(|&eid| freeze_vertex_impl(eid, arena, interner, memo, export_only, hir))
+                .map(|&eid| freeze_vertex_impl(eid, arena, interner, memo, export_only, origin))
                 .collect();
             let open_elem = list
                 .open_elem
-                .map(|oe| freeze_vertex_impl(oe, arena, interner, memo, export_only, hir));
+                .map(|oe| freeze_vertex_impl(oe, arena, interner, memo, export_only, origin));
             EvalNode::List {
                 elems,
                 is_open: list.is_open && list.open_elem.is_some(),
@@ -1553,13 +1660,13 @@ fn freeze_value_impl(
                 .map(|b| {
                     (
                         b.is_default,
-                        freeze_vertex_impl(b.vertex, arena, interner, memo, export_only, hir),
+                        freeze_vertex_impl(b.vertex, arena, interner, memo, export_only, origin),
                     )
                 })
                 .collect();
             let default_node = disj
                 .default_vertex
-                .map(|dv| freeze_vertex_impl(dv, arena, interner, memo, export_only, hir));
+                .map(|dv| freeze_vertex_impl(dv, arena, interner, memo, export_only, origin));
             EvalNode::Disjunction {
                 variants,
                 default_node,
@@ -1593,10 +1700,20 @@ fn freeze_value_impl(
                     bounds: Vec::new(),
                 }
             } else {
-                EvalNode::Bottom(BottomData::new(
+                let error = BottomData::new(
                     BottomKind::Incomplete,
                     "cannot export uncalled builtin function",
-                ))
+                );
+                if export_only || origin.is_none() {
+                    EvalNode::Bottom(error)
+                } else {
+                    EvalNode::Deferred {
+                        error: Box::new(error),
+                        expression: b.name().into(),
+                        conjunct: None,
+                        ellipsis: None,
+                    }
+                }
             }
         }
         VertexValue::Builtin(_) => EvalNode::Bottom(BottomData::new(
