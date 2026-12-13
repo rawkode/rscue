@@ -6,6 +6,8 @@
 //! - [`EvalNode`]: memoized DAG node preserving shared subgraphs without duplication.
 //! - [`EvaluatedValue`] / [`EvalValueView`]: owned evaluation output implementing [`ValueView`].
 
+pub(crate) mod partial;
+
 use std::cmp::Ordering;
 use std::fmt;
 use std::sync::Arc;
@@ -1315,6 +1317,18 @@ fn freeze_vertex_impl(
     let vertex = arena.vertex(id);
     let node = if vertex.state == EvalState::Unstarted && vertex.conjuncts.is_empty() {
         Arc::new(EvalNode::Top)
+    } else if !export_only
+        && let VertexValue::Bottom(b) = &vertex.value
+        && b.kind == BottomKind::Incomplete
+        && !b.optional_miss
+        && let Some(expression) = origin.and_then(|o| o.partial_expression(arena, &vertex.conjuncts))
+    {
+        Arc::new(EvalNode::Deferred {
+            error: Box::new(b.to_bottom_data()),
+            expression,
+            conjunct: None,
+            ellipsis: None,
+        })
     } else {
         freeze_value_impl(&vertex.value, arena, interner, memo, export_only, origin)
     };

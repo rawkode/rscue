@@ -19,12 +19,18 @@ enum Step<'a> {
     Index(usize),
 }
 
+pub(super) struct Origin {
+    pub target: VertexId,
+    pub path: String,
+    pub span: Span,
+}
+
 pub(super) fn origin(
     arena: &EvalArena,
     hir: &HirArena,
     root: VertexId,
     selection: VertexId,
-) -> Option<(String, Span)> {
+) -> Option<Origin> {
     let ConjunctSource::Expr(mut expr) = arena.vertex(selection).conjuncts.first()?.source else {
         return None;
     };
@@ -85,7 +91,11 @@ pub(super) fn origin(
             _ => None,
         })
         .unwrap_or(v.span);
-    Some((path, span))
+    Some(Origin {
+        target: at,
+        path,
+        span,
+    })
 }
 
 /// A selector passed through EvalOptions historically returned ExprPath on

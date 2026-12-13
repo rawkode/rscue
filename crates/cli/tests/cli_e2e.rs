@@ -1869,3 +1869,67 @@ fn tag_variables_are_sampled_once_per_program() {
         2,
     );
 }
+
+#[test]
+fn incomplete_calls_keep_constraints_imports_and_selection_bindings() {
+    let dir = FixtureDir::new("partial-call");
+    dir.write(
+        "call.cue",
+        r#"import p "path"
+x: string
+v: p.Base( x )
+v: "next"
+n: len(x) + 1
+"#,
+    );
+    let out = run_rscue(dir.path(), &["eval", "call.cue"]);
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.starts_with("import \"path\"\n"), "{text}");
+    assert!(text.contains("path.Base(x) & \"next\""), "{text}");
+    assert!(text.contains("len(x) + 1"), "{text}");
+    for (path, ok) in [("a/next", true), ("a/no", false)] {
+        dir.write("roundtrip.cue", &format!("{text}\nx: \"{path}\"\n"));
+        let out = run_rscue(dir.path(), &["export", "roundtrip.cue"]);
+        assert_eq!(out.status.success(), ok, "{out:?}");
+    }
+    for (field, expr) in [("v", "path.Base(X) & \"next\""), ("n", "len(X) + 1")] {
+        let args = ["eval", "-e", field, "call.cue"];
+        let out = run_rscue(dir.path(), &args);
+        assert!(out.status.success(), "{out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains(expr), "{text}");
+        assert!(text.contains("//cue:path: x\nlet X = string"), "{text}");
+        dir.write("selected.cue", &text);
+        let out = run_rscue(dir.path(), &["eval", "selected.cue"]);
+        assert!(out.status.success(), "{text}: {out:?}");
+        assert!(
+            !run_rscue(dir.path(), &["export", "-e", field, "call.cue"])
+                .status
+                .success()
+        );
+    }
+}
+
+#[test]
+fn partial_selections_keep_local_lets_distinct_and_share_dependencies() {
+    let dir = FixtureDir::new("partial-scopes");
+    for (src, expected) in [
+        ("let a = string\nv: len(a)", "len(string)"),
+        ("x: int\nv: x+x", "X + X"),
+        ("x: int\nX: int\nv: x+X", "X + X_1"),
+        ("#X: string\nv: len(#X)", "let X = {#x: string}"),
+        ("s: string\nt: len(s)\nv: t+1", "let T = len(S)"),
+        ("s: string\nlet t = len(s)\nv: t+1", "let T = len(S)"),
+    ] {
+        dir.write("input.cue", src);
+        let out = run_rscue(dir.path(), &["eval", "-e", "v", "input.cue"]);
+        assert!(out.status.success(), "{src}: {out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains(expected), "{src}: {text}");
+        assert!(text.matches("let X = ").count() <= 1, "{text}");
+        dir.write("again.cue", &text);
+        let again = run_rscue(dir.path(), &["eval", "again.cue"]);
+        assert!(again.status.success(), "{src}: {text}: {again:?}");
+    }
+}

@@ -739,13 +739,6 @@ impl CueEvaluator {
                             engine.eval_vertex(vertex);
                             engine.materialize_recursive(vertex);
                         }
-                        let node = freeze_evaluated(
-                            vertex,
-                            &engine.state,
-                            &mut memo,
-                            false,
-                            &docs,
-                        );
                         let selection = if found {
                             selection::origin(
                                 &engine.state.arena,
@@ -756,6 +749,20 @@ impl CueEvaluator {
                         } else {
                             None
                         };
+                        let selected = selection.as_ref().map_or(vertex, |origin| origin.target);
+                        let node = crate::value_view::partial::freeze_selection(
+                            vertex,
+                            selected,
+                            &engine.state,
+                        )
+                        .unwrap_or_else(|| freeze_evaluated(
+                            vertex,
+                            &engine.state,
+                            &mut memo,
+                            false,
+                            &docs,
+                        ));
+                        let selection = selection.map(|origin| (origin.path, origin.span));
                         roots.push((
                             loaded.packages[idx].import_path.clone(),
                             EvaluatedValue::with_diagnostics(node, Arc::clone(&shared))

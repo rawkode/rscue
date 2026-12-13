@@ -44,6 +44,8 @@ fn is_value_script(name: &str) -> bool {
                 | "empty_yaml"
                 | "help_doc"
                 | "hidden"
+                | "inject"
+                | "injecterr"
                 | "json_syntax_error"
                 | "openlists_export"
                 | "vet"
@@ -207,7 +209,7 @@ struct Script {
 impl Script {
     fn run(name: &str, text: &str, go: Option<&Path>, helpers: Option<&Path>) -> Result<(), String> {
         let (commands, files) = parse_txtar(text);
-        let mut script = Self::setup(&files);
+        let mut script = Self::setup(name, &files);
         if let Some(dir) = helpers {
             let path = std::env::var_os("PATH").unwrap_or_default();
             let entries = std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&path));
@@ -239,11 +241,11 @@ impl Script {
         Ok(())
     }
 
-    fn setup(files: &[(String, String)]) -> Self {
+    fn setup(name: &str, files: &[(String, String)]) -> Self {
         let root = tempfile::tempdir().unwrap();
         // Go makes the work directory's parent a module so a lookup never walks further up.
         std::fs::create_dir(root.path().join("cue.mod")).unwrap();
-        let work = root.path().join("work");
+        let work = root.path().join(format!("script-{name}"));
         std::fs::create_dir(&work).unwrap();
         for (name, data) in files {
             let path = work.join(name);

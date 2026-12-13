@@ -33,11 +33,14 @@ impl Document {
         text
     }
 
-    // matchN and matchIf carry the original call, including original
+    // Partial calls and match constraints carry the original call, including
     // whitespace. Format it at the current field's indentation. Leave
     // literal indentation and raw contents untouched in multiline strings.
-    fn match_expression(&self, source: &str) -> Option<String> {
-        if !(source.starts_with("matchN(") || source.starts_with("matchIf("))
+    fn format_expression(&self, source: &str) -> Option<String> {
+        let is_call = source
+            .split_once('(')
+            .is_some_and(|(name, _)| !name.contains('/'));
+        if !(is_call || source.contains("//cue:path: "))
             || source.contains("\"\"\"")
             || source.contains("'''")
         {
@@ -91,7 +94,7 @@ impl FormatWriter for Document {
     }
 
     fn write_cue_expression(&mut self, text: &str) -> Result<(), ExportError> {
-        let formatted = self.match_expression(text);
+        let formatted = self.format_expression(text);
         let text = formatted.as_deref().unwrap_or(text);
         if !text.contains('.') {
             return self.write_str(text);
