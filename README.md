@@ -1,35 +1,38 @@
 # rscue
 
-A fast, standalone Rust implementation of the [CUE](https://cuelang.org/) configuration language evaluator, validator, exporter, and CLI.
-
-`rscue` aims to bring native speed, low memory overhead, and easy Rust library embedding to CUE workflows—from validating schemas in CI to evaluating large monorepos.
+Evaluate [CUE](https://cuelang.org/), validate configuration and export data
+from the command line or a Rust program. The evaluator, formatter, module
+resolver and registry client run in Rust. They work without a Go CUE binary.
 
 ## Highlights
 
-- **Fast evaluation & linear graph scaling**: Evaluates real-world monorepo packages **2.2x–6.0x faster** (and multi-package `./...` trees up to **54.8x faster**) than the Go `cue` CLI while avoiding exponential blowups on deep typed dependency graphs.
-- **Native module & registry support**: Understands `cue.mod/module.cue`, ancestor-directory package inheritance, `@if(...)` build tags, local CUE module caches, and OCI registry fetching.
-- **Multiple export formats**: Outputs JSON, YAML, canonical CUE, or raw text, and supports validating external `.json`, `.jsonl`, and `.yaml` data files against CUE schemas.
-- **Broad standard library**: Includes universe builtins (`len`, `close`, `and`, `or`, `div`, `mod`, `quo`, `rem`, `error`) and 21 standard library packages (`strings`, `list`, `struct`, `encoding/{json,yaml,base64,hex,csv}`, `regexp`, `strconv`, `math`, `math/bits`, `path`, `net`, `time`, `crypto/{sha256,sha512,md5}`, `uuid`, `html`, `text/template`).
-- **Embeddable in Rust**: Split into clean library crates with zero-copy value inspection traits so tools can embed CUE evaluation directly without shelling out.
+- **Validate data.** Use `matchN` and `matchIf` in schemas, validate JSONL records with one compiled schema and inspect errors at the original input locations.
+- **Use shared modules.** Fetch a [Kubernetes schema from CUE Central](docs/modules.md#try-a-kubernetes-schema), use a private OCI registry or reuse a populated CUE cache offline.
+- **Convert formats.** Work with JSON, JSONL, YAML, TOML, text and binary data. Import JSON Schema, OpenAPI, Protobuf and Go declarations.
+- **Maintain a project.** Format files, print definitions, trim redundant fields, migrate modules and connect an editor to the language server.
+- **Embed CUE.** Load a project from disk or a virtual filesystem and inspect evaluated values through borrowed Rust views.
 
 ## Installation
 
-Install the CLI from crates.io (once published):
+Install the latest published CLI from [crates.io](https://crates.io/crates/rscue-cli).
 
 ```bash
-cargo install rscue-cli
+cargo install rscue-cli --locked
 ```
 
-Or build from source (requires Rust `1.100+`):
+For the features described here, build this checkout with Rust `1.100+`.
 
 ```bash
 git clone https://github.com/rawkode/rscue.git
 cd rscue
-cargo build --release -p rscue-cli
+cargo build --release --locked -p rscue-cli
 # Binary is at target/release/rscue
 ```
 
 ## CLI Quick Start
+
+For an example you can run in an empty directory, follow the
+[CLI guide](docs/cli.md). In an existing project, try the following commands.
 
 ```bash
 # Export a CUE package as JSON (defaults to `.`)
@@ -51,20 +54,30 @@ rscue vet -d '#Config' schema.cue config.yaml
 rscue version
 ```
 
-### Subcommands & Common Flags
+### Commands
 
-| Command | Purpose | Default Output |
-| --- | --- | --- |
-| `rscue eval [INPUTS]...` | Evaluate, validate, and inspect CUE values or schemas | CUE |
-| `rscue export [INPUTS]...` | Evaluate and export concrete configuration data | JSON |
-| `rscue vet [INPUTS]...` | Validate CUE packages or JSON/JSONL/YAML data files | Exit code / diagnostics |
-| `rscue version` | Print `rscue` version and build metadata | Text |
+| Task | Commands |
+| --- | --- |
+| Inspect values or definitions | `rscue eval`, `rscue def` |
+| Produce concrete output or validate data | `rscue export`, `rscue vet` |
+| Format, simplify or migrate a package | `rscue fmt`, `rscue trim`, `rscue fix` |
+| Generate CUE from existing data or code | `rscue import`, `rscue get go` |
+| Manage modules, registries and credentials | [`rscue mod`, `rscue login`](docs/modules.md) |
+| Run a trusted workflow | [`rscue cmd`](docs/cli.md#run-a-workflow) |
+| Start an editor server | [`rscue lsp`](docs/cli.md#connect-an-editor) |
+| Identify the build and language version | `rscue version` |
 
-Common options include `-e, --expression <EXPR>`, `-t, --inject <TAG>`, `-T, --inject-vars`, `--out <json|yaml|cue|text>`, `-c, --concrete`, `-d, --schema <SCHEMA>`, `-p, --package <PKG>`, `-C, --chdir <DIR>`, `-o, --outfile <PATH>`, and `-a, --all`. Run `rscue <command> --help` for full details.
+Use `-e` to select an expression, `-d` to select a schema for input data,
+`-t` to inject tags and `-C` to change the working directory. `export` defaults
+to JSON. Select a different format with `--out`. Run `rscue <command> --help`
+for options supported by that command.
+
+**Only run `rscue cmd` on trusted projects.** Workflow tasks can execute
+programs, read and write files and make network requests.
 
 ## Library Usage (Rust)
 
-Add `rscue-evaluator` and `rscue-export` to your `Cargo.toml`, then evaluate CUE sources or directories in-process:
+Add `rscue-evaluator` and `rscue-export` to your `Cargo.toml`, then evaluate CUE sources or directories in-process.
 
 ```rust
 use rscue_evaluator::{CueEvaluator, EvalOptions};
@@ -135,21 +148,30 @@ python3 scripts/bench_vet.py /path/to/baseline target/release/rscue
 
 ## Compatibility & Status
 
-- **CUE version tracking**: `rscue 0.18.x` tracks CUE `v0.18`, using patch bumps (`0.18.1`, `0.18.2`, ...) for `rscue` fixes and upstream CUE `v0.18.x` parity updates, and minor bumps (`0.19.0`) when targeting new CUE language versions.
-- **Tested against real projects**: Produces matching export/validation results across `rawkode-academy`, `cuenv`, `intar-dev`, and upstream `cuelang/cue` evaluation test suites (299/303 passing under CUE language compatibility mode, with zero hangs or stack overflows).
-- **What is not implemented yet**: Formatting and tooling commands (`fmt`, `def`, `trim`, `fix`, `import`, `cmd` / `tool/*` workflows, `mod`, `lsp`), `encoding/{toml,jsonschema,openapi,protobuf}`, and strict rejection of legacy pre-v0.18 `X=expr` prefix aliases when `language.version >= v0.18.0`.
+The `0.18.x` series targets CUE `v0.18`. A Rust patch version identifies a
+release of rscue. Run `rscue version` to see the specific CUE language target.
+A module can set its own `language.version`. The CLI uses `v0.18.0` outside a
+module, while library users can choose `EvalOptions::fallback_language_version`.
+
+[Conformance results](AGENTS.md#4-recorded-differential--benchmark-baselines)
+cover real projects, selected upstream CLI scripts and the CUE evaluation
+corpus. The comparisons check exit status and structured data. Formatting,
+diagnostic wording and some recursive schemas can still differ from Go CUE.
+The [CLI guide](docs/cli.md) explains limitations of Go package discovery,
+workflow execution and editor diagnostics. See the
+[release notes](docs/release-0.18.1.md) for changes to public Rust types.
 
 ## Crates
 
 | Crate | Description |
 | --- | --- |
-| [`rscue-cli`](crates/cli) | Command-line binary (`rscue`) for `eval`, `export`, `vet`, and `version` |
+| [`rscue-cli`](crates/cli) | Command-line tools, schema imports, workflows and language server |
 | [`rscue-evaluator`](crates/evaluator) | Demand-driven CUE lattice evaluator, unification, closedness, cycles, and comprehensions |
-| [`rscue-parser`](crates/parser) | Fast UTF-8 lexer, arena AST, and CUE parser |
+| [`rscue-parser`](crates/parser) | UTF-8 lexer, arena AST, CUE parser and formatter |
 | [`rscue-hir`](crates/hir) | Scope resolution and HIR lowering |
 | [`rscue-loader`](crates/loader) | `cue.mod` discovery, package loading, build tags, and OCI registry client |
-| [`rscue-stdlib`](crates/stdlib) | Universe builtins and 21 CUE standard library packages |
-| [`rscue-export`](crates/export) | Streaming JSON, YAML, CUE, and plain-text exporters |
+| [`rscue-stdlib`](crates/stdlib) | Universe builtins, standard library packages and tool schemas |
+| [`rscue-export`](crates/export) | JSON, YAML, CUE, TOML, text, binary and OpenAPI output |
 | [`rscue-core`](crates/core) | Core traits, arenas, interning, diagnostics, arbitrary-precision numbers, and VFS |
 
 ## Contributing

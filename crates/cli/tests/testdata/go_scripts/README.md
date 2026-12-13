@@ -1,11 +1,25 @@
-These testscript files are copied unchanged from Go `cue` v0.18.0
-(`cmd/cue/cmd/testdata/script`, Copyright The CUE Authors, Apache License 2.0).
-`tests/go_scripts.rs` runs them against `rscue` to check parity for `mod get`,
-`fmt`, `mod init`, `mod mirror`, `mod publish`, `mod rename`, `mod resolve`, `mod tidy`, and
-package loading through `eval`, `export`, and `vet`. The fixtures also cover
-registry authentication, including token-server authentication with Docker
-credentials. The publish scripts cover repository routing, authenticated
-uploads, immutable tags, Git source selection and metadata, local replacements,
-JSON output, and OCI image layout. The mirror scripts cover dependency traversal,
-module-file version selection, registry routing, and dry-run digests with Go 1.27
-compression. The runner tracks CLI integration gaps at each failing step.
+# Upstream CLI scripts
+
+The `.txtar` files in this directory are unchanged copies from
+[Go CUE v0.18.0](https://github.com/cue-lang/cue/tree/81b90d2963ed1d60b99306e45507fe6d73f37bb5/cmd/cue/cmd/testdata/script).
+Copyright The CUE Authors, Apache License 2.0.
+
+[`go_scripts.rs`](../../go_scripts.rs) runs the selected scripts against
+`rscue`. The suite covers module management, registry authentication, source
+formatting and migration, definitions, data import, Go package conversion,
+evaluation, validation, export, workflows and the language server.
+
+```sh
+cargo test --locked -p rscue-cli --test go_scripts
+RSCUE_GO_BIN="$(command -v go)" cargo test --locked -p rscue-cli --test go_scripts -- --ignored go_source_with_toolchain
+```
+
+The first command uses the JSON examples embedded in the Go conversion
+scripts. The second requires Go 1.27 or later and also regenerates the JSON,
+checks package selection and exercises transitive imports using a local
+module proxy. Workflows require POSIX tools. Registry scripts use local
+servers, temporary Git repositories and isolated credentials.
+
+Copy new scripts from the same revision. Keep upstream assertions intact and
+extend the runner when a script uses a new directive. The command groups
+must each select at least one script.

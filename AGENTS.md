@@ -24,72 +24,116 @@ Nine crates under `crates/` (MSRV `1.100`, Rust `2024` edition):
 | Crate | Directory | Role | Key Traits & Types |
 | --- | --- | --- | --- |
 | `rscue-core` | [`crates/core`](crates/core) | Arenas, interning, spans, diagnostics, arbitrary-precision numbers, VFS, `ValueView` | `Arena`, `SliceArena`, `Idx`, `Interner` (`FxInterner`, `LabelId`, `PkgId`), `Spanned`, `SourceFile`, `SourceMap` (`InMemorySourceMap`, `DynSourceMap`), `DiagnosticSink` (`VecDiagnosticSink`), `FileSystem` (`OsFileSystem`, `MemoryFileSystem`), `FileMetadata`, `NumericOps` (`CueNumericOps`, `CueInt`, `CueFloat`), `ValueView`, `ValidatorFn`, `ValidatorConstraint` |
-| `rscue-parser` | [`crates/parser`](crates/parser) | Zero-copy UTF-8 lexer with auto-comma insertion, recursive-descent/Pratt parser, arena AST | `Lexer` (`CueLexer`), `TokenStream` (`CueTokenStream`), `Parser` (`CueParser`), `AstArena`, `AstVisitor` |
+| `rscue-parser` | [`crates/parser`](crates/parser) | Zero-copy UTF-8 lexer with auto-comma insertion, recursive-descent/Pratt parser, arena AST, source formatting | `Lexer` (`CueLexer`), `TokenStream` (`CueTokenStream`), `Parser` (`CueParser`), `AstArena`, `AstVisitor`, `format_source` |
 | `rscue-loader` | [`crates/loader`](crates/loader) | Package discovery, ancestor inheritance, `@if(...)` tags, `modload` dependency tidying, `module` paths, `semver`, `cueversion`, module zip creation, Git-backed module publishing, module mirroring, `module.cue` fixing and editing, OCI registry push, fetch, cache, and auth (`logins.json`, Docker credentials) | `HeaderScanner` (`FastHeaderScanner`), `ModFileParser` (`CueModFileParser`: `parse_mod_file`, `parse_strict`, `parse_non_strict`, `parse_local`), `SourceKind`, `Registry` (`CacheRegistry`), `BuildFilter` (`DefaultBuildFilter`), `OciRegistryClient` (`UreqOciRegistryClient`, `OfflineRegistryClient`), `OciPushClient` (`UreqOciRegistryClient`), `OciMirrorSource` and `OciMirrorDestination` (`UreqOciRegistryClient`), `modzip::File`, `modzip::CheckedFiles`, `modzip::create` / `modzip::create_from_dir`, `Vcs` (`GitVcs`), `VcsStatus`, `publish::Metadata`, `PublishMode`, `PublishOutcome`, `PublishedModule`, `mirror::MirrorOptions`, `mirror::mirror_version`, `modedit::fix_legacy`, `modedit::ModuleEdit`, `modedit::edit_module_files` (`edit_module_file`, `edit_local_module_file`, `LocalChange`), `ModuleRegistry` (`CueModuleRegistry`), `PackageLoader` (`CuePackageLoader`, `DefaultCueLoader`), `CredentialHelper` (`ExecCredentialHelper`), `DockerConfig`, `CueLogins`, `RegistryOAuth`, `auth::Environment` |
-| `rscue-stdlib` | [`crates/stdlib`](crates/stdlib) | Universe builtins (`and`, `or`, `div`, `mod`, `quo`, `rem`, `len`, `close`, `error`) and 21 stdlib packages | `BuiltinFn`, `StdlibPackage`, `StdlibRegistry` (`DefaultStdlibRegistry`) |
-| `rscue-export` | [`crates/export`](crates/export) | Zero-copy streaming JSON, YAML 1.2, canonical CUE, and text encoders | `Exporter`, `DynExporter`, `AnyExporter`, `FormatWriter` (`IoFormatWriter`, `FmtFormatWriter`), `ExportOptions`, `JsonExporter`, `YamlExporter`, `CueExporter`, `TextExporter` |
+| `rscue-stdlib` | [`crates/stdlib`](crates/stdlib) | Universe builtins (`and`, `or`, `div`, `mod`, `quo`, `rem`, `len`, `close`, `error`) plus `matchN`, `matchIf`, standard library packages and CUE tool schemas | `BuiltinFn`, `StdlibPackage`, `StdlibRegistry` (`DefaultStdlibRegistry`) |
+| `rscue-export` | [`crates/export`](crates/export) | JSON, YAML 1.2, CUE, TOML, text, binary and OpenAPI encoders | `Exporter`, `DynExporter`, `AnyExporter`, `FormatWriter` (`IoFormatWriter`, `FmtFormatWriter`), `ExportOptions`, `JsonExporter`, `YamlExporter`, `CueExporter`, `TextExporter`, `BinaryExporter`, `TomlExporter` |
 | `rscue-hir` | [`crates/hir`](crates/hir) | Lexical/package/universe scope resolution and arena HIR lowering | `ScopeResolver` (`CueScopeResolver`), `Compiler` (`CueCompiler`), `HirArena`, `HirVisitor` |
-| `rscue-evaluator` | [`crates/evaluator`](crates/evaluator) | Demand-driven lattice unification, closedness, cycles, bounds, defaults, comprehensions | `EvalContext`, `Evaluator`, `Unifier` (`CueUnifier`), `Subsumer` (`CueSubsumer`), `BoundChecker` (`CueBoundChecker`), `ClosednessPolicy` (`CueClosednessPolicy`), `CycleDetector` (`CueCycleDetector`), `DefaultResolver` (`CueDefaultResolver`), `ComprehensionEngine`, `CueEvalEngine`, `CueEvaluator`, `EvaluatedValue`, `ArenaView` |
-| `rscue-cli` | [`crates/cli`](crates/cli) | Native `rscue` CLI binary supporting CUE packages plus JSON/JSONL/YAML data ingestion | `CliCommand` (`EvalCommand`, `ExportCommand`, `VetCommand`, `VersionCommand`, `LoginCommand`, `ModInitCommand`, `ModResolveCommand`, `ModTidyCommand`, `ModGetCommand`, `ModMirrorCommand`, `ModPublishCommand`, `ModFixCommand`, `ModEditCommand`), `OutputSink` (`StdoutSink`, `StderrSink`, `FileSink`, `BufferSink`, `SinkFormatWriter`), `DiagnosticRenderer` (`RichDiagnosticRenderer`) |
+| `rscue-evaluator` | [`crates/evaluator`](crates/evaluator) | Demand-driven lattice unification, closedness, cycles, bounds, defaults, comprehensions | `EvalContext`, `Evaluator`, `Unifier` (`CueUnifier`), `Subsumer` (`CueSubsumer`), `BoundChecker` (`CueBoundChecker`), `ClosednessPolicy` (`CueClosednessPolicy`), `CycleDetector` (`CueCycleDetector`), `DefaultResolver` (`CueDefaultResolver`), `ComprehensionEngine`, `CueEvalEngine`, `CueEvaluator`, `CompiledSchema`, `SchemaSession`, `EvaluatedValue`, `ArenaView` |
+| `rscue-cli` | [`crates/cli`](crates/cli) | Evaluation, validation, data and schema conversion, rewriting, module management, trusted workflows and LSP | `CliCommand` (`EvalCommand`, `ExportCommand`, `VetCommand`, `VersionCommand`, `LoginCommand`, `ModInitCommand`, `ModResolveCommand`, `ModTidyCommand`, `ModGetCommand`, `ModMirrorCommand`, `ModPublishCommand`, `ModFixCommand`, `ModEditCommand`, `ModRegistryCommand`, `ModRenameCommand`, `ModUpgradeCommand`), `OutputSink` (`StdoutSink`, `StderrSink`, `FileSink`, `BufferSink`, `SinkFormatWriter`), `DiagnosticRenderer` (`RichDiagnosticRenderer`, `CommandRenderer`) |
 | `rscue-conformance` | [`crates/conformance`](crates/conformance) | Internal conformance suite (`publish = false`): Go `cue` oracle, `txtar` runner, scaling harness, Criterion benches | `TestCaseRunner` (`RscueEvalRunner`, `RscueBinaryRunner`, `RscueStubRunner`), `DiffOracle` (`GoCueOracle`), `PerfScenario`, `ScalingRunner`, `TxtarArchive`, `BaselineReport`, `cue_baseline`, `cue_issues_perf` |
 
 ### Crate Dependency DAG
 
-```text
-rscue-core
- ├── rscue-parser ──▶ rscue-hir ──┐
- ├── rscue-loader ────────────────┼──▶ rscue-evaluator ──▶ rscue-cli
- ├── rscue-stdlib ────────────────┘          ▲
- └── rscue-export ───────────────────────────┘
-      (all crates tested by rscue-conformance)
-```
+Each row lists the direct internal runtime dependencies. Names omit the
+`rscue-` prefix. Cargo builds each dependency before its consumer.
+
+| Crate | Dependencies |
+| --- | --- |
+| core | None |
+| parser | core |
+| hir | core, parser |
+| loader | core, parser |
+| export | core, parser with the `schema` feature |
+| stdlib | core, export with `schema` |
+| evaluator | core, hir, loader, parser, stdlib |
+| cli | core, evaluator, export with `schema`, loader with `memory-registry`, parser, stdlib |
+| conformance | core, evaluator, export, loader |
+
+Keep task execution in the CLI. The standard library provides CUE task
+schemas. Importing a schema during evaluation must not start a process.
 
 ## 3. Verification, Conformance, & Benchmarking Commands
 
-On 2-vCPU environments, pass `-j 1` to keep peak memory bounded during `--release` LTO and test runs:
+Use `-j 1` on small runners to bound memory during release builds and tests.
 
 ```bash
-# Lint and unit/integration suite
-cargo clippy --workspace --all-targets -j 1 -- -D warnings
-cargo test --workspace -j 1
+cargo clippy --locked --workspace --all-targets -j 1 -- -D warnings
+cargo test --locked --workspace -j 1
+cargo build --locked --release -p rscue-cli -j 1
+```
 
-# Optimized release binary (target/release/rscue)
-cargo build --release -p rscue-cli -j 1
+Set `GO_CUE_BIN` to the absolute path of Go CUE v0.18.0. If `CUE_BIN` is
+set it takes precedence in the conformance oracle. Use `RSCUE_BIN` for the
+Rust CLI. The ordinary suite uses local test registries and skips external
+prerequisites. Run the following explicitly when the tools are available.
 
-# Differential & scaling conformance suites (requires /home/antigravity/fixtures/* and /go/bin/cue)
-cargo test -p rscue-conformance --release -j 1 -- --nocapture
-cargo test -p rscue-conformance --release --test milestone_a -j 1 -- --nocapture
-cargo test -p rscue-conformance --release --test milestone_b -j 1 -- --nocapture
-cargo test -p rscue-conformance --release --test cue_issues_perf -j 1 -- --nocapture --test-threads=1
+```bash
+export RSCUE_BIN="$PWD/target/release/rscue"
+cargo test --locked -p rscue-cli --test go_cue_smoke --test mod_registry -- --ignored
+RSCUE_GO_BIN="$(command -v go)" cargo test --locked -p rscue-cli --test go_scripts -- --ignored go_source_with_toolchain
+# Requires access to CUE Central
+cargo test --locked -p rscue-cli --test central_registry -- --ignored
+```
 
-# Criterion benchmark suites (smoke check with `-- --test`, full run with `-- --noplot`)
-cargo bench -p rscue-conformance --bench cue_baseline -j 1 -- --test
-cargo bench -p rscue-conformance --bench cue_issues_perf -j 1 -- --test
+Set `CUE_FIXTURES_DIR` to the parent of the checkouts listed below. For
+Milestone A, populate the CUE module cache before generating the inventory.
+The inventory contains local paths. Regenerate it with `--force` after moving
+a checkout. Milestone B only needs the upstream CUE checkout and the oracle.
+
+```bash
+CUE_REGISTRY=none python3 scripts/conformance_baseline.py
+CUE_REGISTRY=none cargo test --locked -p rscue-conformance --release -j 1 -- --nocapture --test-threads=1
+cargo bench --locked -p rscue-conformance --bench cue_baseline -j 1 -- --test
+cargo bench --locked -p rscue-conformance --bench cue_issues_perf -j 1 -- --test
 ```
 
 ## 4. Recorded Differential & Benchmark Baselines
 
-All conformance baselines compare against `/go/bin/cue` (`v0.18.0`) using fixtures cloned in `/home/antigravity/fixtures/` (`rawkode-academy`, `cuenv`, `intar-dev`, `cue`) and `/home/antigravity/fixtures/baseline.json`.
+### Milestone A
 
-### Milestone A: Monorepo & Validation Parity
+The following checkouts were tested against Go CUE v0.18.0 with a warm
+cache and `CUE_REGISTRY=none`. A matching rejected export counts toward
+status parity. JSON comparison covers the successful exports.
 
-| Suite | Result | Notes |
-| --- | --- | --- |
-| `rawkode-academy` (`baseline.json`) | **87 / 87 (100%)** | 75/75 passing + 12/12 failing exports match Go `cue` structurally |
-| `cuenv` (`baseline.json`) | **64 / 64 (100%)** | 58/58 passing + 6/6 failing exports match Go `cue` structurally |
-| `intar-dev` (`baseline.json`) | **3 / 4** | 3/3 passing exports match; sole diff is `intar-dev:./ci/` (`tasks."ci-release-plan"`), where Go `cue` (`evalv2` & `evalv3`) drops `#Task`'s `command?: _|_` on `#Script`, whereas `rscue` enforces `"env" & _|_ = _|_` per spec |
-| **Milestone A Aggregate** | **154 / 155 (99.4%)** | Export JSON parity **154/155**, `eval` status parity **154/155**, `vet` status parity **154/155**; aggregate sweep **3.66 s** (`RscueEvalRunner`) vs **29.29 s** (`GoCueOracle`) = **7.99x faster** (down from 17.62 s pre-optimization) |
-| `tartan/cue/types` | **13 / 13** valid, **52 / 52** invalid | 13/13 JSON parity vs Go `cue`; 52/52 invalid cases rejected (`cue` v0.18.0 itself rejects 51/52) |
-| `cuenv/schema-compat` | **14 / 14** accept, **39 / 39** reject | 14/14 JSON parity vs Go `cue`; 39/39 reject schemas rejected |
+| Directory | Revision | Export matches | Successful | Rejected |
+| --- | --- | ---: | ---: | ---: |
+| [rawkode-academy](https://github.com/rawkode-academy/rawkode-academy) | `e30d4747` | 87/87 | 76 | 11 |
+| [cuenv](https://github.com/cuenv/cuenv) | `e0073321` | 64/64 | 58 | 6 |
+| [intar-dev](https://github.com/intar-dev/intar-dev) | `d2dd9bdc` | 4/4 | 4 | 0 |
 
-### Milestone B: Upstream `cuelang/cue` `cue/testdata/` (306 Archives, 17 Categories)
+Both `eval` and `vet` matched the recorded statuses on 155/155 targets.
+In the separate validation suites, Tartan accepted all 13 valid cases
+and rejected all 52 invalid cases. The cuenv schema suite accepted 14/14
+and rejected 39/39.
 
-- **Raw Go `cue v0.18.0` CLI**: **273 / 303 (90.1%)** export parity (306 total archives: 303 active, 3 `#skip`/no-`.cue` skipped, **0 hangs/overflows**), **246 / 303** `eval` status parity.
-- **With `v0.9.0` `language.version` compat on 26 legacy txtars**: **299 / 303 (98.7%)** (`+26, compat_diffs=0` across 24 `X=expr` prefix-alias + 2 `cue.mod` archives).
-- **Per-category raw Go `v0.18.0` export parity**: `scalars` **3/3**, `lists` **4/4**, `eval` **31/34**, `export` **32/34**, `fulleval` **35/47**, `disjunctions` **8/8**, `comprehensions` **18/18**, `definitions` **32/34**, `references` **7/10**, `resolve` **32/36**, `builtins` **9/10**, `cycle` **24/25**, `choosedefault` **3/3**, `interpolation` **5/5**, `packages` **2/3**, `basicrewrite` **21/22**, `compile` **7/7**.
-- **Remaining 4 non-legacy export diffs**: `closedness_or_optional_set` (3 pre-`v0.18` embedding-sibling cases in standalone files: `export/023`, `definitions/files`, `definitions/issue370`) and `incomplete_or_disjunction` (1 cyclic mutual disjunction fixed point: `cycle/050_resolved_self-reference_cycles_with_disjunctions`).
+### Milestone B
 
-### Detailed Benchmark Reference (`--release` vs `/go/bin/cue v0.18.0`)
+Use [cue-lang/cue](https://github.com/cue-lang/cue) at
+`81b90d2963ed1d60b99306e45507fe6d73f37bb5` in the `cue` directory.
+[CI](.github/workflows/ci.yml) checks the upstream `cue/testdata` archives.
+The runner passes standalone anonymous files explicitly, including archives
+with more than one source.
+
+| Comparison | Matches |
+| --- | ---: |
+| `eval` exit status | 492/492 |
+| `export` exit status and JSON | 490/492 |
+| Compile-only status versus Go `eval` on the compile subset | 10/13 |
+
+Two upstream cases marked `@test(eq:todo)` have separate regression tests.
+`definitions/dynamic` keeps `chained.foo`. `cycle/issue2627` completes the
+JSON value after resolving the cycle. The compile-only comparison is
+informational because a range error, closedness and a structural cycle are
+reported at evaluation time.
+
+The [CLI test scripts](crates/cli/tests/testdata/go_scripts/README.md)
+are separate from the archive counts.
+
+### Historical Benchmark Reference
+
+The following earlier measurements predate the current corpus and release
+candidate. See [README.md](README.md#performance) for current comparisons.
 
 **CLI 5-run median (`target/release/rscue export` vs `/go/bin/cue export --out json`):**
 
@@ -129,7 +173,7 @@ All conformance baselines compare against `/go/bin/cue` (`v0.18.0`) using fixtur
 
 ## 5. Release & Crates.io Publishing
 
-- [`.github/workflows/publish.yml`](.github/workflows/publish.yml) publishes the 8 workspace crates (`rscue-core`, `rscue-parser`, `rscue-stdlib`, `rscue-export`, `rscue-hir`, `rscue-loader`, `rscue-evaluator`, `rscue-cli`) in topological dependency order via `cargo publish --workspace --locked` (`rscue-conformance` has `publish = false`).
+- [`.github/workflows/publish.yml`](.github/workflows/publish.yml) publishes the 8 workspace crates (`rscue-core`, `rscue-parser`, `rscue-export`, `rscue-stdlib`, `rscue-hir`, `rscue-loader`, `rscue-evaluator`, `rscue-cli`) in topological dependency order via `cargo publish --workspace --locked` (`rscue-conformance` has `publish = false`).
 - **Triggers**:
   - `release: types: [published]`: tag `vX.Y.Z` must match `[workspace.package].version` in `Cargo.toml`.
   - `workflow_dispatch`: `dry_run: true` (default) runs `verify` (`cargo clippy`, `cargo test --workspace`, `cargo publish --workspace --dry-run --locked`) without uploading.
