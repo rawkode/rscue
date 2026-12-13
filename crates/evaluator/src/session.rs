@@ -863,11 +863,11 @@ fn selector_vertex(
         let fields = Arc::make_mut(st);
         // The synthetic declarations follow the package files, so normal
         // selections come off the end without rebuilding the field index.
-        if fields.fields.last().is_some_and(|slot| slot.label == label) {
+        if let Some(slot) = fields.fields.pop_if(|slot| slot.label == label) {
             if let Some(index) = &mut fields.field_index {
                 index.remove(&label);
             }
-            return (fields.fields.pop().unwrap().value, true);
+            return (slot.value, true);
         }
         if let Some(at) = fields.fields.iter().position(|slot| slot.label == label) {
             let slot = fields.fields.remove(at);
