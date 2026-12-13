@@ -87,6 +87,60 @@ vendored discovery only. This fallback cannot reproduce every Go build
 constraint. The converter reads declarations and tags and does not
 implement a full Go type checker.
 
+## Read configuration files and build variables
+
+In the same module, create a file with the embed directive before its
+package clause. Enable embedding in each source file that uses it.
+
+```sh
+mkdir -p config/regions
+printf '%s\n' '{"port":8080}' >config/regions/dev.json
+cat >build.cue <<'CUE'
+@extern(embed)
+
+package shop
+
+environment: string @tag(env)
+timestamp:   string @tag(time,var=now)
+configs:     _      @embed(glob="config/**/*.json")
+CUE
+rscue export -t env=dev -T build.cue
+rscue def -t env=dev -T build.cue
+```
+
+The exported `configs` object has a `config/regions/dev.json` field.
+A glob is relative to the source file and skips nested modules. Use
+`allowEmptyGlob` to accept an empty result. For one file, use
+`@embed(file="config/regions/dev.json")`. JSON, YAML, text, binary and
+JSON Lines inputs are supported. Recursive globs and JSON Lines are rscue
+extensions. `def` includes the embedded data in its output.
+
+`-t` supplies a build tag or an explicit field value. A typed tag such as
+`port: int @tag(port,type=int)` takes `-t port=8080`. An unused tag is an
+error. `-T` enables variables such as `now`, `rand`, `os`, `arch`, `cwd`,
+`username` and `hostname`. Each variable is read once per evaluation and
+shared across the selected package roots. Separate invocations can give
+different timestamps or random values.
+
+## Preserve references when combining data and schemas
+
+```sh
+cat >constraints.cue <<'CUE'
+package shop
+
+#Widget: {model: string, revision: 2}
+w: #Widget
+CUE
+printf '%s\n' '{"w":{"model":"radio"}}' >record.json
+rscue def constraints.cue record.json
+```
+
+The result includes `w: #Widget & {model: "radio"}`. The schema still
+supplies `revision`. An imported definition can similarly retain its import.
+Use `--inline-imports` for a self-contained definition. For a selected field
+with multiple contributions, `def` can emit its evaluated value to preserve
+all the constraints together.
+
 ## Run a workflow
 
 Only run `cmd` on trusted CUE code. Tasks can start programs, perform file
