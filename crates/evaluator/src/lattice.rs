@@ -2855,7 +2855,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         let mut incomplete = None;
         let composite = matches!(val, VertexValue::Struct(_) | VertexValue::List(_));
         let mut retained = SmallVec::<[Arc<dyn ValidatorConstraint>; 2]>::new();
-        for v in vs {
+        for (index, v) in vs.iter().enumerate() {
             use crate::schema_match::PendingValidator;
             let v = v.evaluator_constraint()
                 .and_then(|a| a.downcast_ref::<PendingValidator>())
@@ -2886,7 +2886,17 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
             };
             match result {
                 Err(e) if !e.kind.is_incomplete() => {
-                    return VertexValue::bottom(e.kind, e.message, span);
+                    let mut first = BottomPayload::new(e.kind, e.message, span);
+                    if index + 1 < vs.len() && e.kind == BottomKind::Conflict {
+                        additional_validator_errors(
+                            &mut first,
+                            val,
+                            vs[index + 1..].iter().map(|v| (v.as_ref(), span)),
+                            ctx.arena(),
+                            ctx.interner(),
+                        );
+                    }
+                    return VertexValue::Bottom(first);
                 }
                 Err(e) if composite => retained.push(Arc::new(PendingValidator {
                     constraint: Arc::clone(v),
@@ -3929,6 +3939,50 @@ pub(crate) fn diagnostic_rhs(rhs: &BoundRhs, arena: &EvalArena) -> String {
         BoundRhs::Bytes(_) => "bytes".to_owned(),
         BoundRhs::Vertex(id) => kind_label(&arena.vertex(*id).value).to_owned(),
     }
+}
+
+/// Once a value has failed a validator, inspect any independent, already
+/// evaluated constraints against the same value. Never force more unrelated
+/// fields or re-run the failing check just to obtain additional diagnostics.
+#[cold]
+pub(crate) fn additional_validator_errors<'a>(
+    first: &mut BottomPayload,
+    subject: &VertexValue,
+    rest: impl Iterator<Item = (&'a dyn ValidatorConstraint, Span)>,
+    arena: &EvalArena,
+    interner: &FxInterner,
+) {
+    use rscue_core::{ValueKind, ValueView};
+    if first.group().is_some_and(|g| g.disjunction) {
+        return;
+    }
+    let view = ArenaView::from_value(subject, arena, interner);
+    let mut causes = Vec::new();
+    for (validator, span) in rest {
+        // Evaluator-owned constraints need their own live graph. Only run
+        // standalone constraints that expect this kind of input.
+        if validator.evaluator_constraint().is_some()
+            || (validator.expected_kind() != ValueKind::Top
+                && validator.expected_kind() != view.kind())
+        {
+            continue;
+        }
+        if let Err(err) = validator.validate(&view)
+            && err.kind == BottomKind::Conflict
+        {
+            if causes.is_empty() {
+                if let Some(group) = first.group() {
+                    causes.extend_from_slice(&group.causes);
+                } else {
+                    causes.push(first.to_bottom_data());
+                }
+            }
+            if !causes.iter().any(|c| c.message == err.message) {
+                causes.push(rscue_core::BottomData::new(err.kind, err.message).with_span(span));
+            }
+        }
+    }
+    first.with_causes(false, causes);
 }
 
 /// Display concrete operands in errors without forcing lazy fields or references.

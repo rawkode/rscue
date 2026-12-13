@@ -271,8 +271,14 @@ fn collect_failure(path: &str, info: &BottomInfo<'_>, errors: &mut Vec<Diagnosti
                 .with_value_path(&scope),
         );
     }
+    let start = errors.len();
     for cause in &group.causes[..] {
         collect_failure(&scope, &cause.as_info(), errors);
+    }
+    // A choice has canonical message ordering. Independent failures
+    // on the same field retain the declaration order of the validators.
+    if group.disjunction {
+        errors[start..].sort_by(|a, b| a.message.cmp(&b.message));
     }
 }
 
@@ -307,7 +313,6 @@ impl CollectedValidation {
                         (a.code.as_deref() != Some(CHOICE_HEADER))
                             .cmp(&(b.code.as_deref() != Some(CHOICE_HEADER)))
                     })
-                    .then_with(|| a.message.cmp(&b.message))
             });
             if !all {
                 errors.dedup();

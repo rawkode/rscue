@@ -112,7 +112,20 @@ pub(super) fn conflict<R>(
         }
     }
     locations.retain(|s| !s.is_dummy());
-    locations.sort_unstable_by_key(|s| (bound && *s != err.span, s.file.raw(), s.start, s.end));
+    // A failed validator is defined at the call, even if the data
+    // occurred first. Retain the other operand as a secondary location.
+    let primary = if bound {
+        Some(err.span)
+    } else {
+        [lhs, rhs].into_iter().find_map(|(value, id)| {
+            if matches!(value, VertexValue::Validator(_)) {
+                operand_span(value, id, state)
+            } else {
+                None
+            }
+        })
+    };
+    locations.sort_unstable_by_key(|s| (primary.is_some_and(|p| *s != p), s.file.raw(), s.start, s.end));
     locations.dedup_by_key(|s| (s.file, s.start));
     if let Some((&first, rest)) = locations.split_first() {
         err.span = first;
@@ -257,4 +270,30 @@ pub(super) fn additional_conflicts<R>(
         causes.push(extra.to_bottom_data());
     }
     first.with_causes(false, causes);
+}
+
+#[cold]
+pub(super) fn remaining_validators<R>(
+    first: &mut BottomPayload,
+    subject: &VertexValue,
+    remaining: &[VertexId],
+    state: &EngineState<'_, R>,
+) {
+    let constraints = remaining
+        .iter()
+        .filter_map(|&id| {
+            let vertex = state.arena.vertex(id);
+            let VertexValue::Validator(items) = &vertex.value else {
+                return None;
+            };
+            Some(items.iter().map(move |v| (v.as_ref(), vertex.span)))
+        })
+        .flatten();
+    crate::lattice::additional_validator_errors(
+        first,
+        subject,
+        constraints,
+        &state.arena,
+        state.hir.interner(),
+    );
 }

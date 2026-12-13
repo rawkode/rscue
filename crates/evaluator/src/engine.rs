@@ -3608,6 +3608,22 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
         extra_vals.insert(0, struct_vid);
     }
 
+    // Keep independent list checks paired with their call sites. Folding
+    // them into one opaque constraint before the list loses the location
+    // of each failed check. Leave all other combinations in source order.
+    if extra_vals.len() > 2
+        && matches!(state.arena.vertex(extra_vals[0]).value, VertexValue::Validator(_))
+        && let Some(position) = extra_vals.iter().position(|&id| {
+            matches!(state.arena.vertex(id).value, VertexValue::List(_))
+        })
+        && extra_vals.iter().enumerate().all(|(i, &id)| {
+            i == position || matches!(&state.arena.vertex(id).value,
+                VertexValue::Validator(vs) if vs.iter().all(|v| v.evaluator_constraint().is_none() && v.expected_kind() == rscue_core::ValueKind::List))
+        })
+    {
+        extra_vals[..=position].rotate_right(1);
+    }
+
     let prev_eval_target = state.current_eval_vertex;
     state.current_eval_vertex = Some(id);
     let mut acc = VertexValue::Top;
@@ -3676,16 +3692,19 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
             if let VertexValue::Bottom(error) = &mut merged
                 && error.kind == BottomKind::Conflict
                 && index + 1 < extra_vals.len()
-                && acc.is_concrete_scalar()
-                && ev_val.is_concrete_scalar()
-                && error.group().is_none()
             {
-                diagnostics::additional_conflicts(
-                    error,
-                    (&acc, acc_vid),
-                    &extra_vals[index + 1..],
-                    state,
-                );
+                let remaining = &extra_vals[index + 1..];
+                if acc.is_concrete_scalar()
+                    && ev_val.is_concrete_scalar()
+                    && error.group().is_none()
+                {
+                    diagnostics::additional_conflicts(error, (&acc, acc_vid), remaining, state);
+                } else if let Some(subject) = match (&acc, &ev_val) {
+                    (VertexValue::Validator(_), value) | (value, VertexValue::Validator(_)) => Some(value),
+                    _ => None,
+                } {
+                    diagnostics::remaining_validators(error, subject, remaining, state);
+                }
             }
             acc = merged;
             acc_vid = None;

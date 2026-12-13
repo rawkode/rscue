@@ -2369,6 +2369,44 @@ f: x: "ok" @f()
 }
 
 #[test]
+fn vet_checks_nested_list_values_and_keeps_each_validator_location() {
+    let dir = FixtureDir::new("contains");
+    dir.write(
+        "file.cue",
+        r#"import "list"
+x: list.Contains([3,4])
+x: list.Contains([1,2])
+x: [[1,8]]
+y: [{id:1}] & list.Contains({id:2})
+good: [{id:1}] & list.Contains({id:1.0})
+"#,
+    );
+    let out = run_rscue(dir.path(), &["vet", "-c=false", "file.cue"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(
+        stderr.matches("does not satisfy list.Contains").count(),
+        3,
+        "{stderr}"
+    );
+    let mut prev = 0;
+    for part in [
+        "list.Contains([3,4])",
+        "file.cue:2:4",
+        "list.Contains([1,2])",
+        "file.cue:3:4",
+        "list.Contains({id:2})",
+    ] {
+        let pos = stderr
+            .find(part)
+            .unwrap_or_else(|| panic!("missing {part} in {stderr}"));
+        assert!(pos > prev, "{stderr}");
+        prev = pos;
+    }
+    assert!(!stderr.contains("good:"), "{stderr}");
+}
+
+#[test]
 fn unique_items_defers_open_duplicates_and_rechecks_after_refinement() {
     let dir = FixtureDir::new("unique-items");
     dir.write(
