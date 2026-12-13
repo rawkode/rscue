@@ -484,3 +484,17 @@ fn close_contributes_labels_without_permitting_additions() {
         assert!(evaluate(&format!("{source}\nout: #C & {{b: 1}}")).has_errors());
     }
 }
+
+#[test]
+fn lists_embedded_beside_definitions_materialize_lazy_elements() {
+    let schema = "#Row: {x: >0}\n#Rows: [...#Row]\n#Rows\n";
+    assert_eq!(
+        export(&format!("{schema}[{{x: 3}}, {{x: 5}}]")),
+        json!([{"x": 3}, {"x": 5}])
+    );
+    assert!(evaluate(&format!("{schema}[{{x: 0}}]")).has_errors());
+    assert_eq!(
+        export("#L: [...=~\"^x\" | string]\n#L\n[\"x\", \"y\"]"),
+        json!(["x", "y"])
+    );
+}

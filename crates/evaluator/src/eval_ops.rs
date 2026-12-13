@@ -4287,6 +4287,45 @@ fn has_optional_miss_recursive(val: &VertexValue, arena: &EvalArena) -> bool {
 // Deep Materialization (with Cycle & Structural Cycle Guard)
 // ============================================================================
 
+/// Hold only the child collections across recursive calls that mutate the
+/// arena. A list embedded alongside definitions lives inside a struct even
+/// though its elements are the public value of that struct.
+enum Materialize {
+    Struct(Arc<StructData>),
+    List(Arc<ListData>),
+    Default(Option<VertexId>),
+}
+
+impl Materialize {
+    fn from_value(value: &VertexValue) -> Self {
+        match value {
+            VertexValue::Struct(st) => Self::Struct(Arc::clone(st)),
+            VertexValue::List(list) => Self::List(Arc::clone(list)),
+            VertexValue::Disjunction(d) => Self::Default(d.default_vertex),
+            _ => unreachable!(),
+        }
+    }
+
+    fn children(&self) -> impl Iterator<Item = (VertexId, bool)> + '_ {
+        let (fields, elements, default) = match self {
+            Self::Struct(st) => {
+                let elements = match st.embedded_scalar.as_deref() {
+                    Some(VertexValue::List(list)) => list.elems.as_slice(),
+                    _ => &[],
+                };
+                (st.fields.as_slice(), elements, None)
+            }
+            Self::List(list) => (&[][..], list.elems.as_slice(), None),
+            Self::Default(id) => (&[][..], &[][..], *id),
+        };
+        fields
+            .iter()
+            .filter(|slot| slot.constraint != FieldConstraint::Optional)
+            .map(|slot| (slot.value, slot.label.is_regular()))
+            .chain(elements.iter().copied().chain(default).map(|id| (id, true)))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn materialize_vertex_with_policies<R, B, C, CD, DR>(
     id: VertexId,
@@ -4369,71 +4408,23 @@ pub(crate) fn materialize_vertex_with_policies<R, B, C, CD, DR>(
         return;
     }
 
-    let mut did_full = true;
-    enum MatFullItem {
-        Struct(Arc<StructData>),
-        List(Arc<ListData>),
-        Disj(Option<VertexId>),
-    }
-    let item = match &state.arena.vertex(id).value {
-        VertexValue::Struct(st) => MatFullItem::Struct(Arc::clone(st)),
-        VertexValue::List(list) => MatFullItem::List(Arc::clone(list)),
-        VertexValue::Disjunction(disj) => MatFullItem::Disj(disj.default_vertex),
-        _ => unreachable!(),
-    };
-    match item {
-        MatFullItem::Struct(st) => {
-            for slot in &st.fields {
-                if slot.constraint == FieldConstraint::Optional {
-                    continue;
-                }
-                materialize_vertex_with_policies(
-                    slot.value,
-                    depth + 1,
-                    state,
-                    unifier,
-                    bound_checker,
-                    closedness,
-                    cycle_detector,
-                    default_resolver,
-                );
-            }
-        }
-        MatFullItem::List(list) => {
-            for &elem in &list.elems {
-                materialize_vertex_with_policies(
-                    elem,
-                    depth + 1,
-                    state,
-                    unifier,
-                    bound_checker,
-                    closedness,
-                    cycle_detector,
-                    default_resolver,
-                );
-            }
-        }
-        MatFullItem::Disj(Some(dv)) => {
-            materialize_vertex_with_policies(
-                dv,
-                depth + 1,
-                state,
-                unifier,
-                bound_checker,
-                closedness,
-                cycle_detector,
-                default_resolver,
-            );
-        }
-        MatFullItem::Disj(None) => {}
-    }
-    if depth >= 1024 {
-        did_full = false;
+    let item = Materialize::from_value(&state.arena.vertex(id).value);
+    for (child, _) in item.children() {
+        materialize_vertex_with_policies(
+            child,
+            depth + 1,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
     }
 
     cycle_detector.exit_struct_path();
     if can_memo_mat
-        && did_full
+        && depth < 1024
         && state.speculative_hits == spec_before
         && state.transient_cycles.is_empty()
         && state.pending_cycle_checks.is_empty()
@@ -4565,67 +4556,27 @@ fn materialize_regular_for_disjunction_inner<R, B, C, CD, DR>(
     }
 
     let mut early_break = false;
-    enum MatRegItem {
-        Struct(Arc<StructData>),
-        List(Arc<ListData>),
-    }
-    let item = match &state.arena.vertex(id).value {
-        VertexValue::Struct(st) => MatRegItem::Struct(Arc::clone(st)),
-        VertexValue::List(list) => MatRegItem::List(Arc::clone(list)),
-        _ => unreachable!(),
-    };
-    match item {
-        MatRegItem::Struct(st) => {
-            for slot in &st.fields {
-                if slot.constraint == FieldConstraint::Optional
-                    || (!slot.label.is_regular()
-                        && state.arena.vertex(slot.value).conjuncts.len() < 2)
-                {
-                    continue;
-                }
-                materialize_regular_for_disjunction_inner(
-                    slot.value,
-                    depth + 1,
-                    state,
-                    unifier,
-                    bound_checker,
-                    closedness,
-                    cycle_detector,
-                    default_resolver,
-                );
-                if (state.arena.vertex(slot.value).mat_flags & crate::graph::MAT_NO_HARD_BOTTOM) == 0
-                    && crate::lattice::has_hard_bottom_recursive(
-                        &state.arena.vertex(slot.value).value,
-                        &state.arena,
-                    )
-                {
-                    early_break = true;
-                    break;
-                }
-            }
+    let item = Materialize::from_value(&state.arena.vertex(id).value);
+    for (child, regular) in item.children() {
+        if !regular && state.arena.vertex(child).conjuncts.len() < 2 {
+            continue;
         }
-        MatRegItem::List(list) => {
-            for &elem in &list.elems {
-                materialize_regular_for_disjunction_inner(
-                    elem,
-                    depth + 1,
-                    state,
-                    unifier,
-                    bound_checker,
-                    closedness,
-                    cycle_detector,
-                    default_resolver,
-                );
-                if (state.arena.vertex(elem).mat_flags & crate::graph::MAT_NO_HARD_BOTTOM) == 0
-                    && crate::lattice::has_hard_bottom_recursive(
-                        &state.arena.vertex(elem).value,
-                        &state.arena,
-                    )
-                {
-                    early_break = true;
-                    break;
-                }
-            }
+        materialize_regular_for_disjunction_inner(
+            child,
+            depth + 1,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
+        let vertex = state.arena.vertex(child);
+        if (vertex.mat_flags & crate::graph::MAT_NO_HARD_BOTTOM) == 0
+            && crate::lattice::has_hard_bottom_recursive(&vertex.value, &state.arena)
+        {
+            early_break = true;
+            break;
         }
     }
 
