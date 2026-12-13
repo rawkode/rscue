@@ -67,6 +67,14 @@ fn assert_failure_containing(output: &Output, message: &[u8]) {
 fn invalid_arguments_report_their_bytes_as_cue_does() {
     let cases: &[(&[&[u8]], &[u8])] = &[
         (
+            &[b"export", b"./\xff"],
+            b"cannot find package \"./\\xff\"\n",
+        ),
+        (
+            &[b"export", b"./\xff/..."],
+            b"cue: \"./\\xff/...\" matched no packages\n",
+        ),
+        (
             &[b"mod", b"edit", b"--source", b"\xff"],
             b"invalid argument \"\\xff\" for \"--source\" flag: unrecognized source kind \"\\xff\"\n",
         ),
@@ -151,8 +159,8 @@ fn invalid_arguments_keep_their_bytes_where_rscue_words_the_error_differently() 
         &rscue(dir.path(), &[b"export", b"-e", b"\"a\xff\""]),
         b"illegal UTF-8 encoding",
     );
-    // Paths keep their raw bytes.
-    assert_failure_containing(&rscue(dir.path(), &[b"export", b"./\xff"]), b"\xff");
+    // Unquoted file and working directory paths keep their raw bytes.
+    assert_failure_containing(&rscue(dir.path(), &[b"export", b"./\xff.cue"]), b"\xff.cue");
     assert_failure_containing(&rscue(dir.path(), &[b"-C", b"\xff", b"export"]), b"\xff");
 }
 
