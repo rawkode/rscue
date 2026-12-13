@@ -55,6 +55,31 @@ sources, so a stream containing many errors uses more memory. JSON, YAML
 and TOML inputs are decoded as whole files. Use `-c=false` when you intend
 to validate a partial instance and `-c` to report individual incomplete fields.
 
+### Check list membership and uniqueness
+
+Use a direct call to ask about the current values. For example,
+`list.UniqueItems([1, 1.0])` returns `false`. As a constraint,
+`list.UniqueItems()` can wait for more data when matching values can
+still change. Here the two records become distinct after adding a zone.
+
+```sh
+cat >items.cue <<'CUE'
+import "list"
+
+_pair: [{id: 1}, {id: 1}] & list.UniqueItems()
+items: _pair & [{zone: "west"}, {zone: "east"}]
+items: list.Contains({id: 1, zone: "east"})
+CUE
+rscue vet -c items.cue
+rscue export -e items items.cue
+```
+
+`list.UniqueItems` compares regular fields, ignoring their order.
+`list.Contains` also compares definitions and hidden fields. Both skip
+optional fields. Distinct `list.Contains` constraints on a field report
+each missing value. Use `list.MatchN(>0, {id: 1})` to match a partial schema
+when the full record is unknown.
+
 ### Validate encoded strings
 
 The JSON and YAML validators use the original CUE constraints, including

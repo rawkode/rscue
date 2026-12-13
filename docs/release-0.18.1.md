@@ -19,6 +19,10 @@ workspace crates at the same version when migrating. See the checklist below.
   reuse one compiled schema across independent JSONL records.
   [JSON and YAML validators](cli.md#validate-encoded-strings) check the
   original constraints and report independent conflicts in one document.
+  [List validation](cli.md#check-list-membership-and-uniqueness) compares
+  nested values and reports independent `list.Contains` failures in source
+  order. `list.UniqueItems` indexes concrete values and rechecks provisional
+  duplicates when more data arrives.
 - Use `fmt`, `def`, `trim`, `fix`, `import` and `get go` for source maintenance.
   Review diffs before committing changes, especially after a language upgrade.
   `trim` compares results with the current defaults and build settings.
@@ -107,7 +111,9 @@ overwrites. Use `-f` with `eval` or `export` when replacing existing output.
    annotated values and struct diagnostics), `ArenaView` (shared validators and bottom details)
    and `CloseMode` (including `CloseCall` for a single application of `close`).
    `CloseMode::PostfixOpened` and `StructData` preserve the strength of
-   a spread with `CloseStrength`. AST and HIR list and slice nodes carry
+   a spread with `CloseStrength`. `ListData` records `closed_by_definition`.
+   List and struct variants of `ArenaView` and `EvalNode` also retain
+   closure information. AST and HIR list and slice nodes carry
    `open_by_default`. HIR references and universe symbols also cover
    `self`, `matchN`, `matchIf`, `__closeAll` and `__reclose`.
    `ValueView::struct_attrs` also exposes declaration attributes on
@@ -118,6 +124,11 @@ overwrites. Use `-f` with `eval` or `export` when replacing existing output.
    guard or a computed label is unresolved. The default implementation of
    `struct_has_pending_fields` derives its answer from that method. Known
    fields remain selectable while data export waits for a complete field set.
+   To distinguish an explicit close from a fixed list length, implement
+   `ValueView::has_close_constraint`. Custom validators can implement
+   `ValidatorConstraint::predicate` for direct calls. Its default delegates
+   to `validate`. Custom unifiers can use
+   `UnifyHelper::materialize_for_validation` to include private fields.
 7. Module source kinds are represented by `SourceKind`. Use `as_str()` at
    text boundaries. Use `rscue_loader::semver::is_valid` for version checks.
    The `memory-registry` feature enables the reusable local registry. The
