@@ -85,6 +85,19 @@ impl PendingKeys {
                     concrete: Some(label),
                     ..
                 } => {
+                    // Go v0.18 misses a selector that reads a sibling key
+                    // already installed in this pass. A later pass (e.g.
+                    // reversed declarations) sees the complete field set.
+                    if state.go_cue_018_compat
+                        && i >= start
+                        && matches!(state.hir.expr(field.key_expr), HirExpr::Selector { .. })
+                        && let VertexValue::Struct(data) = &state.arena.vertex(target).value
+                        && data.dynamic_fields[start..i]
+                            .iter()
+                            .any(|d| d.resolved_vertex == Some(key))
+                    {
+                        continue;
+                    }
                     install_resolved_dynamic_field(target, i, label.clone(), field, parents, state);
                     progress = true;
                     continue;

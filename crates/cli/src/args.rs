@@ -956,6 +956,9 @@ impl EvalArgs {
 /// Arguments for `rscue export`.
 #[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
 pub struct ExportArgs {
+    /// Reproduce Go CUE v0.18.0 export quirks, including omitted dynamic fields.
+    #[arg(long = "go-cue-0-18-compat")]
+    pub go_cue_018_compat: bool,
     #[command(flatten)]
     pub placement: PlacementArgs,
     /// Fallback language version for files outside modules.

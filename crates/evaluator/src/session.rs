@@ -83,6 +83,8 @@ type CompiledPkg = (usize, PkgId, rscue_hir::HirPackageId, bool);
 /// Configuration controlling package loading, tags, `-e` expression selection, and semantics.
 #[derive(Clone, Debug, Default)]
 pub struct EvalOptions {
+    /// Emulate Go CUE v0.18.0 dynamic key and JSON cycle behavior for export.
+    pub go_cue_018_compat: bool,
     /// CLI `-t` tags (`key=val` or bare `key`).
     pub tags: Vec<TagBinding>,
     /// Enable `-T` system tag variable injection (`@tag(..., var=os|arch|cwd|...)`).
@@ -741,6 +743,7 @@ impl CueEvaluator {
 
             engine.state.sources = Some(&source_map);
             engine.state.prepared_tags = Some(&tags);
+            engine.state.go_cue_018_compat = options.go_cue_018_compat;
             register_packages(&mut engine, self.stdlib, loaded, &compiled_pkgs);
 
             let all_diags = diags.into_diagnostics();
@@ -909,6 +912,7 @@ impl CueEvaluator {
             };
             engine.state.sources = Some(inputs.sources);
             engine.state.prepared_tags = Some(inputs.tags);
+            engine.state.go_cue_018_compat = options.go_cue_018_compat;
             let mut memo: FxHashMap<_, Arc<EvalNode>> = FxHashMap::default();
             loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
@@ -1116,6 +1120,7 @@ fn preevaluate_shared_deps(
                 );
                 base_engine.state.sources = Some(inputs.sources);
                 base_engine.state.prepared_tags = Some(inputs.tags);
+                base_engine.state.go_cue_018_compat = options.go_cue_018_compat;
                 register_packages_with_targets(
                     &mut base_engine,
                     loaded,

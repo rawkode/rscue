@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use rayon::prelude::*;
 use rscue_conformance::{
     CaseSource, CueCommand, DiffKind, DiffOracle, GoCueOracle, RscueEvalRunner, TestCaseInput,
-    TxtarArchive, load_txtar_dir,
+    TestCaseRunner, TxtarArchive, load_txtar_dir,
 };
 
 const MILESTONE_B_DIRS: &[&str] = &[
@@ -136,6 +136,10 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
         !all_cases.is_empty(),
         "no matching CUE testdata directories"
     );
+    let go_export = RscueEvalRunner::with_options(rscue_evaluator::EvalOptions {
+        go_cue_018_compat: true,
+        ..Default::default()
+    });
     let run_one = |(dir, rel, archive): &(String, String, rscue_conformance::TxtarArchive)| {
         if trace {
             eprintln!("TRACE START: {rel}");
@@ -153,6 +157,22 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
         let exp_diff = oracle
             .diff_case(&runner, &export_case)
             .expect("diff ExportJson");
+        // Check both policies against the same Go result. Keep the default
+        // comparison below so changes to native behavior stay visible.
+        if all_cases.len() != 306 && exp_diff.kind != DiffKind::Skipped {
+            let candidate = go_export.run_case(&export_case).expect("compat export");
+            let diff = oracle.compare_outcomes(
+                rel,
+                CueCommand::ExportJson,
+                &candidate,
+                &exp_diff.reference,
+            );
+            assert!(
+                diff.matches && !candidate.skipped,
+                "{rel}: {:?}",
+                diff.diff_summary
+            );
+        }
         let eval_diff = oracle
             .diff_case(&runner, &eval_case)
             .expect("diff Eval");

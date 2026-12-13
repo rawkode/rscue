@@ -121,6 +121,7 @@ with more than one source.
 | --- | ---: |
 | `eval` exit status | 492/492 |
 | `export` exit status and JSON | 490/492 |
+| `export --go-cue-0-18-compat` exit status and JSON | 492/492 |
 | Compile-only status versus Go `eval` on the compile subset | 10/13 |
 
 Two upstream cases marked `@test(eq:todo)` have separate regression tests.

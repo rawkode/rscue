@@ -633,3 +633,34 @@ fn long_list_conjunctions_keep_each_element_and_check_late_conflicts() {
     source.push_str(" & [1, 3]");
     assert!(evaluate(&source).has_errors());
 }
+
+#[test]
+fn go_018_export_compatibility_is_sensitive_to_key_order_and_json_inputs() {
+    let options = EvalOptions {
+        go_cue_018_compat: true,
+        ..EvalOptions::default().with_language_version("v0.18.0")
+    };
+    let evaluate = |src| CueEvaluator::new().eval_source(src, &options).unwrap();
+    let source = r##"import j "encoding/json"
+        forward: x: {(a): "name", (x.key): 1, a: "key"}
+        reverse: x: {(x.key): 1, (a): "name", a: "key"}
+        scalar: {obj: 5, s: j.Marshal(obj), obj: j.Unmarshal(s)}
+        fixed: {obj: a: 5, s: j.Marshal(obj), obj: j.Unmarshal(s), s: #"{"a":5}"#}
+        independent: {obj: a: 5, s: j.Marshal(obj), other: j.Unmarshal(s)}
+    "##;
+    let result = evaluate(source);
+    let value: Value = serde_json::from_str(&export_json(&result.value).unwrap()).unwrap();
+    assert_eq!(value["forward"]["x"], json!({"a":"key", "key":"name"}));
+    assert_eq!(value["reverse"]["x"]["name"], 1);
+    assert_eq!(value["scalar"]["s"], "5");
+    assert_eq!(value["fixed"]["obj"]["a"], 5);
+    assert_eq!(value["independent"]["other"]["a"], 5);
+    let cycle = evaluate(
+        r#"import j "encoding/json"
+        obj: a: 5
+        s: j.Marshal(obj)
+        obj: j.Unmarshal(s)
+    "#,
+    );
+    assert!(export_json(&cycle.value).is_err());
+}

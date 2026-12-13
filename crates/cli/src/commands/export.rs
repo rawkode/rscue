@@ -48,6 +48,7 @@ impl CliCommand for ExportCommand {
         let (encoding, protobuf) = encoding.data_encoding();
         let format = ExportFormat::from(encoding);
         let eval_options = EvalOptions {
+            go_cue_018_compat: self.args.go_cue_018_compat,
             check_unused: true,
             fallback_language_version: Some(super::sources::fallback_version(
                 self.args.language_version.as_deref(),

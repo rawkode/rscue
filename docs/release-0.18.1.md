@@ -76,8 +76,9 @@ overwrites. Use `-f` with `eval` or `export` when replacing existing output.
 
 1. Update the Rust toolchain and all direct `rscue-*` dependencies together.
    Keep a known working lockfile until the upgrade builds and tests. Check
-   the resolved versions with `cargo tree`. Cargo can select a stable
-   `0.18.1` for an older `^0.18.0` requirement during a partial update.
+   the resolved versions with `cargo tree`. Pin direct dependencies to
+   `=0.18.1-rc.1` to opt in. Stable `^0.18.0` consumers stay on the
+   stable line when both versions are available.
    In a local check, five published 0.18.0 crates failed to compile with
    the new libraries. The CLI matched the older `ExportFormat` variants.
    The evaluator, export, HIR and standard library crates also relied on
@@ -161,6 +162,14 @@ distinguish export comparisons from exit status and compile-only checks.
 Two upstream archives marked `@test(eq:todo)` have known export differences.
 In `definitions/dynamic`, rscue keeps `chained.foo`. In `cycle/issue2627`,
 rscue resolves the JSON value that Go CUE reports as incomplete.
+
+For comparisons that require Go CUE v0.18.0 behavior, run
+`rscue export --go-cue-0-18-compat .` or set
+`EvalOptions::go_cue_018_compat` to `true`. The option can omit a computed
+field when its label selects another computed key installed earlier in the
+same pass. It also reports an incomplete value for an object decoded from
+a separate field whose only source is a JSON encoding of that object.
+Leave this option off to retain the computed field and resolve the cycle.
 
 For compatibility with existing rscue data validation, a reference can
 resolve to a field supplied only by an anonymous input. For example,

@@ -2157,6 +2157,64 @@ where
     state.arena.alloc_val(result, span)
 }
 
+// Go CUE v0.18 cannot close a two-field JSON cycle when the only
+// source of the encoded string is the object being decoded. Check the
+// actual binding so independent round trips and shadowed names still work.
+fn json_object_feedback<R>(input: VertexId, call: Span, state: &EngineState<'_, R>) -> bool {
+    let hir = &state.hir;
+    let [source] = state.arena.vertex(input).conjuncts.as_slice() else {
+        return false;
+    };
+    let ConjunctSource::Expr(expr) = source.source else {
+        return false;
+    };
+    let HirExpr::Call { func, args, .. } = *hir.expr(expr) else {
+        return false;
+    };
+    let HirExpr::Selector { base, label, .. } = *hir.expr(func) else {
+        return false;
+    };
+    let HirExpr::Ref {
+        reference: ResolvedRef::Import { import_id },
+        ..
+    } = *hir.expr(base)
+    else {
+        return false;
+    };
+    if hir.str(hir.import_by_raw(import_id).import_path) != "encoding/json"
+        || hir.interner().resolve(label) != "Marshal"
+    {
+        return false;
+    }
+    let &[arg] = hir.expr_list(args) else {
+        return false;
+    };
+    let HirExpr::Ref {
+        reference: ResolvedRef::Field { depth, label },
+        ..
+    } = *hir.expr(arg)
+    else {
+        return false;
+    };
+    let Some(parent) =
+        walk_env_depth(source.env, depth, &state.arena).and_then(|env| state.arena.env(env).vertex)
+    else {
+        return false;
+    };
+    let VertexValue::Struct(fields) = &state.arena.vertex(parent).value else {
+        return false;
+    };
+    let Some(field) = fields.get_field(label) else {
+        return false;
+    };
+    let object = state.arena.vertex(field.value);
+    matches!(operand_value(input, &state.arena), VertexValue::String { concrete: Some(json), .. } if json.starts_with('{'))
+        && object
+            .conjuncts
+            .iter()
+            .any(|c| matches!(c.source, ConjunctSource::Expr(id) if hir.expr(id).span() == call))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn eval_call<R, B, C, CD, DR>(
     func: HirExprId,
@@ -2236,6 +2294,20 @@ where
         ),
         VertexValue::Builtin(BuiltinTarget::StdlibFn(builtin)) => {
             let qname = builtin.name();
+            if state.go_cue_018_compat
+                && qname == "encoding/json.Unmarshal"
+                && let [input] = arg_vids.as_slice()
+                && json_object_feedback(*input, span, state)
+            {
+                return state.arena.alloc_val(
+                    VertexValue::bottom(
+                        BottomKind::Incomplete,
+                        "non-concrete value in encoding/json.Unmarshal",
+                        span,
+                    ),
+                    span,
+                );
+            }
             if builtin.mode() == BuiltinMode::Validator
                 && matches!(arg_vids.len(), 1 | 2)
                 && let Some(mode) = crate::engine::document::Mode::for_builtin(qname)
