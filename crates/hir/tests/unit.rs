@@ -1270,3 +1270,35 @@ fn detecting_unused_bindings_is_optional_and_lexically_scoped() {
         ["imported and not used: \"strings\" as unused", "unreferenced alias or let clause X"]
     );
 }
+
+#[test]
+fn field_attributes_share_unchanged_lists_and_deduplicate_raw_text() {
+    let (pkg, hir, diags) = compile_single(
+        r#"
+        one: 1 @tag(a) @tag(b)
+        two: 2 @tag(a) @tag(a) @tag(c)
+        two: 2 @tag(a) @tag(b)
+        many: 3 @tag(a) @tag(b) @tag(c) @tag(d) @tag(e) @tag(b)
+        "#,
+    );
+    assert!(!diags.has_errors(), "{:?}", diags.diagnostics());
+    let field = |name| find_field(&hir, hir.package(pkg).root_struct, name, LabelKind::Regular);
+    let names = |name| {
+        hir.attr_list(field(name).attrs)
+            .iter()
+            .map(|&id| hir.str(hir.attr(id).raw))
+            .collect::<Vec<_>>()
+    };
+    let one = field("one");
+    assert_eq!(one.attrs, hir.field_conjunct(one.conjuncts.start).attrs);
+    assert_eq!(names("one"), ["@tag(a)", "@tag(b)"]);
+    assert_eq!(names("two"), ["@tag(a)", "@tag(c)", "@tag(b)"]);
+    assert_eq!(
+        names("many"),
+        ["@tag(a)", "@tag(b)", "@tag(c)", "@tag(d)", "@tag(e)"]
+    );
+    let two = field("two");
+    let parts = hir.field_conjuncts(two.conjuncts);
+    assert_eq!(parts[0].attrs.len(), 3);
+    assert_eq!(parts[1].attrs.len(), 2);
+}

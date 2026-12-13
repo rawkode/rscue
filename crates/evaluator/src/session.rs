@@ -506,7 +506,7 @@ impl CueEvaluator {
 
 
         // Compile all loaded packages into one shared HirArena with distinct PkgIds
-        let mut hir = HirArena::new();
+        let mut hir = HirArena::for_syntax(parsed_files_by_id.values().map(|(_, arena)| arena));
         let mut compiled_pkgs = Vec::with_capacity(loaded.packages.len());
 
         for (idx, (lpkg, allow_siblings)) in loaded.packages.iter().zip(legacy).enumerate() {

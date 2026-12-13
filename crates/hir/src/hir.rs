@@ -1067,6 +1067,31 @@ impl HirArena {
         Self::default()
     }
 
+    /// Size the main HIR tables using the parsed inputs. Large literal
+    /// strings and comments can dominate source length without contributing
+    /// expressions, so avoid estimating the number of nodes from file sizes.
+    pub fn for_syntax<'a>(arenas: impl IntoIterator<Item = &'a rscue_parser::AstArena>) -> Self {
+        let (mut exprs, mut fields, mut decls, mut strings) = (0, 0, 0, 0);
+        for ast in arenas {
+            exprs += ast.expr_count();
+            fields += ast.field_count();
+            decls += ast.decl_count();
+            strings += ast.interner().str_count();
+        }
+        Self {
+            data: Arc::new(HirArenaData {
+                exprs: VecArena::with_capacity(exprs),
+                fields: VecArena::with_capacity(fields),
+                field_conjuncts: VecArena::with_capacity(fields),
+                field_items: VecArena::with_capacity(fields),
+                decls: VecArena::with_capacity(decls),
+                decl_items: VecArena::with_capacity(decls),
+                ..HirArenaData::default()
+            }),
+            interner: FxInterner::with_capacity(strings.max(16)),
+        }
+    }
+
     /// Creates a [`HirArena`] pre-sized for approximately `src_bytes` of CUE source.
     pub fn with_capacity_hint(src_bytes: usize) -> Self {
         let est = (src_bytes / 16).max(16);

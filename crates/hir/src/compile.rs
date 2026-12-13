@@ -4,6 +4,8 @@
 
 mod bindings;
 
+use std::collections::hash_map::Entry;
+
 use bindings::{Bindings, Name};
 use rscue_core::num::check_cue_decimal_range;
 use rscue_core::{
@@ -212,13 +214,46 @@ struct LowerCtx<'a> {
     in_pattern_label: bool,
 }
 
+// A conjunct already owns a range of attributes. Reuse that range unless
+// multiple declarations or repeated attributes require a deduplicated view.
+fn merged_field_attrs(
+    conjuncts: &[HirFieldConjunct],
+    hir: &mut HirArena,
+) -> IdxRange<HirAttrItemId> {
+    let mut ranges = conjuncts.iter().map(|c| c.attrs).filter(|a| !a.is_empty());
+    let Some(first) = ranges.next() else {
+        return IdxRange::empty();
+    };
+    let initial = hir.attr_list(first);
+    // Compare small attribute lists inline. Bound this scan for
+    // generated inputs with unusually long attribute lists.
+    if initial.len() <= 4
+        && ranges.clone().next().is_none()
+        && initial.iter().enumerate().all(|(i, &id)| {
+            initial[..i]
+                .iter()
+                .all(|&other| hir.attr(other).raw != hir.attr(id).raw)
+        })
+    {
+        return first;
+    }
+    let mut seen = FxHashSet::default();
+    let mut attrs = SmallVec::<[HirAttrId; 4]>::new();
+    for range in std::iter::once(first).chain(ranges) {
+        for &id in hir.attr_list(range) {
+            if seen.insert(hir.attr(id).raw) {
+                attrs.push(id);
+            }
+        }
+    }
+    hir.alloc_attr_list(attrs)
+}
+
 struct PendingField {
     label: LabelId,
     binds_in_scope: bool,
     constraint: ast::FieldConstraint,
     conjuncts: SmallVec<[HirFieldConjunct; 2]>,
-    attrs: SmallVec<[HirAttrId; 4]>,
-    attr_raw_seen: FxHashSet<StrId>,
     span: Span,
 }
 
@@ -288,30 +323,42 @@ impl StructAccumulator {
         }
     }
 
+    fn reserve(&mut self, decls: usize, fields: usize) {
+        self.decls.reserve(decls);
+        // Small structs often contain only a comprehension or an
+        // embedding. Leave their field index lazy.
+        if fields >= 16 {
+            self.field_map.reserve(fields);
+            self.fields.reserve(fields);
+        }
+    }
+
     fn ensure_field(
         &mut self,
         label: LabelId,
         binds_in_scope: bool,
         span: Span,
     ) -> usize {
-        if let Some(&idx) = self.field_map.get(&label) {
-            let entry = &mut self.fields[idx];
-            entry.binds_in_scope |= binds_in_scope;
-            entry.span = entry.span.merge(span);
-            idx
-        } else {
-            let idx = self.fields.len();
-            self.field_map.insert(label, idx);
-            self.fields.push(PendingField {
-                label,
-                binds_in_scope,
-                constraint: ast::FieldConstraint::None,
-                conjuncts: SmallVec::new(),
-                attrs: SmallVec::new(),
-                attr_raw_seen: FxHashSet::default(),
-                span,
-            });
-            idx
+        match self.field_map.entry(label) {
+            Entry::Occupied(entry) => {
+                let idx = *entry.get();
+                let field = &mut self.fields[idx];
+                field.binds_in_scope |= binds_in_scope;
+                field.span = field.span.merge(span);
+                idx
+            }
+            Entry::Vacant(entry) => {
+                let idx = self.fields.len();
+                entry.insert(idx);
+                self.fields.push(PendingField {
+                    label,
+                    binds_in_scope,
+                    constraint: ast::FieldConstraint::None,
+                    conjuncts: SmallVec::new(),
+                    span,
+                });
+                idx
+            }
         }
     }
 
@@ -319,9 +366,6 @@ impl StructAccumulator {
         &mut self,
         field_slot: usize,
         conjunct: HirFieldConjunct,
-        attr_ids: &[HirAttrId],
-        module: Option<HirModuleId>,
-        hir: &HirArena,
     ) {
         let pf = &mut self.fields[field_slot];
         if pf.conjuncts.is_empty() {
@@ -330,12 +374,7 @@ impl StructAccumulator {
             pf.constraint = combine_constraints(pf.constraint, conjunct.constraint);
         }
         pf.span = pf.span.merge(conjunct.span);
-        for &aid in attr_ids {
-            let raw = hir.attr(aid).raw;
-            if pf.attr_raw_seen.insert(raw) {
-                pf.attrs.push(aid);
-            }
-        }
+        let module = conjunct.module;
         let conjunct_idx = pf.conjuncts.len();
         pf.conjuncts.push(conjunct);
         self.decls.push(PendingDecl::Field {
@@ -360,8 +399,8 @@ impl StructAccumulator {
     ) -> HirStructId {
         let mut field_ids = Vec::with_capacity(self.fields.len());
         for pf in self.fields {
+            let attrs = merged_field_attrs(&pf.conjuncts, hir);
             let conjuncts = hir.alloc_field_conjuncts(pf.conjuncts);
-            let attrs = hir.alloc_attr_list(pf.attrs);
             let fid = hir.alloc_field(HirField {
                 label: pf.label,
                 binds_in_scope: pf.binds_in_scope,
@@ -462,7 +501,6 @@ struct FieldHead<'a> {
     leaf_value: ast::ExprId,
     leaf_attrs: IdxRange<ast::AttrItemId>,
     head_attrs_range: IdxRange<HirAttrItemId>,
-    head_attrs_slice: &'a [HirAttrId],
     full_span: Span,
     field_aliases: PredeclaredFieldAliases,
 }
@@ -494,6 +532,14 @@ impl<R: ScopeResolver> Compiler for CueCompiler<R> {
         let mut package_name: Option<StrId> = None;
         let mut pkg_span = Span::dummy();
         let mut root_acc = StructAccumulator::new(false);
+        let decls = files.iter().map(|pf| pf.file.decls.len()).sum();
+        // Shared labels in separate files may refer to the same fields.
+        let fields = files
+            .iter()
+            .map(|pf| pf.file.decls.len().min(pf.ast.interner().str_count()))
+            .max()
+            .unwrap_or(0);
+        root_acc.reserve(decls, fields);
 
         // Pass 1: Determine package name & register all package-scoped top-level fields across all files.
         for pf in files {
@@ -533,7 +579,7 @@ impl<R: ScopeResolver> Compiler for CueCompiler<R> {
                                     let binds = !matches!(name_str, "null" | "true" | "false");
                                     root_acc.ensure_field(label, binds, ident.span);
                                     if binds {
-                                        let name_hir = hir.intern_str(name_str);
+                                        let name_hir = hir.interner().label_str_id(label);
                                         self.resolver
                                             .declare_package_field(name_hir, label, ident.span);
                                     }
@@ -956,6 +1002,10 @@ impl<R: ScopeResolver> CueCompiler<R> {
 
         let mut acc = StructAccumulator::new(st.closed_hash);
         let decl_ids = ctx.ast.decl_list(st.decls);
+        acc.reserve(
+            decl_ids.len(),
+            decl_ids.len().min(ctx.ast.interner().str_count()),
+        );
 
         // Pass 1a: Register concrete field labels in this struct scope.
         for &decl_id in decl_ids {
@@ -975,7 +1025,7 @@ impl<R: ScopeResolver> CueCompiler<R> {
                             } else {
                                 let binds = !matches!(name_str, "null" | "true" | "false");
                                 if binds {
-                                    let name_hir = hir.intern_str(name_str);
+                                    let name_hir = hir.interner().label_str_id(label);
                                     self.resolver.declare_field(
                                         name_hir,
                                         label,
@@ -1073,7 +1123,11 @@ impl<R: ScopeResolver> CueCompiler<R> {
                         field_attrs.push(lower_attr(aid, AttrTarget::Field, ctx.ast, hir));
                     }
                 }
-                let attrs_range = hir.alloc_attr_list(field_attrs.iter().copied());
+                let attrs_range = if field_attrs.is_empty() {
+                    IdxRange::empty()
+                } else {
+                    hir.alloc_attr_list(field_attrs)
+                };
 
                 self.lower_field_head(
                     FieldHead {
@@ -1082,7 +1136,6 @@ impl<R: ScopeResolver> CueCompiler<R> {
                         leaf_value: field.value,
                         leaf_attrs: field.attrs,
                         head_attrs_range: attrs_range,
-                        head_attrs_slice: &field_attrs,
                         full_span: field.span,
                         field_aliases,
                     },
@@ -1420,9 +1473,6 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 module: ctx.module_id,
                 span,
             },
-            head.head_attrs_slice,
-            ctx.module_id,
-            hir,
         );
     }
 
@@ -1529,7 +1579,7 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 let label = intern_field_ident_label(name_str, ctx.pkg_id, hir.interner_mut());
                 let binds = !matches!(name_str, "null" | "true" | "false");
                 if binds {
-                    let name_hir = hir.intern_str(name_str);
+                    let name_hir = hir.interner().label_str_id(label);
                     self.resolver
                         .declare_field(name_hir, label, ident.span, hir.interner(), diags);
                 }
@@ -1555,7 +1605,11 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 leaf_attr_ids.push(lower_attr(aid, AttrTarget::Field, ctx.ast, hir));
             }
         }
-        let attrs_range = hir.alloc_attr_list(leaf_attr_ids.iter().copied());
+        let attrs_range = if leaf_attr_ids.is_empty() {
+            IdxRange::empty()
+        } else {
+            hir.alloc_attr_list(leaf_attr_ids)
+        };
 
         self.lower_field_head(
             FieldHead {
@@ -1564,7 +1618,6 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 leaf_value,
                 leaf_attrs,
                 head_attrs_range: attrs_range,
-                head_attrs_slice: &leaf_attr_ids,
                 full_span: chain_span,
                 field_aliases: aliases,
             },
