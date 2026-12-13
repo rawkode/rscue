@@ -289,15 +289,30 @@ fn align(lines: &mut [Line], comments: bool) {
         let mut width = lines[start].text[..pos].chars().count();
         let mut end = start + 1;
         while let Some(line) = lines.get(end) {
-            let Some((pos, n)) = cell(line) else { break };
-            if line.blank_before || line.indent != lines[start].indent || n != count {
+            if line.blank_before || line.indent != lines[start].indent {
+                break;
+            }
+            let Some((pos, n)) = cell(line) else {
+                if comments && line.value.is_some() {
+                    end += 1;
+                    continue;
+                }
+                break;
+            };
+            if n != count
+                || comments
+                    && line.text[pos..].starts_with(" @")
+                        != lines[start].text[cell(&lines[start]).unwrap().0..].starts_with(" @")
+            {
                 break;
             }
             width = width.max(line.text[..pos].chars().count());
             end += 1;
         }
         for line in &mut lines[start..end] {
-            let (pos, _) = cell(line).unwrap();
+            let Some((pos, _)) = cell(line) else {
+                continue;
+            };
             let extra = width - line.text[..pos].chars().count();
             if extra > 0 {
                 line.text.insert_str(pos, &" ".repeat(extra));

@@ -151,13 +151,11 @@ fn merge(shape: &mut Value, other: Value) {
     if shape == &other {
         return;
     }
-    if let (Some(a), Value::Object(b)) = (shape.as_object_mut(), &other) {
-        if b.iter()
-            .all(|(key, value)| a.get(key).is_none_or(|old| old == value))
-        {
-            a.extend(b.clone());
-            return;
-        }
+    if let (Some(a), Value::Object(b)) = (shape.as_object_mut(), &other)
+        && b.iter().all(|(key, value)| a.get(key).is_none_or(|old| old == value))
+    {
+        a.extend(b.clone());
+        return;
     }
     *shape = json!({"allOf":[shape.take(),other]});
 }
