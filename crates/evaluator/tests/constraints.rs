@@ -1511,3 +1511,88 @@ fn referencing_an_explicit_conjunction_keeps_both_field_orders() {
     assert_eq!(data["direct"], "a: foo\nz: bar\n");
     assert_eq!(data["alias"], data["direct"]);
 }
+
+#[test]
+fn nested_refinements_cannot_extend_an_independently_closed_base() {
+    for declaration in [
+        "#D: #Base & {p?: {b?: int}}",
+        "#D: {p?: {b?: int}} & #Base",
+        "#D: #Base\n#D: {p?: {b?: int}}",
+    ] {
+        let src = format!("#Base: {{p?: {{a?: int}}}}\n{declaration}\nx: #D & ");
+        assert_eq!(
+            export(&format!("{src}{{p: {{a: 1}}}}"))["x"],
+            json!({"p": {"a": 1}})
+        );
+        assert!(
+            evaluate(&format!("{src}{{p: {{b: 2}}}}")).has_errors(),
+            "{src}"
+        );
+    }
+    let src = "#Base: {p?: {a?: int}}\n#Other: {p?: {b?: int}}\nx: #Base & #Other";
+    assert_eq!(
+        export(&format!("{src} & {{p: {{}}}}"))["x"],
+        json!({"p": {}})
+    );
+    for field in ["a", "b"] {
+        assert!(evaluate(&format!("{src} & {{p: {{{field}: 1}}}}")).has_errors());
+    }
+}
+
+#[test]
+fn references_to_ordinary_structs_contribute_to_one_closed_definition() {
+    for declaration in [
+        "_base: {a?: int}\n#D: _base & {b?: int}",
+        "let Base = {a?: int}\n#D: Base & {b?: int}",
+        "_data: cfg: {a?: int}\n#D: _data.cfg & {b?: int}",
+        "_base: {a?: int}\n#D: _base\n#D: {b?: int}",
+    ] {
+        let src = format!("{declaration}\nx: #D & ");
+        assert_eq!(
+            export(&format!("{src}{{a: 1, b: 2}}"))["x"],
+            json!({"a": 1, "b": 2})
+        );
+        for invalid in [r#"{a: "s"}"#, "{z: 1}"] {
+            assert!(
+                evaluate(&format!("{src}{invalid}")).has_errors(),
+                "{src}{invalid}"
+            );
+        }
+    }
+    let aliases = "#Base: {a?: int}\nlet B = #Base\nlet C = B\n#D: C & {b?: int}";
+    assert!(evaluate(&format!("{aliases}\nx: #D & {{b: 1}}")).has_errors());
+}
+
+#[test]
+fn a_spread_and_an_open_child_obey_the_enclosing_definition() {
+    let spread = "#Base: {p?: {a?: int}}\n#D: #Base... & {p?: {b?: int}}\nx: #D";
+    assert_eq!(
+        export(&format!("{spread} & {{p: {{a: 1, b: 2}}}}"))["x"]["p"],
+        json!({"a": 1, "b": 2})
+    );
+    assert!(evaluate(&format!("{spread} & {{p: {{z: 1}}}}")).has_errors());
+    assert_eq!(
+        export("_base: {p?: {a?: int, ...}}\n#D: _base & {p?: {b?: int}}\nx: #D & {p: {z: 1}}")["x"],
+        json!({"p": {"z": 1}})
+    );
+}
+
+#[test]
+fn repeated_definitions_recognize_their_own_comprehension_fields() {
+    let data = export(
+        r#"
+        #Schema: {
+            steps: main: {value: 1}
+            for name, _ in steps {
+                steps: (name): details: source: name
+            }
+        }
+        items: [string]: #Schema
+        items: build: #Schema & {}
+    "#,
+    );
+    assert_eq!(
+        data["items"]["build"]["steps"]["main"],
+        json!({"value": 1, "details": {"source": "main"}})
+    );
+}

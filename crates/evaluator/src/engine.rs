@@ -3943,7 +3943,6 @@ where
             let before_e = extra_vals.len();
             if let CloseMode::RecursiveClosed { allow_embedding_siblings } = close_mode {
                 let mut pending: SmallVec<[HirExprId; 4]> = smallvec::smallvec![rhs, lhs];
-                let mut local_literals: SmallVec<[usize; 4]> = SmallVec::new();
                 let mut refines_definition = false;
                 while let Some(operand) = pending.pop() {
                     refines_definition |= is_definition_reference(operand, state.hir);
@@ -3962,10 +3961,12 @@ where
                             reference: ResolvedRef::Universe(rscue_hir::UniverseSymbol::Top),
                             ..
                         } => continue,
-                        HirExpr::Struct { .. } => {
-                            local_literals.push(recipes.len());
-                            CloseMode::InheritedClosed { allow_embedding_siblings }
-                        }
+                        HirExpr::Struct { .. } => CloseMode::InheritedClosed {
+                            allow_embedding_siblings,
+                        },
+                        _ if ordinary_reference(operand, state.hir) => CloseMode::InheritedClosed {
+                            allow_embedding_siblings,
+                        },
                         _ => close_mode,
                     };
                     if !try_collect_struct_recipes(
@@ -4005,6 +4006,15 @@ where
                     extra_vals.truncate(before_e);
                     return false;
                 }
+                // In #D: #Base... & {...}, the spread removes #Base's
+                // boundary. Its fields still belong to the enclosing #D.
+                for recipe in &mut recipes[before_r..] {
+                    if matches!(recipe.mode, CloseMode::PostfixOpened { .. }) {
+                        recipe.mode = CloseMode::InheritedClosed {
+                            allow_embedding_siblings,
+                        };
+                    }
+                }
                 if refines_definition || recipes[before_r..]
                     .iter()
                     .any(|recipe| state.hir.hir_struct(recipe.id).has_ellipsis)
@@ -4015,8 +4025,12 @@ where
                     // A refinement describes only its own fields. The referenced
                     // definition still enforces its independent closed set. A
                     // local ellipsis also opens this level without opening children.
-                    for index in local_literals {
-                        recipes[index].mode = CloseMode::InheritedChildren { allow_embedding_siblings };
+                    for recipe in &mut recipes[before_r..] {
+                        if matches!(recipe.mode, CloseMode::InheritedClosed { .. })
+                            && !state.hir.hir_struct(recipe.id).has_ellipsis
+                        {
+                            recipe.mode = CloseMode::InheritedChildren { allow_embedding_siblings };
+                        }
                     }
                 }
                 return true;
@@ -4466,6 +4480,22 @@ where
                 return false;
             }
             let before_r = recipes.len();
+            // Follow the evaluated binding so a chain of aliases keeps
+            // the closed boundary of its original definition.
+            let close_mode = if !matches!(close_mode, CloseMode::PostfixOpened { .. })
+                && state
+                    .arena
+                    .vertex(vid)
+                    .conjuncts
+                    .iter()
+                    .any(|c| matches!(c.close_mode, CloseMode::RecursiveClosed { .. }))
+            {
+                CloseMode::RecursiveClosed {
+                    allow_embedding_siblings: current_allow_siblings(target_env, state),
+                }
+            } else {
+                close_mode
+            };
             if try_unwrap_vertex_recipes(
                 vid,
                 close_mode,
@@ -4490,6 +4520,21 @@ where
                 false
             }
         }
+        _ => false,
+    }
+}
+
+fn ordinary_reference(expr: HirExprId, hir: &HirArena) -> bool {
+    match hir.expr(expr) {
+        HirExpr::Ref {
+            reference: ResolvedRef::Field { label, .. },
+            ..
+        }
+        | HirExpr::Selector { label, .. } => !label.is_definition(),
+        HirExpr::Ref {
+            reference: ResolvedRef::Let { .. },
+            ..
+        } => true,
         _ => false,
     }
 }
@@ -4602,7 +4647,8 @@ where
     let repeated_literals = conjuncts.len() > 1
         && conjuncts.iter().all(|c| {
             is_literal(c, state.hir)
-                || (repeated && is_spread(c, state.hir))
+                || (repeated && (is_spread(c, state.hir)
+                    || matches!(c.source, ConjunctSource::Expr(eid) if ordinary_reference(eid, state.hir))))
                 || is_top(c, state.hir)
         });
     if conjuncts.is_empty() {
@@ -7484,20 +7530,56 @@ fn apply_patterns_with_policies<R, B, C, CD, DR>(
     }
 }
 
+enum DefinitionRelation {
+    /// The local schema may inherit these labels, including its own generated fields.
+    Refinement,
+    /// Each closed definition must allow the field independently.
+    Independent,
+    /// The usual rules for fields from sibling embeddings apply.
+    Sibling,
+}
+
 /// A refinement and its base are installed on the same vertex. Their
 /// children may come from different files or pass through an embedding.
 /// Only the refinement inherits the base's labels, never the reverse.
-fn refines_enclosing_definition(mut local: EnvId, mut base: EnvId, arena: &EvalArena) -> bool {
-    while local != base {
+fn definition_relation(
+    mut local: EnvId,
+    mut other: EnvId,
+    arena: &EvalArena,
+    embedding_hosts: &FxHashMap<EnvId, EnvId>,
+) -> DefinitionRelation {
+    while local != other {
         let lhs = arena.env(local);
-        let rhs = arena.env(base);
+        let rhs = arena.env(other);
         if lhs.vertex.is_none() || lhs.vertex != rhs.vertex {
-            return false;
+            break;
         }
-        if matches!(lhs.close_mode, CloseMode::InheritedChildren { .. })
-            && rhs.close_mode.is_closed()
+        if embedding_hosts.get(&other) == Some(&local)
+            || matches!(lhs.close_mode, CloseMode::InheritedChildren { .. })
+                && rhs.close_mode.is_closed()
         {
-            return true;
+            return DefinitionRelation::Refinement;
+        }
+        if matches!(lhs.close_mode, CloseMode::RecursiveClosed { .. })
+            && matches!(
+                rhs.close_mode,
+                CloseMode::RecursiveClosed { .. } | CloseMode::InheritedChildren { .. }
+            )
+        {
+            // Comprehensions can add fields to their enclosing literal.
+            // Replaying a definition may assign the same literal a new scope.
+            let mut binding = Some(other);
+            while let Some(id) = binding {
+                let frame = arena.env(id);
+                if frame.vertex == lhs.vertex && frame.hir_struct == lhs.hir_struct {
+                    return DefinitionRelation::Refinement;
+                }
+                if frame.vertex.is_some() && frame.vertex != lhs.vertex {
+                    break;
+                }
+                binding = frame.parent;
+            }
+            return DefinitionRelation::Independent;
         }
         if !lhs.close_mode.is_inherited_closed() || !rhs.close_mode.is_inherited_closed() {
             break;
@@ -7505,10 +7587,13 @@ fn refines_enclosing_definition(mut local: EnvId, mut base: EnvId, arena: &EvalA
         let (Some(l), Some(r)) = (lhs.parent, rhs.parent) else {
             break;
         };
+        if l == r {
+            return DefinitionRelation::Refinement;
+        }
         local = l;
-        base = r;
+        other = r;
     }
-    false
+    DefinitionRelation::Sibling
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7562,10 +7647,13 @@ fn check_struct_closedness_with_policies<R, B, C, CD, DR>(
             && let Some(de) = cs.def_env
         {
             for sib in &snapshot {
-                let base = sib.from_enclosing_def
-                    && sib
-                        .def_env
-                        .is_some_and(|other| refines_enclosing_definition(de, other, &state.arena));
+                let base = match sib.def_env.map(|other| {
+                    definition_relation(de, other, &state.arena, &state.embedding_hosts)
+                }) {
+                    Some(DefinitionRelation::Independent) => continue,
+                    Some(DefinitionRelation::Refinement) => true,
+                    _ => false,
+                };
                 // An open child from an independent definition cannot
                 // grant new labels to this closed child.
                 if !base && sib.is_open && sib.from_enclosing_def && sib.def_env != Some(de) {
