@@ -1974,8 +1974,8 @@ impl<R: ScopeResolver> CueCompiler<R> {
             } => {
                 if *op == ast::BinaryOp::Or {
                     let mut arms: SmallVec<[HirDisjunctionArm; 4]> = SmallVec::new();
-                    self.collect_disjunction_arms(*lhs, false, false, ctx, hir, diags, &mut arms);
-                    self.collect_disjunction_arms(*rhs, false, false, ctx, hir, diags, &mut arms);
+                    self.collect_disjunction_arms(*lhs, false, ctx, hir, diags, &mut arms);
+                    self.collect_disjunction_arms(*rhs, false, ctx, hir, diags, &mut arms);
                     let has_defaults = arms.iter().any(|a| a.is_default);
                     let arms_range = hir.alloc_disjunction_arms(arms);
                     return hir.alloc_expr(HirExpr::Disjunction {
@@ -2025,7 +2025,6 @@ impl<R: ScopeResolver> CueCompiler<R> {
         &mut self,
         expr_id: ast::ExprId,
         is_default: bool,
-        allow_paren_for_default: bool,
         ctx: &LowerCtx<'_>,
         hir: &mut HirArena,
         diags: &mut D,
@@ -2038,18 +2037,17 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 rhs,
                 ..
             } => {
-                self.collect_disjunction_arms(*lhs, is_default, false, ctx, hir, diags, arms);
-                self.collect_disjunction_arms(*rhs, is_default, false, ctx, hir, diags, arms);
+                self.collect_disjunction_arms(*lhs, is_default, ctx, hir, diags, arms);
+                self.collect_disjunction_arms(*rhs, is_default, ctx, hir, diags, arms);
             }
             ast::Expr::Unary {
                 op: ast::UnaryOp::Default,
                 expr: inner,
                 ..
             } => {
-                self.collect_disjunction_arms(*inner, true, true, ctx, hir, diags, arms);
-            }
-            ast::Expr::Paren { inner, .. } if allow_paren_for_default => {
-                self.collect_disjunction_arms(*inner, is_default, true, ctx, hir, diags, arms);
+                // Parentheses are meaningful for *(a | *b). Preserve the
+                // nested disjunction so M2 can retain its own defaults.
+                self.collect_disjunction_arms(*inner, true, ctx, hir, diags, arms);
             }
             other => {
                 let span = other.span();

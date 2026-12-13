@@ -200,3 +200,28 @@ fn builtin_package_names_are_checked_before_field_lookup() {
     assert!(export_json(&unresolved.value).is_err());
     assert_eq!(export("x: 2 & __no_sharing"), json!({"x":2}));
 }
+
+#[test]
+fn a_default_set_can_be_narrowed_without_reselecting_unmarked_values() {
+    assert_eq!(
+        export(
+            r#"
+        nested: *(1 | *2) | 3
+        selected: (*1 | *(*2 | 3)) & (2 | 3)
+        common: (*1 | *2 | 3) & (1 | *2 | *3)
+        byBound: (*1 | *2 | 3) & >=2
+        byStruct: (*{x: 1} | *{x: 2} | {x: 3}) & {x: >=2}
+        "#
+        ),
+        json!({"nested":2,"selected":2,"common":2,"byBound":2,"byStruct":{"x":2}})
+    );
+    for value in [
+        "(*1 | *2 | 3) & (1 | 2 | *3)",
+        "*(1 | 2) | 3",
+        "*1 | *2 | 3",
+    ] {
+        let result = evaluate(&format!("v: {value}"));
+        assert!(!result.has_errors(), "{value}");
+        assert!(export_json(&result.value).is_err(), "{value}");
+    }
+}

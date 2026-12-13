@@ -1328,64 +1328,46 @@ impl CueDefaultResolver {
         span: Span,
     ) -> VertexValue {
         let ops = CueNumericOps::default();
-        let mut flat_vals: SmallVec<[VertexId; 4]> = SmallVec::new();
-        let mut default_candidates: SmallVec<[VertexId; 4]> = SmallVec::new();
+        let mut variants: SmallVec<[DisjunctBranch; 4]> = SmallVec::new();
         let mut failed_branches: SmallVec<[VertexId; 4]> = SmallVec::new();
 
-        for (is_marked, bid) in branches {
-            let bval = arena.vertex(bid).value.clone();
-            if matches!(&bval, VertexValue::Bottom(_)) || has_hard_bottom_recursive(&bval, arena) {
-                failed_branches.push(bid);
+        // Preserve which alternatives are defaults even when there is no
+        // unique default yet. A later intersection can narrow that set.
+        let mut insert = |vertex: VertexId, is_default: bool| {
+            let value = &arena.vertex(vertex).value;
+            if let Some(existing) = variants.iter_mut().find(|branch| {
+                branch.vertex == vertex
+                    || branches_equivalent(&arena.vertex(branch.vertex).value, value, arena, &ops)
+            }) {
+                existing.is_default |= is_default;
+            } else {
+                variants.push(DisjunctBranch { is_default, vertex });
+            }
+        };
+        for (marked, id) in branches {
+            let value = &arena.vertex(id).value;
+            if matches!(value, VertexValue::Bottom(_)) || has_hard_bottom_recursive(value, arena) {
+                failed_branches.push(id);
                 continue;
             }
-
-            if is_marked_disjunction {
-                // Apply Rules M0–M3
-                match bval {
-                    VertexValue::Disjunction(inner) => {
-                        for v in &inner.variants {
-                            push_unique_branch(&mut flat_vals, v.vertex, arena, &ops);
-                        }
-                        if is_marked {
-                            // M1 / M2: keep inner default if any, else entire value
-                            if let Some(idv) = inner.default_vertex {
-                                push_unique_branch(&mut default_candidates, idv, arena, &ops);
-                            } else {
-                                let whole = arena.alloc_val(VertexValue::Disjunction(inner), span);
-                                push_unique_branch(&mut default_candidates, whole, arena, &ops);
-                            }
-                        }
-                        // M3: if !is_marked, strip inner defaults!
-                    }
-                    _ => {
-                        push_unique_branch(&mut flat_vals, bid, arena, &ops);
-                        if is_marked {
-                            // M1
-                            push_unique_branch(&mut default_candidates, bid, arena, &ops);
-                        }
-                    }
+            if let VertexValue::Disjunction(inner) = value {
+                // M1–M3. An unmarked arm of a marked disjunction drops
+                // its inner defaults. A marked arm with no inner default
+                // contributes all of its alternatives to the default set.
+                for branch in &inner.variants {
+                    let selected = if inner.has_marked_default {
+                        (!is_marked_disjunction || marked) && branch.is_default
+                    } else {
+                        marked
+                    };
+                    insert(branch.vertex, selected);
                 }
             } else {
-                // Unmarked disjunction: Rules D0–D2
-                match bval {
-                    VertexValue::Disjunction(inner) => {
-                        for v in &inner.variants {
-                            push_unique_branch(&mut flat_vals, v.vertex, arena, &ops);
-                        }
-                        if inner.has_marked_default
-                            && let Some(idv) = inner.default_vertex
-                        {
-                            push_unique_branch(&mut default_candidates, idv, arena, &ops);
-                        }
-                    }
-                    _ => {
-                        push_unique_branch(&mut flat_vals, bid, arena, &ops);
-                    }
-                }
+                insert(id, marked);
             }
         }
 
-        if flat_vals.is_empty() {
+        if variants.is_empty() {
             let mut best_bottom: Option<(usize, BottomPayload)> = None;
             let mut consider_bottom = |depth: usize, cand: BottomPayload| {
                 let replace = match &best_bottom {
@@ -1420,41 +1402,13 @@ impl CueDefaultResolver {
             }));
         }
 
-        if flat_vals.len() == 1 {
-            return arena.vertex(flat_vals[0]).value.clone();
+        if variants.len() == 1 {
+            return arena.vertex(variants[0].vertex).value.clone();
         }
-
-        let (default_vertex, has_marked_default) = if default_candidates.is_empty() {
-            (None, false)
-        } else if default_candidates.len() == 1 {
-            let def_id = default_candidates[0];
-            // If default itself is a disjunction without unique default, default_vertex is None.
-            let is_ambig = matches!(
-                &arena.vertex(def_id).value,
-                VertexValue::Disjunction(d) if d.default_vertex.is_none()
-            );
-            (if is_ambig { None } else { Some(def_id) }, true)
-        } else {
-            // Multiple defaults e.g. `(*1|2|3) | (1|*2|3)` -> value is `1|2|3`, default is ambiguous (`None`)
-            (None, true)
-        };
-
-        let mut variants = SmallVec::with_capacity(flat_vals.len());
-        for vid in flat_vals {
-            let is_def = default_vertex.is_some_and(|dv| {
-                dv == vid
-                    || branches_equivalent(
-                        &arena.vertex(dv).value,
-                        &arena.vertex(vid).value,
-                        arena,
-                        &ops,
-                    )
-            });
-            variants.push(DisjunctBranch {
-                is_default: is_def,
-                vertex: vid,
-            });
-        }
+        let mut defaults = variants.iter().filter(|v| v.is_default);
+        let first = defaults.next().map(|v| v.vertex);
+        let has_marked_default = first.is_some();
+        let default_vertex = first.filter(|_| defaults.next().is_none());
 
         VertexValue::disj_val(DisjunctionData {
             variants,
@@ -1725,21 +1679,6 @@ pub(crate) fn branches_equivalent(
             }
         }
         _ => vertex_values_structurally_equal(a, b, arena, ops) == Some(true),
-    }
-}
-
-fn push_unique_branch(
-    out: &mut SmallVec<[VertexId; 4]>,
-    cand: VertexId,
-    arena: &EvalArena,
-    ops: &CueNumericOps,
-) {
-    let cand_val = &arena.vertex(cand).value;
-    if !out
-        .iter()
-        .any(|&existing| branches_equivalent(&arena.vertex(existing).value, cand_val, arena, ops))
-    {
-        out.push(cand);
     }
 }
 
@@ -2140,36 +2079,32 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         let lhs_id = lhs_vid.unwrap_or_else(|| ctx.arena_mut().alloc_val(lhs.clone(), span));
         let rhs_id = rhs_vid.unwrap_or_else(|| ctx.arena_mut().alloc_val(rhs.clone(), span));
 
-        let (lhs_variants, lhs_def): (SmallVec<[DisjunctBranch; 4]>, Option<VertexId>) =
-            match lhs {
-                VertexValue::Disjunction(d) => (d.variants.clone(), d.default_vertex),
-                _ => {
-                    let mut v = SmallVec::new();
-                    v.push(DisjunctBranch {
-                        is_default: false,
-                        vertex: lhs_id,
-                    });
-                    (v, None)
-                }
-            };
-        let (rhs_variants, rhs_def): (SmallVec<[DisjunctBranch; 4]>, Option<VertexId>) =
-            match rhs {
-                VertexValue::Disjunction(d) => (d.variants.clone(), d.default_vertex),
-                _ => {
-                    let mut v = SmallVec::new();
-                    v.push(DisjunctBranch {
-                        is_default: false,
-                        vertex: rhs_id,
-                    });
-                    (v, None)
-                }
-            };
+        // U0–U2 work on the cartesian product already being unified.
+        // Computing separate default intersections can lose ambiguous
+        // candidates and forces a second evaluation of the selected pair.
+        let lhs_single = [DisjunctBranch {
+            vertex: lhs_id,
+            is_default: false,
+        }];
+        let rhs_single = [DisjunctBranch {
+            vertex: rhs_id,
+            is_default: false,
+        }];
+        let (lhs_variants, left_marked) = match lhs {
+            VertexValue::Disjunction(d) => (d.variants.as_slice(), d.has_marked_default),
+            _ => (lhs_single.as_slice(), false),
+        };
+        let (rhs_variants, right_marked) = match rhs {
+            VertexValue::Disjunction(d) => (d.variants.as_slice(), d.has_marked_default),
+            _ => (rhs_single.as_slice(), false),
+        };
+        let marked = left_marked || right_marked;
 
         let total_pairs = lhs_variants.len() * rhs_variants.len();
         let mut unified_branches = Vec::with_capacity(total_pairs);
         let can_preprune = total_pairs > 1;
-        for lv in &lhs_variants {
-            for rv in &rhs_variants {
+        for lv in lhs_variants {
+            for rv in rhs_variants {
                 if can_preprune {
                     let arena = ctx.arena();
                     let lv_node = arena.vertex(lv.vertex);
@@ -2186,7 +2121,9 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                 if !ctx.arena().vertex(eval_uid).value.is_hard_bottom() {
                     ctx.materialize_for_disjunction_check(eval_uid);
                 }
-                unified_branches.push((false, eval_uid));
+                let is_default =
+                    marked && (!left_marked || lv.is_default) && (!right_marked || rv.is_default);
+                unified_branches.push((is_default, eval_uid));
             }
         }
         if unified_branches.is_empty() && !lhs_variants.is_empty() && !rhs_variants.is_empty() {
@@ -2212,82 +2149,14 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
             unified_branches.push((false, eval_uid));
         }
 
-        // Compute combined default per Rules U1 & U2
-        let combined_default = match (lhs_def, rhs_def) {
-            (Some(dl), Some(dr)) => {
-                let ud = ctx.unify_vertices(dl, dr, span);
-                let eval_ud = ctx.eval_vertex_id(ud);
-                if has_any_hard_or_immediate_bottom(&ctx.arena().vertex(eval_ud).value, ctx.arena())
-                {
-                    None
-                } else {
-                    Some(eval_ud)
-                }
-            }
-            (Some(dl), None) => {
-                let ud = ctx.unify_vertices(dl, rhs_id, span);
-                let eval_ud = ctx.eval_vertex_id(ud);
-                if has_any_hard_or_immediate_bottom(&ctx.arena().vertex(eval_ud).value, ctx.arena())
-                {
-                    None
-                } else {
-                    Some(eval_ud)
-                }
-            }
-            (None, Some(dr)) => {
-                let ud = ctx.unify_vertices(lhs_id, dr, span);
-                let eval_ud = ctx.eval_vertex_id(ud);
-                if has_any_hard_or_immediate_bottom(&ctx.arena().vertex(eval_ud).value, ctx.arena())
-                {
-                    None
-                } else {
-                    Some(eval_ud)
-                }
-            }
-            (None, None) => None,
-        };
-
-        let mut norm = {
-            let (arena, interner) = ctx.arena_and_interner_mut();
-            self.defaults.normalize_disjunction_with_interner(
-                unified_branches,
-                false,
-                arena,
-                interner,
-                span,
-            )
-        };
-
-        if let VertexValue::Disjunction(ref mut dd_arc) = norm {
-            let dd = Arc::make_mut(dd_arc);
-            if let Some(def_vid) = combined_default {
-                // Only set `default_vertex` if `def_vid` resolves to a concrete/unambiguous branch
-                let is_ambig = matches!(
-                    &ctx.arena().vertex(def_vid).value,
-                    VertexValue::Disjunction(d) if d.default_vertex.is_none()
-                );
-                dd.has_marked_default = true;
-                dd.default_vertex = if is_ambig { None } else { Some(def_vid) };
-                if let Some(dv) = dd.default_vertex {
-                    let ops = CueNumericOps::default();
-                    for v in &mut dd.variants {
-                        v.is_default = v.vertex == dv
-                            || vertex_values_structurally_equal(
-                                &ctx.arena().vertex(v.vertex).value,
-                                &ctx.arena().vertex(dv).value,
-                                ctx.arena(),
-                                &ops,
-                            ) == Some(true);
-                    }
-                }
-            } else {
-                dd.default_vertex = None;
-                for v in &mut dd.variants {
-                    v.is_default = false;
-                }
-            }
-        }
-        norm
+        let (arena, interner) = ctx.arena_and_interner_mut();
+        self.defaults.normalize_disjunction_with_interner(
+            unified_branches,
+            marked,
+            arena,
+            interner,
+            span,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]

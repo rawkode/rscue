@@ -845,12 +845,16 @@ base: { a: 1 }
     assert!(matches!(get_val("listOpen"), HirExpr::List { closed_hash: true, .. }));
     assert!(matches!(get_val("listEll"), HirExpr::List { ellipsis: Some(_), .. }));
 
-    // Disjunction `*1 | *(2 | 3) | 4` -> 4 flattened arms with defaults [true, true, true, false]
+    // A marked parenthesized group retains a separate default scope.
     match get_val("disj") {
         HirExpr::Disjunction { arms, has_defaults: true, .. } => {
             let arm_slice = hir.disjunction_arms(*arms);
             let defaults: Vec<bool> = arm_slice.iter().map(|a| a.is_default).collect();
-            assert_eq!(defaults, vec![true, true, true, false]);
+            assert_eq!(defaults, vec![true, true, false]);
+            assert!(matches!(
+                hir.expr(arm_slice[1].expr),
+                HirExpr::Disjunction { has_defaults: false, .. }
+            ));
         }
         other => panic!("expected Disjunction, got {other:?}"),
     }
