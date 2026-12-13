@@ -1602,6 +1602,17 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
     fn parse_call(&mut self, func: ExprId) -> ExprId {
         let _lparen = self.bump(); // `(`
         let func_span = self.arena.expr(func).span();
+        if !self.config.allow_postfix_ellipsis
+            && let Expr::Ident(id) = self.arena.expr(func)
+            && let name @ ("__closeAll" | "__reclose") = self.arena.str(id.name)
+        {
+            self.error(
+                func_span,
+                format!(
+                    "error in call to {name}: {name} may only be used when explicitopen is enabled"
+                ),
+            );
+        }
         let mut args: SmallVec<[ExprId; 4]> = SmallVec::new();
         let mut ellipsis = None;
 

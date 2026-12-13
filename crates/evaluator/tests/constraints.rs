@@ -1306,3 +1306,137 @@ fn a_result_definition_can_receive_a_projected_literal_in_either_order() {
         );
     }
 }
+
+#[test]
+fn reclose_restores_the_strongest_spread_without_closing_the_source() {
+    for (spread, top, nested) in [
+        ("plain...", true, true),
+        ("shallow...", false, true),
+        ("close({a: {}})...", false, true),
+        ("#D...", false, false),
+        ("let alias = #D, alias...", false, false),
+        ("held...", false, false),
+        ("#Outer.field...", false, false),
+        ("opened.field...", false, false),
+        ("shallow..., #D...", false, false),
+        ("#D..., shallow...", false, false),
+        ("close({#D..., x: 1})...", false, false),
+    ] {
+        let source = format!(
+            "
+            #D: {{a: {{}}}}
+            #Outer: {{field: #D}}
+            opened: {{#Outer...}}
+            plain: {{a: {{}}}}
+            shallow: close({{a: {{}}}})
+            held: #D
+            v: __reclose({{{spread}, b: {{n: 1}}}})
+            original: plain & {{untouched: true}}
+        "
+        );
+        let json = export(&source);
+        assert_eq!(json["original"]["untouched"], true);
+        assert_eq!(json["v"]["b"]["n"], 1);
+        for (extension, allowed) in [("z: 1", top), ("b: {z: 1}", nested), ("a: {z: 1}", nested)] {
+            let src = format!("{source}\nout: v & {{{extension}}}");
+            let out = evaluate(&src);
+            assert_eq!(
+                !out.has_errors(),
+                allowed,
+                "{src}: {:?}",
+                out.value.collect_errors()
+            );
+            if !allowed {
+                assert!(
+                    out.value
+                        .collect_errors()
+                        .iter()
+                        .any(|e| e.message.contains("not allowed")),
+                    "{src}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn reclose_handles_alternatives_defaults_scalars_and_explicit_close() {
+    assert_eq!(
+        export(
+            r#"
+            #D: {a: 1}
+            #N: 1
+            v: __reclose({(*#D | {})..., b: 2})
+            extended: v & {c: 3}
+            scalar: __reclose({#N...})
+            list: __reclose([1, 2])
+            empty: __reclose({}) & {z: 1}
+        "#
+        ),
+        json!({"v":{"a":1,"b":2},"extended":{"b":2,"c":3},"scalar":1,"list":[1,2],"empty":{"z":1}})
+    );
+    for value in ["__reclose(close({#D...}))", "close(__reclose({#D...}))"] {
+        let schema = format!("#D: {{a: {{}}}}\nv: {value}");
+        assert!(!evaluate(&schema).has_errors());
+        for bad in ["z: 1", "a: {z: 1}"] {
+            assert!(
+                evaluate(&format!("{schema}\nout: v & {{{bad}}}")).has_errors(),
+                "{value}: {bad}"
+            );
+        }
+    }
+    for invalid in [
+        "__reclose(1)",
+        "__reclose(len([]))",
+        "__reclose(#D)",
+        "__closeAll(#D)",
+    ] {
+        let out = evaluate(&format!("#D: {{}}\nv: {invalid}"));
+        assert!(
+            out.value.collect_errors().iter().any(|e| e
+                .message
+                .contains("argument must be a struct or list literal")),
+            "{invalid}: {:?}",
+            out.value.collect_errors()
+        );
+    }
+}
+
+#[test]
+fn a_spread_definition_can_wait_for_a_guard_input() {
+    for spread in [
+        "#D...",
+        "let alias = #D, alias...",
+        "held...",
+        "close({k: int})...",
+    ] {
+        for wrapper in [
+            "__reclose({body})",
+            "close(__reclose({body}))",
+            "__reclose(close({body}))",
+        ] {
+            let call = wrapper.replace("body", &format!("{spread}, k: _, if k == 1 {{y: 1}}"));
+            let src =
+                format!("#D: {{k: int, y?: int}}\nheld: #D & {{k: 1}}\nresult: {call} & {{k: 1}}");
+            assert_eq!(export(&src)["result"], json!({"k": 1, "y": 1}), "{src}");
+            assert!(
+                evaluate(&format!("{src}\nresult: z: 2")).has_errors(),
+                "{src}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_explicit_tail_on_a_spread_is_distinct_from_a_literal_tail() {
+    for op in ["__reclose", "__closeAll"] {
+        let base = format!("#O: {{a: {{}}, ...}}\n#D: {{a: {{}}}}\nx: {op}({{#O..., b: {{}}}})");
+        assert!(evaluate(&format!("{base}\nx: a: z: 1")).has_errors());
+        assert_eq!(
+            export(&format!("{base}\nx: b: z: 1"))["x"]["b"],
+            json!({"z":1})
+        );
+        let direct = format!("#D: {{a: {{}}}}\nx: {op}({{#D..., b: {{}}, ...}}) & {{b: {{z:1}}}}");
+        assert!(evaluate(&direct).has_errors(), "{direct}");
+    }
+}

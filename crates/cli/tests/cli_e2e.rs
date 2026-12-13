@@ -2008,3 +2008,34 @@ fn an_embedded_refinement_keeps_the_imported_definition_boundaries() {
         }
     }
 }
+
+#[test]
+fn closing_builtins_require_explicitopen_in_legacy_modules() {
+    let dir = FixtureDir::new("builtin-dialect");
+    dir.write(
+        "cue.mod/module.cue",
+        "module: \"example.org/app\"\nlanguage: version: \"v0.17.0\"\n",
+    );
+    for name in ["__closeAll", "__reclose"] {
+        dir.write("app.cue", &format!("package app\nx: {name}({{a: 1}})\n"));
+        let out = run_rscue(dir.path(), &["eval", "app.cue"]);
+        assert!(!out.status.success(), "{name}");
+        let message = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            message.contains(&format!(
+                "{name} may only be used when explicitopen is enabled"
+            )),
+            "{message}"
+        );
+        dir.write(
+            "app.cue",
+            &format!("@experiment(explicitopen)\npackage app\nx: {name}({{a: 1}})\n"),
+        );
+        let out = run_rscue(dir.path(), &["export", "app.cue"]);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
+            serde_json::json!({"x":{"a":1}})
+        );
+    }
+}

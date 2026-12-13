@@ -67,6 +67,8 @@ pub enum CloseMode {
     /// from its own definition, while explicit nested `#SubDef`s stay closed.
     PostfixOpened {
         allow_embedding_siblings: bool,
+        /// Closedness removed by the spread, retained for a later __reclose.
+        source: CloseStrength,
     },
     /// Structural wrapper that avoids closing this struct literal itself while propagating
     /// `InheritedClosed` to its children (used for comprehension yields and `&` under `#Def`).
@@ -514,6 +516,16 @@ pub struct FieldChain {
     pub labels: SmallVec<[LabelId; 8]>,
 }
 
+/// Strength of the closing operation before a spread opened a value.
+/// Stored on each struct so disjunctions can restore alternatives independently.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CloseStrength {
+    #[default]
+    Open,
+    Shallow,
+    Recursive,
+}
+
 /// Evaluated struct representation.
 #[derive(Clone, Debug, Default)]
 pub struct StructData {
@@ -531,6 +543,9 @@ pub struct StructData {
     pub closed_sets: SmallVec<[ClosedSet; 1]>,
     pub has_ellipsis: bool,
     pub is_closed: bool,
+    /// Strongest closing supplied by this literal and its embeddings. A
+    /// postfix spread clears the current restrictions but preserves this.
+    pub close_strength: CloseStrength,
     /// A literal with no embeddings imposes the struct kind, even when
     /// all its fields are hidden or optional.
     pub has_plain_literal: bool,
@@ -571,6 +586,7 @@ impl StructData {
     /// importing a closed struct from the public materialized value API.
     pub(crate) fn close(&mut self, span: Span) {
         self.is_closed = true;
+        self.close_strength = self.close_strength.max(CloseStrength::Shallow);
         if !self.has_ellipsis {
             let allowed_fields: SmallVec<[LabelId; 8]> = self
                 .fields

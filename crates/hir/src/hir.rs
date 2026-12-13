@@ -225,6 +225,8 @@ pub enum UniverseSymbol {
     Close,
     /// Recursive closure emitted by the explicit-open migration.
     CloseAll,
+    /// Restore the strongest closure inherited from a spread.
+    Reclose,
     /// `matchN` / `__matchN`
     MatchN,
     /// `matchIf` / `__matchIf`
@@ -282,6 +284,7 @@ impl UniverseSymbol {
             "matchN" | "__matchN" => Some(Self::MatchN),
             "close" | "__close" => Some(Self::Close),
             "__closeAll" => Some(Self::CloseAll),
+            "__reclose" => Some(Self::Reclose),
             "and" | "__and" => Some(Self::And),
             "or" | "__or" => Some(Self::Or),
             "div" | "__div" => Some(Self::Div),
@@ -327,6 +330,7 @@ impl UniverseSymbol {
             Self::MatchN => "matchN",
             Self::Close => "close",
             Self::CloseAll => "__closeAll",
+            Self::Reclose => "__reclose",
             Self::And => "and",
             Self::Or => "or",
             Self::Div => "div",

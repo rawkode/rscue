@@ -25,7 +25,7 @@ use crate::eval_ops::{
     walk_env_depth,
 };
 use crate::graph::{
-    BoundConstraint, BuiltinTarget, CloseMode, ClosedSet, Conjunct, ConjunctSource,
+    BoundConstraint, BuiltinTarget, CloseMode, CloseStrength, ClosedSet, Conjunct, ConjunctSource,
     DisjunctionData, DynamicFieldEntry, EnvFrame, EnvId, EvalArena, EvalPackageEntry, EvalState,
     FieldSlot, PatternEntry, ResolvedImportEntry, SlotSource, StructData, Vertex, VertexId,
     VertexValue, merge_field_constraint,
@@ -3976,6 +3976,50 @@ where
             extra_vals.truncate(extra);
             false
         }
+        HirExpr::Call {
+            func,
+            args,
+            ellipsis: None,
+            ..
+        } if matches!(close_mode, CloseMode::Open | CloseMode::ShallowClosed) => {
+            let Some(mut recipe) =
+                closing::late_literal(func, state.hir.expr_list(args), close_mode, state.hir)
+            else {
+                return false;
+            };
+            if let Some(arg) = recipe.probe {
+                let vid = eval_expr_with_policies(
+                    arg,
+                    env,
+                    CloseMode::Open,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+                let VertexValue::Struct(st) = &state.arena.vertex(vid).value else {
+                    return false;
+                };
+                recipe.mode = match st.close_strength {
+                    CloseStrength::Recursive => CloseMode::RecursiveClosed {
+                        allow_embedding_siblings: false,
+                    },
+                    CloseStrength::Shallow => CloseMode::ShallowClosed,
+                    CloseStrength::Open => recipe.mode,
+                };
+            }
+            recipes.push((
+                recipe.struct_id,
+                env,
+                recipe.mode,
+                recipe.span,
+                false,
+                false,
+            ));
+            true
+        }
         HirExpr::Ref { reference, span } => try_collect_recipes_from_ref(
             reference,
             env,
@@ -4053,6 +4097,7 @@ where
                         {
                             CloseMode::PostfixOpened {
                                 allow_embedding_siblings,
+                                source: CloseStrength::Open,
                             }
                         } else {
                             CloseMode::RecursiveClosed {
@@ -4083,6 +4128,7 @@ where
             let allow_sib = current_allow_siblings(env, state);
             let opened_cm = CloseMode::PostfixOpened {
                 allow_embedding_siblings: allow_sib,
+                source: CloseStrength::Open,
             };
             let before_r = recipes.len();
             let before_e = extra_vals.len();
@@ -4395,6 +4441,19 @@ where
         } else {
             c.close_mode
         };
+        if let CloseMode::PostfixOpened { source, .. } = &mut eff_cm
+            && (named_definition
+                || c.close_mode.child_mode().is_closed()
+                || matches!(
+                    state.arena.env(c.env).close_mode,
+                    CloseMode::PostfixOpened {
+                        source: CloseStrength::Recursive,
+                        ..
+                    }
+                ))
+        {
+            *source = CloseStrength::Recursive;
+        }
         if inherited_sibling && c.close_mode == CloseMode::Open {
             eff_cm = CloseMode::Open;
         }
@@ -4598,6 +4657,7 @@ struct PendingComp {
 }
 
 mod choices;
+pub(crate) mod closing;
 pub(crate) mod comparator;
 mod comprehension_order;
 mod comprehensions;
@@ -5003,7 +5063,13 @@ fn expand_struct<R, B, C, CD, DR>(
                         }
                     }
                     let (eff_s_cm, emb_cg) = match (emb.close_mode.is_closed(), s_cm) {
-                        (true, CloseMode::PostfixOpened { allow_embedding_siblings }) => (
+                        (
+                            true,
+                            CloseMode::PostfixOpened {
+                                allow_embedding_siblings,
+                                ..
+                            },
+                        ) => (
                             CloseMode::InheritedChildren {
                                 allow_embedding_siblings,
                             },
@@ -5238,6 +5304,7 @@ fn expand_struct<R, B, C, CD, DR>(
                             Arc::make_mut(&mut sdata),
                             emb.close_mode.child_mode(),
                             &mut state.arena,
+                            false,
                         );
                     }
                     let allow_sib = current_allow_siblings(emb.env, state);
@@ -6279,6 +6346,14 @@ fn install_hir_struct<R: StdlibRegistry>(
     }
     if st_hir.closed_hash || cm.is_closed() {
         st_data.is_closed = true;
+        let strength = if st_hir.closed_hash || cm.child_mode().is_closed() {
+            CloseStrength::Recursive
+        } else {
+            CloseStrength::Shallow
+        };
+        st_data.close_strength = st_data.close_strength.max(strength);
+    } else if let CloseMode::PostfixOpened { source, .. } = cm {
+        st_data.close_strength = st_data.close_strength.max(source);
     }
 
     for &attr_id in state.hir.attr_list(st_hir.attrs) {
@@ -6793,23 +6868,40 @@ fn absorb_comprehension_yields<R, B, C, CD, DR>(
     }
 }
 
-fn inherit_selected_children(st: &mut StructData, mode: CloseMode, arena: &mut EvalArena) {
+fn inherit_selected_children(
+    st: &mut StructData,
+    mode: CloseMode,
+    arena: &mut EvalArena,
+    spread_only: bool,
+) {
     for field in &mut st.fields {
         if !field.label.is_regular() {
             continue;
         }
         let source = arena.vertex(field.value);
-        if !source
-            .conjuncts
-            .iter()
-            .any(|c| c.close_mode == CloseMode::Open)
-        {
+        // A spread with an explicit tail closes only its own children.
+        // Siblings added to the enclosing open literal remain open.
+        let inherited = |c: &Conjunct| {
+            if !spread_only || c.close_mode != CloseMode::Open {
+                return c.close_mode == CloseMode::Open;
+            }
+            let origin = arena.env(c.env).close_mode;
+            origin.child_mode().is_closed()
+                || matches!(
+                    origin,
+                    CloseMode::PostfixOpened {
+                        source: CloseStrength::Recursive,
+                        ..
+                    }
+                )
+        };
+        if !source.conjuncts.iter().any(inherited) {
             continue;
         }
         let mut child = source.clone();
         child.reset_unstarted();
         for conjunct in &mut child.conjuncts {
-            if conjunct.close_mode == CloseMode::Open {
+            if inherited(conjunct) {
                 conjunct.close_mode = mode;
             }
         }
@@ -6851,6 +6943,7 @@ fn merge_struct_data_into_vertex<R, B, C, CD, DR>(
     }
     st.has_ellipsis |= other.has_ellipsis;
     st.is_closed |= other.is_closed;
+    st.close_strength = st.close_strength.max(other.close_strength);
     for attr in &other.attrs {
         st.push_attr(attr.clone());
     }

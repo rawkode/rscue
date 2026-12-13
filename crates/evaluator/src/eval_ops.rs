@@ -2154,10 +2154,16 @@ where
     let func_val = unwrap_default_val(&state.arena.vertex(func_vid).value, &state.arena).clone();
     let arg_exprs: SmallVec<[HirExprId; 4]> = state.hir.expr_list(args).iter().copied().collect();
     let mut arg_vids: SmallVec<[VertexId; 4]> = SmallVec::with_capacity(arg_exprs.len());
-    let arg_mode = if matches!(func_val, VertexValue::Builtin(BuiltinTarget::UniverseFn(UniverseSymbol::CloseAll))) {
-        CloseMode::RecursiveClosed { allow_embedding_siblings: false }
-    } else {
-        CloseMode::Open
+    let arg_mode = match func_val {
+        VertexValue::Builtin(BuiltinTarget::UniverseFn(
+            sym @ (UniverseSymbol::CloseAll | UniverseSymbol::Reclose),
+        )) => match crate::engine::closing::argument_mode(sym, &arg_exprs, state.hir) {
+            Ok(mode) => mode,
+            Err(message) => return state.arena.alloc_val(
+                VertexValue::bottom(BottomKind::EvalError, message, span), span,
+            ),
+        },
+        _ => CloseMode::Open,
     };
     for ae in arg_exprs {
         let av = eval_expr_with_policies(
@@ -2331,7 +2337,7 @@ where
             let val = crate::schema_match::constraint(sym, arg_vids, &state.arena, span, source);
             state.arena.alloc_val(val, span)
         }
-        UniverseSymbol::Close | UniverseSymbol::CloseAll => {
+        UniverseSymbol::Close | UniverseSymbol::CloseAll | UniverseSymbol::Reclose => {
             if arg_vids.len() != 1 {
                 return state.arena.alloc_val(
                     VertexValue::bottom(BottomKind::EvalError, "close expects 1 argument", span),
@@ -2352,7 +2358,10 @@ where
             if let VertexValue::Bottom(b) = val {
                 return state.arena.alloc_val(VertexValue::Bottom(b), span);
             }
-            let close = |value: &mut VertexValue, arena: &EvalArena| {
+            let close = |value: &mut VertexValue, arena: &mut EvalArena| {
+                if !crate::engine::closing::restore_children(sym, value, arena, state.hir) {
+                    return;
+                }
                 closedness.apply_close(value, arena, span);
                 // A refinement in the same conjunction must see the fields
                 // introduced by close(). Its own allowed set stays intact.
@@ -2371,7 +2380,7 @@ where
                 let mut closed = Vec::with_capacity(choices.variants.len());
                 for branch in &choices.variants {
                     let mut value = state.arena.vertex(branch.vertex).value.clone();
-                    close(&mut value, &state.arena);
+                    close(&mut value, &mut state.arena);
                     closed.push((branch.is_default, state.arena.alloc_val(value, span)));
                 }
                 val = default_resolver.normalize_disjunction_with_hir(
@@ -2382,7 +2391,7 @@ where
                     span,
                 );
             } else {
-                close(&mut val, &state.arena);
+                close(&mut val, &mut state.arena);
             }
             state.arena.alloc_val(val, span)
         }
@@ -5197,6 +5206,7 @@ pub(crate) fn eval_universe(sym: UniverseSymbol) -> VertexValue {
         | UniverseSymbol::MatchIf
         | UniverseSymbol::Close
         | UniverseSymbol::CloseAll
+        | UniverseSymbol::Reclose
         | UniverseSymbol::And
         | UniverseSymbol::Or
         | UniverseSymbol::Div

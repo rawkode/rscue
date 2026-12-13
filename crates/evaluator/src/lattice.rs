@@ -2927,6 +2927,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                 .cloned(),
             has_ellipsis: sa.has_ellipsis || sb.has_ellipsis,
             is_closed: sa.is_closed || sb.is_closed,
+            close_strength: sa.close_strength.max(sb.close_strength),
             validators: SmallVec::new(),
             ..Default::default()
         };
