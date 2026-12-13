@@ -247,6 +247,11 @@ impl<I: Idx, T> VecArena<I, T> {
         }
     }
 
+    /// Reserve space for a batch of nodes without changing any indices.
+    pub fn reserve(&mut self, additional: usize) {
+        self.items.reserve(additional);
+    }
+
     /// Remove nodes allocated after a saved length while retaining capacity.
     /// Previously issued indices in the discarded suffix become invalid.
     pub fn truncate(&mut self, len: usize) {

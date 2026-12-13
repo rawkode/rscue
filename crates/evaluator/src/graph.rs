@@ -856,21 +856,26 @@ impl StructData {
         default_vertex: impl FnOnce() -> VertexId,
     ) -> usize {
         if let Some(ref mut map) = self.field_index {
-            if let Some(&idx) = map.get(&label) {
-                let slot = &mut self.fields[idx];
-                slot.constraint = merge_field_constraint(slot.constraint, constraint);
-                idx
-            } else {
-                let idx = self.fields.len();
-                map.insert(label, idx);
-                self.fields.push(FieldSlot {
-                    label,
-                    constraint,
-                    attrs: SmallVec::new(),
-                    value: default_vertex(),
-                    from_embedding: false,
-                });
-                idx
+            use std::collections::hash_map::Entry;
+            let idx = self.fields.len();
+            match map.entry(label) {
+                Entry::Occupied(entry) => {
+                    let idx = *entry.get();
+                    let slot = &mut self.fields[idx];
+                    slot.constraint = merge_field_constraint(slot.constraint, constraint);
+                    idx
+                }
+                Entry::Vacant(entry) => {
+                    entry.insert(idx);
+                    self.fields.push(FieldSlot {
+                        label,
+                        constraint,
+                        attrs: SmallVec::new(),
+                        value: default_vertex(),
+                        from_embedding: false,
+                    });
+                    idx
+                }
             }
         } else {
             if let Some(idx) = self.fields.iter().position(|f| f.label == label) {

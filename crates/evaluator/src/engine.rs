@@ -6784,6 +6784,9 @@ fn install_hir_struct<R: StdlibRegistry>(
     let field_count = state.hir.field_list(st_hir.fields).len();
     if field_count > 8 && st_data.fields.is_empty() {
         // HIR fields already group repeated declarations by label.
+        // Every field in this first batch gets a distinct vertex. Growing
+        // the arena repeatedly would move all previously inserted vertices.
+        state.arena.vertices.reserve(field_count);
         st_data.fields.reserve_exact(field_count);
         st_data.field_index = Some(Box::new(FxHashMap::with_capacity_and_hasher(
             field_count,
