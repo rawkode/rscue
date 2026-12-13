@@ -2,6 +2,7 @@
 
 use rscue_core::{BottomContext, BottomData, BottomKind, Diagnostic, Span};
 use rscue_loader::LoaderError;
+use std::sync::Arc;
 use thiserror::Error;
 
 /// Top-level error returned by [`crate::CueEvaluator`] and [`crate::EvalSession`].
