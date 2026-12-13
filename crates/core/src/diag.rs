@@ -264,6 +264,50 @@ impl DiagnosticSink for VecDiagnosticSink {
     }
 }
 
+/// Append one field of a CUE diagnostic path, quoting non-identifiers.
+pub fn push_field(path: &mut String, name: &str) {
+    if !path.is_empty() {
+        path.push('.');
+    }
+    if is_plain_path_ident(name) {
+        path.push_str(name);
+        return;
+    }
+    path.push('"');
+    for ch in name.chars() {
+        match ch {
+            '"' => path.push_str("\\\""),
+            '\\' => path.push_str("\\\\"),
+            '\n' => path.push_str("\\n"),
+            '\r' => path.push_str("\\r"),
+            '\t' => path.push_str("\\t"),
+            c if c.is_control() => {
+                use std::fmt::Write;
+                let _ = write!(path, "\\u{:04x}", c as u32);
+            }
+            c => path.push(c),
+        }
+    }
+    path.push('"');
+}
+
+/// Join an already formatted relative diagnostic path to its containing value.
+pub fn push_relative_path(path: &mut String, relative: &str) {
+    if !path.is_empty() && !relative.is_empty() && !relative.starts_with('[') {
+        path.push('.');
+    }
+    path.push_str(relative);
+}
+
+fn is_plain_path_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    let valid_start = first.is_alphabetic() || first == '$' || first == '_' || first == '#';
+    valid_start && chars.all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

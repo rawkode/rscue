@@ -3566,11 +3566,7 @@ fn format_hard_bottom_path(segments: &[HardBottomSegment], interner: &FxInterner
     for seg in segments {
         match seg {
             HardBottomSegment::Field(lbl) => {
-                let name = interner.resolve(*lbl);
-                if !out.is_empty() {
-                    out.push('.');
-                }
-                out.push_str(name);
+                rscue_core::diag::push_field(&mut out, interner.resolve(*lbl));
             }
             HardBottomSegment::Index(idx) => {
                 use std::fmt::Write as _;
@@ -3595,12 +3591,13 @@ pub(crate) fn extract_deepest_hard_bottom(
             && !segs.is_empty()
             && let Some(interner) = interner
         {
-            let prefix = format_hard_bottom_path(&segs, interner);
-            let with_colon = format!("{prefix}: ");
+            let mut path = format_hard_bottom_path(&segs, interner);
+            if let Some(relative) = &bot.relative_path {
+                rscue_core::diag::push_relative_path(&mut path, relative);
+            }
+            bot.relative_path = Some(path.into());
             if bot.kind == BottomKind::NotAllowedField && bot.message.starts_with("field '") {
-                bot.message = format!("{prefix}: field not allowed");
-            } else if !bot.message.starts_with(&with_colon) {
-                bot.message = format!("{prefix}: {}", bot.message);
+                bot.message = "field not allowed".into();
             }
         }
         (depth, bot)

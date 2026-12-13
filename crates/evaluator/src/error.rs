@@ -47,6 +47,8 @@ impl EvalError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BottomPayload {
     pub kind: BottomKind,
+    /// Fields/indices descended into when selecting a failed disjunction branch.
+    pub relative_path: Option<std::sync::Arc<str>>,
     pub message: String,
     pub span: Span,
     pub code: Option<&'static str>,
@@ -61,6 +63,7 @@ impl BottomPayload {
     pub fn new(kind: BottomKind, message: impl Into<String>, span: Span) -> Self {
         Self {
             kind,
+            relative_path: None,
             message: message.into(),
             span,
             code: None,
@@ -73,6 +76,7 @@ impl BottomPayload {
     pub fn optional_miss(message: impl Into<String>, span: Span) -> Self {
         Self {
             kind: BottomKind::Incomplete,
+            relative_path: None,
             message: message.into(),
             span,
             code: None,
@@ -101,9 +105,17 @@ impl BottomPayload {
         !self.kind.is_incomplete()
     }
 
+    pub(crate) fn description(&self) -> String {
+        match &self.relative_path {
+            Some(path) => format!("{path}: {}", self.message),
+            None => self.message.clone(),
+        }
+    }
+
     /// Converts into [`rscue_core::BottomData`].
     pub fn to_bottom_data(&self) -> BottomData {
         let mut data = BottomData::new(self.kind, self.message.clone()).with_span(self.span);
+        data.relative_path = self.relative_path.clone();
         if let Some(code) = self.code {
             data = data.with_code(code);
         }
@@ -112,7 +124,7 @@ impl BottomPayload {
 
     /// Converts into a [`Diagnostic`].
     pub fn to_diagnostic(&self) -> Diagnostic {
-        let mut d = Diagnostic::error(self.span, self.message.clone());
+        let mut d = Diagnostic::error(self.span, self.description());
         if let Some(code) = self.code {
             d = d.with_code(code);
         }

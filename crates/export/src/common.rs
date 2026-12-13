@@ -137,8 +137,12 @@ pub(crate) fn bottom_error<V: ValueView + ?Sized>(
     path: Option<&PathNode<'_>>,
 ) -> ExportError {
     if let Some(info) = value.bottom_info() {
+        let mut path = format_path(path);
+        if let Some(relative) = info.relative_path {
+            rscue_core::diag::push_relative_path(&mut path, relative);
+        }
         ExportError::Bottom {
-            path: format_path(path),
+            path,
             kind: info.kind,
             message: info.message.into_owned(),
             span: info.span,

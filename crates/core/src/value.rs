@@ -63,6 +63,8 @@ impl BottomKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BottomInfo<'a> {
     pub kind: BottomKind,
+    /// Path inside a failed alternative, relative to the enclosing value.
+    pub relative_path: Option<&'a str>,
     pub message: Cow<'a, str>,
     pub span: Span,
     pub code: Option<Cow<'a, str>>,
@@ -72,6 +74,8 @@ pub struct BottomInfo<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BottomData {
     pub kind: BottomKind,
+    /// Path inside a failed alternative, relative to the enclosing value.
+    pub relative_path: Option<Arc<str>>,
     pub message: String,
     pub span: Span,
     pub code: Option<String>,
@@ -82,6 +86,7 @@ impl BottomData {
     pub fn new(kind: BottomKind, message: impl Into<String>) -> Self {
         Self {
             kind,
+            relative_path: None,
             message: message.into(),
             span: Span::dummy(),
             code: None,
@@ -105,6 +110,7 @@ impl BottomData {
     pub fn as_info(&self) -> BottomInfo<'_> {
         BottomInfo {
             kind: self.kind,
+            relative_path: self.relative_path.as_deref(),
             message: Cow::Borrowed(&self.message),
             span: self.span,
             code: self.code.as_deref().map(Cow::Borrowed),

@@ -272,13 +272,13 @@ fn compatible(
     let arena = ctx.arena();
     let val = &arena.vertex(result).value;
     if let VertexValue::Bottom(b) = val {
-        return Err(ValidatorError::new(b.kind, b.message.clone()));
+        return Err(ValidatorError::new(b.kind, b.description()));
     }
     if let Some((_, b)) = extract_deepest_hard_bottom(val, arena, Some(ctx.interner())) {
-        return Err(ValidatorError::new(b.kind, b.message));
+        return Err(ValidatorError::new(b.kind, b.description()));
     }
     if let Some(b) = pending_error(val) {
-        return Err(ValidatorError::new(b.kind, b.message.clone()));
+        return Err(ValidatorError::new(b.kind, b.description()));
     }
     if let Some(label) = missing_required(val, arena, &mut FxHashSet::default()) {
         return Err(ValidatorError::incomplete(format!(

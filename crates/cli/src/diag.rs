@@ -224,6 +224,14 @@ pub fn export_error_to_diagnostic(err: &ExportError) -> Diagnostic {
 
 /// Converts a [`BottomInfo`] at `path` into a [`Diagnostic`].
 pub fn bottom_info_to_diagnostic(path: &str, info: &BottomInfo<'_>) -> Diagnostic {
+    let mut full;
+    let path = if let Some(relative) = info.relative_path {
+        full = path.to_owned();
+        rscue_core::diag::push_relative_path(&mut full, relative);
+        &full
+    } else {
+        path
+    };
     let message = if info.kind == rscue_core::BottomKind::NotAllowedField && !path.is_empty() {
         "field not allowed"
     } else {
@@ -443,27 +451,7 @@ fn format_segments(segs: &[PathSeg]) -> String {
     let mut out = String::new();
     for seg in segs {
         match seg {
-            PathSeg::Field(name) => {
-                if is_plain_ident(name) {
-                    if !out.is_empty() {
-                        out.push('.');
-                    }
-                    out.push_str(name);
-                } else {
-                    if !out.is_empty() {
-                        out.push('.');
-                    }
-                    out.push('"');
-                    for ch in name.chars() {
-                        match ch {
-                            '"' => out.push_str("\\\""),
-                            '\\' => out.push_str("\\\\"),
-                            c => out.push(c),
-                        }
-                    }
-                    out.push('"');
-                }
-            }
+            PathSeg::Field(name) => rscue_core::diag::push_field(&mut out, name),
             PathSeg::Index(idx) => {
                 use std::fmt::Write;
                 let _ = write!(out, "[{idx}]");
@@ -471,15 +459,6 @@ fn format_segments(segs: &[PathSeg]) -> String {
         }
     }
     out
-}
-
-fn is_plain_ident(s: &str) -> bool {
-    let mut chars = s.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    (first.is_alphabetic() || first == '$' || first == '_' || first == '#')
-        && chars.all(|c| c.is_alphanumeric() || c == '_' || c == '$')
 }
 
 #[cfg(test)]

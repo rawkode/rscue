@@ -414,3 +414,28 @@ fn vet_distinguishes_missing_fields_in_open_and_closed_values() {
         assert!(!run(cwd, &["export", "config.cue"]).status.success());
     }
 }
+
+#[test]
+fn errors_from_failed_alternatives_keep_their_relative_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    for (source, expected) in [
+        (
+            r#"item: ({name: "a"} | {name: "b"}) & {name: "other"}"#,
+            "item.name: conflicting values",
+        ),
+        (
+            r#"item: ({rows: [{"full.name": "a"}]} | {rows: [{"full.name": "b"}]}) & {rows: [{"full.name": "other"}]}"#,
+            r#"item.rows[0]."full.name": conflicting values"#,
+        ),
+        ("item: ([1] | [2]) & [4]", "item[0]: conflicting values"),
+        (r#"item: error("foo: hello")"#, "item: foo: hello"),
+    ] {
+        std::fs::write(dir.path().join("input.cue"), source).unwrap();
+        for cmd in ["export", "vet", "eval"] {
+            let output = run(dir.path(), &[cmd, "input.cue"]);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success());
+            assert!(stderr.contains(expected), "{cmd} {source}\n{stderr}");
+        }
+    }
+}

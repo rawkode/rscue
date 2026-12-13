@@ -165,49 +165,11 @@ pub(crate) fn format_path(node: Option<&PathNode<'_>>) -> String {
     let mut out = String::new();
     for seg in segments {
         match seg {
-            PathSegment::Field(name) => {
-                if is_plain_path_ident(name) {
-                    if !out.is_empty() {
-                        out.push('.');
-                    }
-                    out.push_str(name);
-                } else {
-                    if !out.is_empty() {
-                        out.push('.');
-                    }
-                    out.push('"');
-                    for ch in name.chars() {
-                        match ch {
-                            '"' => out.push_str("\\\""),
-                            '\\' => out.push_str("\\\\"),
-                            '\n' => out.push_str("\\n"),
-                            '\r' => out.push_str("\\r"),
-                            '\t' => out.push_str("\\t"),
-                            c if c.is_control() => {
-                                let _ = fmt::Write::write_fmt(
-                                    &mut out,
-                                    format_args!("\\u{:04x}", c as u32),
-                                );
-                            }
-                            c => out.push(c),
-                        }
-                    }
-                    out.push('"');
-                }
-            }
+            PathSegment::Field(name) => rscue_core::diag::push_field(&mut out, name),
             PathSegment::Index(idx) => {
                 let _ = fmt::Write::write_fmt(&mut out, format_args!("[{idx}]"));
             }
         }
     }
     out
-}
-
-fn is_plain_path_ident(s: &str) -> bool {
-    let mut chars = s.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    let valid_start = first.is_alphabetic() || first == '$' || first == '_' || first == '#';
-    valid_start && chars.all(|c| c.is_alphanumeric() || c == '_' || c == '$')
 }
