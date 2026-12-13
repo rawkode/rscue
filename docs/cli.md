@@ -1,0 +1,126 @@
+# Working with rscue
+
+## Validate data against a definition
+
+Start in an empty directory. This module uses a port number or a named
+service. The `!` on a field requires it to be present in the input.
+
+```sh
+rscue mod init example.org/shop
+cat >schema.cue <<'CUE'
+package shop
+
+#App: {
+    name!: string
+    port!: matchN(1, [int & >=1 & <=65535, "http" | "https"])
+    tls:   *false | bool
+}
+
+app: #App & {
+    name: "shop"
+    port: 8080
+    tls:  false
+}
+CUE
+
+printf '%s\n' '{"name":"shop","port":"https"}' >app.json
+rscue vet -d '#App' schema.cue app.json
+```
+
+A successful `vet` is silent. Try changing the JSON port to `true`. The
+command exits unsuccessfully because neither alternative accepts a boolean.
+`matchN` checks how many of its schemas match. `matchIf(condition, then,
+else)` chooses a schema based on whether the input satisfies the condition.
+The checks do not add fields from the test schemas to the input.
+
+```sh
+rscue def -e '#App' schema.cue
+rscue eval -e app.name -e app.port .
+rscue export -e app --out toml .
+```
+
+`def` keeps the constraints. `eval` prints the two selected values with a
+comment identifying each expression. The TOML export is concrete.
+
+```toml
+name = 'shop'
+port = 8080
+tls = false
+```
+
+For a stream of independent JSON objects, put one object on each line of
+`apps.jsonl` and run `rscue vet -d '#App' schema.cue apps.jsonl`. The CLI
+reuses the compiled schema when possible. Invalid records retain diagnostic
+sources, so a stream containing many errors uses more memory. JSON, YAML
+and TOML inputs are decoded as whole files. Use `-c=false` when you intend
+to validate a partial instance and `-c` to report individual incomplete fields.
+
+## Inspect changes before writing
+
+```sh
+rscue fmt -d schema.cue
+rscue fmt schema.cue
+rscue fmt --check .
+rscue trim -n --trace schema.cue
+rscue import -p shop -o - app.json
+```
+
+`fmt -d` prints the proposed diff. `fmt --check` returns a nonzero exit
+status when a file needs formatting. In this example `trim` can remove
+`tls: false` from `app` because the default already supplies it. Trimming
+checks the evaluated roots with their current defaults. Future changes to
+constraints or defaults can change the effect of a removal.
+
+Use `import --dry-run` to list target files, or `-o -` for stdout. You can
+also import JSON Schema, OpenAPI or Protobuf definitions. Use the explicit
+`json:` or `yaml:` qualifier before a filename to treat a schema-shaped
+document as data. When combining inputs, `--list` collects records and
+`-l` places them under computed paths. `--with-context` makes record and
+file information available to the path expression.
+
+`fix` rewrites CUE source for newer language features. For a whole-module
+migration, use [mod upgrade](modules.md) and review the resulting diff.
+`get go` generates definitions from Go packages. It uses `go list` for
+package selection when a Go toolchain is available. Set `RSCUE_GO_BIN`
+to the Go executable to select one. An empty value requests local and
+vendored discovery only. This fallback cannot reproduce every Go build
+constraint. The converter reads declarations and tags and does not
+implement a full Go type checker.
+
+## Run a workflow
+
+Only run `cmd` on trusted CUE code. Tasks can start programs, perform file
+operations and make HTTP requests with the user's permissions. A workflow
+can have side effects even when a later task fails.
+
+```sh
+cat >hello_tool.cue <<'CUE'
+package shop
+
+import "tool/cli"
+
+command: hello: print: cli.Print & {
+    text: "hello \(app.name)"
+}
+CUE
+rscue cmd hello .
+```
+
+The command prints `hello shop`. Task dependencies can be expressed through
+references or `$after`. A task that needs a particular execution order
+should declare the dependency explicitly. HTTP serving is limited to
+loopback. Request trailers are unsupported.
+
+## Connect an editor
+
+Configure the editor to launch `rscue lsp` over standard input and output.
+`rscue lsp serve` is equivalent. For a shared process on Unix, use
+`rscue lsp --remote auto`. The automatic daemon exits after one idle
+minute by default.
+
+The server handles formatting, hover, completion, symbols, definitions,
+references and rename. Navigation relies on static declarations. Review
+edits involving dynamic labels or shadowed names. Diagnostics use open
+buffers and local sibling files. Packages with unresolved external imports
+can receive syntax diagnostics only. Run `rscue vet` against the module
+to validate with its registry dependencies.
