@@ -1,4 +1,4 @@
-"""Linux release comparisons for schema size, root selection and diagnostic scaling."""
+"""Linux release comparisons for schema size, root selection, validation and diagnostics."""
 import json
 import os
 from pathlib import Path
@@ -89,3 +89,21 @@ with TemporaryDirectory() as tmp:
     )
     enabled = {"gate": True, **{f"out{i}": 1 for i in range(count)}}
     compare(f"shared-condition-{count}", ["export", "shared.cue"], output=[enabled])
+
+    # Direct calls let both versions check concrete records. Also verify
+    # numeric equality and field order independently of the large input.
+    for kind, values, duplicate in (
+        ("numbers", list(range(1024)), 0.0),
+        ("records", [{"n": i, "title": "item"} for i in range(512)], {"title": "item", "n": 0.0}),
+    ):
+        repeated = [*values[:8], duplicate]
+        Path("items.cue").write_text(
+            'import "list"\n'
+            f"distinct: list.UniqueItems({json.dumps(values)})\n"
+            f"repeated: list.UniqueItems({json.dumps(repeated)})\n"
+        )
+        compare(
+            f"unique-{kind}-{len(values)}",
+            ["export", "items.cue"],
+            output=[{"distinct": True, "repeated": False}],
+        )
