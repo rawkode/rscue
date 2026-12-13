@@ -1441,3 +1441,38 @@ fn hmac_hash_functions_and_ed25519_verification() {
         BottomKind::EvalError
     );
 }
+
+#[test]
+fn special_functions_cover_tails_and_negative_orders() {
+    let reg = DefaultStdlibRegistry::new();
+    let value = |name, args: &[&dyn ValueView]| {
+        let mv = call_pkg(&reg, "math", name, args);
+        rscue_stdlib::helpers::require_f64(&mv, name).unwrap()
+    };
+    for (name, x, expected) in [
+        ("Erf", "1.0", 0.8427007929497149_f64),
+        ("Erfc", "1.0", 0.15729920705028513),
+        ("Erfinv", "-0.5", -0.4769362762044699),
+        ("Erfinv", "1e-30", 8.86226925452758e-31),
+        ("Erfinv", "0.9999999999999999", 5.863584748755168),
+        ("Erfcinv", "1.5", -0.4769362762044699),
+        ("Gamma", "5.0", 24.0),
+        ("J0", "1.0", 0.7651976865579666),
+        ("J1", "1.0", 0.4400505857449335),
+        ("Y0", "1.0", 0.08825696421567696),
+        ("Y1", "1.0", -0.7812128213002887),
+    ] {
+        let got = value(name, &[&float_v(x)]);
+        assert!((got / expected - 1.0).abs() < 1e-13, "{name}({x}) = {got}");
+    }
+    for (name, expected) in [("Jn", -0.4400505857449335_f64), ("Yn", 0.7812128213002887)] {
+        let got = value(name, &[&int_v(-1), &int_v(1)]);
+        assert!((got - expected).abs() < 1e-13);
+    }
+    for (name, x) in [("Gamma", 0), ("Erfinv", -2), ("Erfcinv", 2)] {
+        assert_eq!(
+            call_pkg_err(&reg, "math", name, &[&int_v(x)]).kind,
+            BottomKind::EvalError
+        );
+    }
+}

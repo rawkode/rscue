@@ -44,6 +44,7 @@ memchr = "2"
 num-bigint = "0.4"
 num-traits = "0.2"
 bigdecimal = "0.4"
+libm = "0.2"
 regex = "1"
 indexmap = "2"
 serde = { version = "1", features = ["derive"] }

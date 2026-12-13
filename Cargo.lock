@@ -1575,6 +1575,7 @@ dependencies = [
  "hmac",
  "htmlize",
  "indexmap",
+ "libm",
  "md-5 0.11.0",
  "num-bigint",
  "num-traits",

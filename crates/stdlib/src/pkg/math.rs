@@ -112,9 +112,22 @@ pub fn build_package() -> impl StdlibPackage {
         .with_fn("Cbrt", 1, 1, |a| unary_f64(a, "math.Cbrt", f64::cbrt))
         .with_fn("Cos", 1, 1, |a| unary_f64(a, "math.Cos", f64::cos))
         .with_fn("Cosh", 1, 1, |a| unary_f64(a, "math.Cosh", f64::cosh))
+        .with_fn("Erf", 1, 1, |a| unary_f64(a, "math.Erf", libm::erf))
+        .with_fn("Erfc", 1, 1, |a| unary_f64(a, "math.Erfc", libm::erfc))
+        .with_fn("Erfinv", 1, 1, |a| unary_f64(a, "math.Erfinv", erf_inv))
+        .with_fn("Erfcinv", 1, 1, |a| {
+            unary_f64(a, "math.Erfcinv", |x| erf_inv(1.0 - x))
+        })
         .with_fn("Exp", 1, 1, |a| unary_f64(a, "math.Exp", f64::exp))
         .with_fn("Exp2", 1, 1, |a| unary_f64(a, "math.Exp2", f64::exp2))
         .with_fn("Expm1", 1, 1, |a| unary_f64(a, "math.Expm1", f64::exp_m1))
+        .with_fn("Gamma", 1, 1, |a| unary_f64(a, "math.Gamma", libm::tgamma))
+        .with_fn("J0", 1, 1, |a| unary_f64(a, "math.J0", libm::j0))
+        .with_fn("J1", 1, 1, |a| unary_f64(a, "math.J1", libm::j1))
+        .with_fn("Jn", 2, 2, |a| bessel(a, "math.Jn", libm::jn))
+        .with_fn("Y0", 1, 1, |a| unary_f64(a, "math.Y0", libm::y0))
+        .with_fn("Y1", 1, 1, |a| unary_f64(a, "math.Y1", libm::y1))
+        .with_fn("Yn", 2, 2, |a| bessel(a, "math.Yn", libm::yn))
         .with_fn("Hypot", 2, 2, |a| {
             let p = require_f64(a[0], "math.Hypot p")?;
             let q = require_f64(a[1], "math.Hypot q")?;
@@ -458,6 +471,58 @@ where
 {
     let x = require_f64(args[0], name)?;
     f64_to_cue_value(op(x), name)
+}
+
+/// Invert the monotone error function on the representable f64 domain.
+/// For small inputs erf(x) >= x, so starting with x keeps relative precision
+/// even close to zero. In the tail compare erfc directly to avoid cancellation:
+/// erfc(6) is already smaller than the gap below 1.0.
+fn erf_inv(x: f64) -> f64 {
+    let target = x.abs();
+    if target == 0.0 {
+        return x;
+    }
+    if target >= 1.0 {
+        return if target == 1.0 {
+            f64::INFINITY.copysign(x)
+        } else {
+            f64::NAN
+        };
+    }
+    let tail = target > 0.5;
+    let mut low = 0.0_f64;
+    let mut high = if tail { 6.0 } else { target };
+    for _ in 0..64 {
+        let mid = low.midpoint(high);
+        if mid == low || mid == high {
+            break;
+        }
+        let below = if tail {
+            libm::erfc(mid) > 1.0 - target
+        } else {
+            libm::erf(mid) < target
+        };
+        if below {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    high.copysign(x)
+}
+
+fn bessel(
+    args: &[&dyn ValueView],
+    name: &str,
+    op: fn(i32, f64) -> f64,
+) -> Result<MaterializedValue, ValidatorError> {
+    let order = i32::try_from(require_i64(args[0], name)?).map_err(|_| {
+        ValidatorError::new(
+            BottomKind::EvalError,
+            format!("{name}: order is out of range"),
+        )
+    })?;
+    f64_to_cue_value(op(order, require_f64(args[1], name)?), name)
 }
 
 fn ilogb(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
