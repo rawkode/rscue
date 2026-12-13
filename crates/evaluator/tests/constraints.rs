@@ -334,10 +334,12 @@ fn applying_a_type_to_an_embedded_alternative_does_not_replay_its_parent() {
 #[test]
 fn an_embedded_default_participates_in_an_outer_disjunction_intersection() {
     assert_eq!(
-        export(r#"
+        export(
+            r#"
         number: {*1 | {a: 1}} & (int | {a: 1})
         object: {*{a: 1} | 2} & (int | {a: 1})
-        "#),
+        "#
+        ),
         json!({"number":1,"object":{"a":1}}),
     );
 }
@@ -810,4 +812,35 @@ fn stream_marshaling_defers_non_concrete_arguments() {
             assert!(export_json(&out.value).is_err(), "{src}");
         }
     }
+}
+
+#[test]
+fn pattern_templates_survive_disjunction_normalization() {
+    for (left, right) in [("int", "string"), ("string", "int")] {
+        let source = format!(
+            r#"x: ({{[string]: [...{left}]}} | {{[string]: [...{right}]}}) & ({{p: ["hi"]}} | null)"#
+        );
+        assert_eq!(export(&source), json!({"x":{"p":["hi"]}}));
+    }
+    let ambiguous = evaluate("x: ({[string]: int} | {[string]: number}) & {p: 1}");
+    assert!(!ambiguous.has_errors());
+    assert!(export_json(&ambiguous.value).is_err());
+    assert_eq!(
+        export("x: ({[string]: [...{a: int}]} | {[string]: [...{a: int}]}) & {p: [{a: 1}]}"),
+        json!({"x":{"p":[{"a":1}]}})
+    );
+}
+
+#[test]
+fn the_default_alone_does_not_identify_a_nested_choice() {
+    for choice in ["{a: 1} | {a: *1 | 2}", "{a: *1 | 2} | {a: 1}"] {
+        let ambiguous = evaluate(&format!("x: {choice}"));
+        assert!(!ambiguous.has_errors());
+        assert!(export_json(&ambiguous.value).is_err());
+        assert_eq!(
+            export(&format!("x: {choice}\nx: a: 2")),
+            json!({"x":{"a":2}})
+        );
+    }
+    assert_eq!(export("x: {a: *1 | 2} | {a: 2 | *1}"), json!({"x":{"a":1}}));
 }

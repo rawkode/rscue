@@ -69,6 +69,11 @@ pub trait UnifyHelper {
     fn arena_mut(&mut self) -> &mut EvalArena;
     fn interner(&self) -> &FxInterner;
     fn arena_and_interner_mut(&mut self) -> (&mut EvalArena, &FxInterner);
+
+    /// Optional HIR access for comparing unevaluated pattern constraints.
+    fn arena_and_hir_mut(&mut self) -> Option<(&mut EvalArena, &HirArena)> {
+        None
+    }
     fn eval_vertex_id(&mut self, id: VertexId) -> VertexId;
     fn clone_vertex(&mut self, id: VertexId) -> VertexId;
     fn materialize_for_disjunction_check(&mut self, id: VertexId);
@@ -244,6 +249,24 @@ pub trait DefaultResolver {
     ) -> VertexValue {
         let _ = interner;
         self.normalize_disjunction(branches, is_marked_disjunction, arena, span)
+    }
+
+    /// Normalizes a disjunction including the templates of pattern fields.
+    fn normalize_disjunction_with_hir(
+        &self,
+        branches: Vec<(bool, VertexId)>,
+        is_marked_disjunction: bool,
+        arena: &mut EvalArena,
+        hir: &HirArena,
+        span: Span,
+    ) -> VertexValue {
+        self.normalize_disjunction_with_interner(
+            branches,
+            is_marked_disjunction,
+            arena,
+            hir.interner(),
+            span,
+        )
     }
 }
 

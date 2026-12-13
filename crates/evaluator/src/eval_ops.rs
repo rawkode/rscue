@@ -588,11 +588,11 @@ where
                 branches.push((arm.is_default, vid));
             }
             state.active_disjunctions.pop();
-            let norm = default_resolver.normalize_disjunction_with_interner(
+            let norm = default_resolver.normalize_disjunction_with_hir(
                 branches,
                 has_defaults,
                 &mut state.arena,
-                state.hir.interner(),
+                state.hir,
                 span,
             );
             state.arena.alloc_val(norm, span)
@@ -1022,11 +1022,11 @@ where
                     closed_branches.push((b.is_default, b.vertex));
                 }
                 if changed {
-                    let norm = default_resolver.normalize_disjunction_with_interner(
+                    let norm = default_resolver.normalize_disjunction_with_hir(
                         closed_branches,
                         d.has_marked_default,
                         &mut state.arena,
-                        state.hir.interner(),
+                        state.hir,
                         span,
                     );
                     let out_vid = state.arena.alloc_val(norm, span);
@@ -2450,11 +2450,11 @@ where
                     close(&mut value, &state.arena);
                     closed.push((branch.is_default, state.arena.alloc_val(value, span)));
                 }
-                val = default_resolver.normalize_disjunction_with_interner(
+                val = default_resolver.normalize_disjunction_with_hir(
                     closed,
                     choices.has_marked_default,
                     &mut state.arena,
-                    state.hir.interner(),
+                    state.hir,
                     span,
                 );
             } else {
@@ -2576,11 +2576,11 @@ where
             }
             let branches: Vec<(bool, VertexId)> =
                 list.elems.iter().copied().map(|v| (false, v)).collect();
-            let norm = default_resolver.normalize_disjunction_with_interner(
+            let norm = default_resolver.normalize_disjunction_with_hir(
                 branches,
                 false,
                 &mut state.arena,
-                state.hir.interner(),
+                state.hir,
                 span,
             );
             state.arena.alloc_val(norm, span)

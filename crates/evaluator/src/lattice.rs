@@ -10,7 +10,7 @@ use rscue_core::{
     BottomKind, BoundOp, CueFloat, CueInt, CueNumber, CueNumericOps, FxInterner, Interner,
     LabelId, NumericOps, Span, ValidatorConstraint,
 };
-use rscue_hir::HirStructId;
+use rscue_hir::{HirArena, HirStructId};
 use rscue_parser::FieldConstraint;
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
@@ -1326,6 +1326,8 @@ impl CycleDetector for CueCycleDetector {
 #[derive(Copy, Clone, Debug, Default)]
 pub struct CueDefaultResolver;
 
+mod patterns;
+
 impl CueDefaultResolver {
     fn normalize_disjunction_inner(
         &self,
@@ -1333,6 +1335,7 @@ impl CueDefaultResolver {
         is_marked_disjunction: bool,
         arena: &mut EvalArena,
         interner: Option<&FxInterner>,
+        hir: Option<&HirArena>,
         span: Span,
     ) -> VertexValue {
         let ops = CueNumericOps::default();
@@ -1345,7 +1348,13 @@ impl CueDefaultResolver {
             let value = &arena.vertex(vertex).value;
             if let Some(existing) = variants.iter_mut().find(|branch| {
                 branch.vertex == vertex
-                    || branches_equivalent(&arena.vertex(branch.vertex).value, value, arena, &ops)
+                    || branches_equivalent(
+                        &arena.vertex(branch.vertex).value,
+                        value,
+                        arena,
+                        &ops,
+                        hir,
+                    )
             }) {
                 existing.is_default |= is_default;
             } else {
@@ -1451,7 +1460,7 @@ impl DefaultResolver for CueDefaultResolver {
         arena: &mut EvalArena,
         span: Span,
     ) -> VertexValue {
-        self.normalize_disjunction_inner(branches, is_marked_disjunction, arena, None, span)
+        self.normalize_disjunction_inner(branches, is_marked_disjunction, arena, None, None, span)
     }
 
     fn normalize_disjunction_with_interner(
@@ -1467,6 +1476,25 @@ impl DefaultResolver for CueDefaultResolver {
             is_marked_disjunction,
             arena,
             Some(interner),
+            None,
+            span,
+        )
+    }
+
+    fn normalize_disjunction_with_hir(
+        &self,
+        branches: Vec<(bool, VertexId)>,
+        is_marked_disjunction: bool,
+        arena: &mut EvalArena,
+        hir: &HirArena,
+        span: Span,
+    ) -> VertexValue {
+        self.normalize_disjunction_inner(
+            branches,
+            is_marked_disjunction,
+            arena,
+            Some(hir.interner()),
+            Some(hir),
             span,
         )
     }
@@ -1477,12 +1505,13 @@ pub(crate) fn branches_equivalent(
     b: &VertexValue,
     arena: &EvalArena,
     ops: &CueNumericOps,
+    hir: Option<&HirArena>,
 ) -> bool {
     match (a, b) {
         (VertexValue::Struct(sa), VertexValue::Struct(sb)) => {
             match (&sa.embedded_scalar, &sb.embedded_scalar) {
                 (Some(sca), Some(scb)) => {
-                    if !branches_equivalent(sca, scb, arena, ops) {
+                    if !branches_equivalent(sca, scb, arena, ops, hir) {
                         return false;
                     }
                     // Two structs that both collapse to equal embedded scalars and have no regular
@@ -1498,6 +1527,7 @@ pub(crate) fn branches_equivalent(
                                         &arena.vertex(fb.value).value,
                                         arena,
                                         ops,
+                                        hir,
                                     )
                             })
                         });
@@ -1510,7 +1540,7 @@ pub(crate) fn branches_equivalent(
                     {
                         return false;
                     }
-                    return branches_equivalent(sca, b, arena, ops);
+                    return branches_equivalent(sca, b, arena, ops, hir);
                 }
                 (None, Some(scb)) => {
                     if !sb.fields.is_empty()
@@ -1519,7 +1549,7 @@ pub(crate) fn branches_equivalent(
                     {
                         return false;
                     }
-                    return branches_equivalent(a, scb, arena, ops);
+                    return branches_equivalent(a, scb, arena, ops, hir);
                 }
                 (None, None) => {}
             }
@@ -1533,12 +1563,15 @@ pub(crate) fn branches_equivalent(
                 return false;
             }
             for (pa, pb) in sa.patterns.iter().zip(sb.patterns.iter()) {
-                if !branches_equivalent(
-                    &arena.vertex(pa.pattern).value,
-                    &arena.vertex(pb.pattern).value,
-                    arena,
-                    ops,
-                ) {
+                if !patterns::same_template(pa, pb, arena, hir)
+                    || !branches_equivalent(
+                        &arena.vertex(pa.pattern).value,
+                        &arena.vertex(pb.pattern).value,
+                        arena,
+                        ops,
+                        hir,
+                    )
+                {
                     return false;
                 }
             }
@@ -1595,6 +1628,7 @@ pub(crate) fn branches_equivalent(
                     &arena.vertex(slot_b.value).value,
                     arena,
                     ops,
+                    hir,
                 ) {
                     return false;
                 }
@@ -1607,7 +1641,7 @@ pub(crate) fn branches_equivalent(
                 && sa.closed_sets.is_empty()
                 && sa.patterns.is_empty()
             {
-                return branches_equivalent(sca, b, arena, ops);
+                return branches_equivalent(sca, b, arena, ops, hir);
             }
             false
         }
@@ -1617,7 +1651,7 @@ pub(crate) fn branches_equivalent(
                 && sb.closed_sets.is_empty()
                 && sb.patterns.is_empty()
             {
-                return branches_equivalent(a, scb, arena, ops);
+                return branches_equivalent(a, scb, arena, ops, hir);
             }
             false
         }
@@ -1686,19 +1720,54 @@ pub(crate) fn branches_equivalent(
                 return false;
             }
             for (&ea, &eb) in la.elems.iter().zip(lb.elems.iter()) {
-                if !branches_equivalent(&arena.vertex(ea).value, &arena.vertex(eb).value, arena, ops)
-                {
+                if !branches_equivalent(
+                    &arena.vertex(ea).value,
+                    &arena.vertex(eb).value,
+                    arena,
+                    ops,
+                    hir,
+                ) {
                     return false;
                 }
             }
             match (la.open_elem, lb.open_elem) {
-                (Some(oa), Some(ob)) => {
-                    branches_equivalent(&arena.vertex(oa).value, &arena.vertex(ob).value, arena, ops)
-                }
+                (Some(oa), Some(ob)) => branches_equivalent(
+                    &arena.vertex(oa).value,
+                    &arena.vertex(ob).value,
+                    arena,
+                    ops,
+                    hir,
+                ),
                 (None, None) => true,
                 _ => false,
             }
         }
+        // CUE equality may select defaults. Here even the non-default
+        // alternatives matter since a later conjunct can still select one.
+        (VertexValue::Disjunction(x), VertexValue::Disjunction(y)) => {
+            // Compare in the same order as CUE, with marked alternatives
+            // first and the declaration order preserved in each group.
+            fn ordered(d: &DisjunctionData) -> impl Iterator<Item = VertexId> + '_ {
+                d.variants
+                    .iter()
+                    .filter(|v| v.is_default)
+                    .chain(d.variants.iter().filter(|v| !v.is_default))
+                    .map(|v| v.vertex)
+            }
+            Arc::ptr_eq(x, y)
+                || (x.variants.len() == y.variants.len()
+                    && ordered(x).zip(ordered(y)).all(|(l, r)| {
+                        l == r
+                            || branches_equivalent(
+                                &arena.vertex(l).value,
+                                &arena.vertex(r).value,
+                                arena,
+                                ops,
+                                hir,
+                            )
+                    }))
+        }
+        (VertexValue::Disjunction(_), _) | (_, VertexValue::Disjunction(_)) => false,
         _ => vertex_values_structurally_equal(a, b, arena, ops) == Some(true),
     }
 }
@@ -2170,6 +2239,15 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
             unified_branches.push((false, eval_uid));
         }
 
+        if let Some((arena, hir)) = ctx.arena_and_hir_mut() {
+            return self.defaults.normalize_disjunction_with_hir(
+                unified_branches,
+                marked,
+                arena,
+                hir,
+                span,
+            );
+        }
         let (arena, interner) = ctx.arena_and_interner_mut();
         self.defaults.normalize_disjunction_with_interner(
             unified_branches,

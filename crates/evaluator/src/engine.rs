@@ -440,6 +440,10 @@ where
         (&mut self.state.arena, self.state.hir.interner())
     }
 
+    fn arena_and_hir_mut(&mut self) -> Option<(&mut EvalArena, &HirArena)> {
+        Some((&mut self.state.arena, self.state.hir))
+    }
+
     fn eval_vertex_id(&mut self, id: VertexId) -> VertexId {
         eval_vertex_with_policies(
             id,
@@ -1789,6 +1793,7 @@ where
                         pb_val,
                         &state.arena,
                         &ops,
+                        Some(state.hir),
                     )
             });
             if !matched {
@@ -3441,11 +3446,11 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                 branches.push((b.is_default, cand));
             }
         }
-        let norm = default_resolver.normalize_disjunction_with_interner(
+        let norm = default_resolver.normalize_disjunction_with_hir(
             branches,
             d.has_marked_default,
             &mut state.arena,
-            state.hir.interner(),
+            state.hir,
             span,
         );
         if let VertexValue::Struct(ref st) = norm {
@@ -5460,11 +5465,11 @@ fn expand_struct<R, B, C, CD, DR>(
             && !base_st.has_ellipsis
         {
             let split = disjunction_splits.pop().unwrap();
-            let value = default_resolver.normalize_disjunction_with_interner(
+            let value = default_resolver.normalize_disjunction_with_hir(
                 split.branches,
                 split.has_default,
                 &mut state.arena,
-                state.hir.interner(),
+                state.hir,
                 span,
             );
             let target = state.arena.vertex_mut(target_vid);
@@ -5757,11 +5762,11 @@ fn expand_struct<R, B, C, CD, DR>(
                 (is_def, vid)
             })
             .collect();
-        let norm = default_resolver.normalize_disjunction_with_interner(
+        let norm = default_resolver.normalize_disjunction_with_hir(
             branch_vertices,
             any_marked_default,
             &mut state.arena,
-            state.hir.interner(),
+            state.hir,
             span,
         );
         let synced = match &norm {
