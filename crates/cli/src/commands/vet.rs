@@ -60,22 +60,38 @@ impl CliCommand for VetCommand {
         };
 
         let mut value_errors = Vec::new();
-        let mut incomplete_errors = Vec::new();
-        let mut validate = |val: &rscue_evaluator::EvaluatedValue| {
-            if self.all_errors || value_errors.is_empty() {
-                let collected = collect_value_diagnostics(val, self.all_errors);
-                let retain_source = !collected.is_clean();
-                value_errors.extend(collected.hard_errors);
-                incomplete_errors.extend(collected.incomplete_errors);
-                if !retain_source {
-                    ValidationAction::Discard
-                } else if self.all_errors {
-                    ValidationAction::RetainAll
-                } else {
-                    ValidationAction::Retain
+        let mut incomplete_instances = false;
+        let mut validate = |val: &rscue_evaluator::EvaluatedValue, input: Option<Span>| {
+            let mut collected = collect_value_diagnostics(val, true);
+            if collected.is_clean() {
+                return ValidationAction::Discard;
+            }
+            if let Some(span) = input {
+                for error in &mut collected.incomplete_errors {
+                    if error.message.ends_with("field is required but not present") {
+                        if !error.span.is_dummy() {
+                            error
+                                .secondary
+                                .push(rscue_core::SecondarySpan::bare(error.span));
+                        }
+                        error.span = span;
+                    }
                 }
+            } else if self.args.concrete.is_none() && collected.has_incomplete_errors() {
+                incomplete_instances = true;
+            }
+            // Each independent data record is a final instance unless -c=false
+            // explicitly allows partial data. Keep document order across calls.
+            let concrete = self.args.concrete.unwrap_or(input.is_some());
+            let errors = collected.into_errors(concrete, self.all_errors);
+            if errors.is_empty() {
+                return ValidationAction::Discard;
+            }
+            value_errors.extend(errors);
+            if self.all_errors {
+                ValidationAction::RetainAll
             } else {
-                ValidationAction::Discard
+                ValidationAction::Retain
             }
         };
         let mut batch = evaluate_command(
@@ -99,48 +115,22 @@ impl CliCommand for VetCommand {
             .cloned()
             .collect();
         for (_, val) in &batch.items {
-            validate(val);
+            validate(val, None);
         }
         hard_errors.extend(value_errors);
-
         if !hard_errors.is_empty() {
-            if !self.all_errors {
-                hard_errors.truncate(1);
-            }
-            let count = hard_errors.len();
             batch.locate_errors(&mut hard_errors);
             ctx.emit_diagnostics(&hard_errors, &batch.source_map)?;
-            return Err(CliError::Reported { count });
+            return Err(CliError::Reported {
+                count: hard_errors.len(),
+            });
         }
 
-        if !incomplete_errors.is_empty() {
-            // An independent data document is a final instance. Report
-            // its missing fields directly, including a selected schema.
-            match self
-                .args
-                .concrete
-                .or_else(|| batch.items.is_empty().then_some(true))
-            {
-                Some(false) => return Ok(0),
-                Some(true) => {
-                    if !self.all_errors {
-                        incomplete_errors.truncate(1);
-                    }
-                    let count = incomplete_errors.len();
-                    ctx.emit_diagnostics(&incomplete_errors, &batch.source_map)?;
-                    return Err(CliError::Reported { count });
-                }
-                None => {
-                    let diag = Diagnostic::error(
-                        Span::dummy(),
-                        "some instances are incomplete; use the -c flag to show errors or -c=false to allow incomplete instances",
-                    );
-                    ctx.emit_diagnostics(&[diag], &batch.source_map)?;
-                    return Err(CliError::Reported { count: 1 });
-                }
-            }
+        if incomplete_instances {
+            return Err(CliError::Plain(
+                "some instances are incomplete; use the -c flag to show errors or -c=false to allow incomplete instances".into(),
+            ));
         }
-
         Ok(0)
     }
 }

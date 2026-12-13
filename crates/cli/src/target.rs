@@ -507,7 +507,7 @@ pub fn execute_eval_request_with_fs<F: FileSystem>(
 // location improvement for one record must not short-circuit later records.
 #[derive(PartialEq, Eq)]
 pub(crate) enum ValidationAction { Discard, Retain, RetainAll }
-type ValidationVisitor<'a> = dyn FnMut(&EvaluatedValue) -> ValidationAction + Send + 'a;
+type ValidationVisitor<'a> = dyn FnMut(&EvaluatedValue, Option<rscue_core::Span>) -> ValidationAction + Send + 'a;
 
 /// Keep the streaming path for independent documents. Explicit placement
 /// groups records within each input before unifying them with the package.
@@ -743,8 +743,9 @@ fn evaluate_inputs<F: FileSystem>(
                 for entry in documents {
                     let doc = entry?;
                     let id = source_map.next_file_id();
-                    let value = session.validate(&doc.value, rscue_core::Span::new(id, 0, 0));
-                    let action = consume(&value);
+                    let span = rscue_core::Span::new(id, 0, 0);
+                    let value = session.validate(&doc.value, span);
+                    let action = consume(&value, Some(span));
                     if action != ValidationAction::Discard {
                         if action == ValidationAction::Retain {
                             interpret::report_selected_conflict(
@@ -801,6 +802,9 @@ fn evaluate_inputs<F: FileSystem>(
                 pkg_name.as_deref(),
             );
 
+            // Evaluate each record in the same data-first order as the
+            // merged and precompiled paths, restoring the package afterwards.
+            doc_loaded.packages[primary_idx].files.rotate_right(1);
             let batch = eval_loaded_cue_only(
                 fs,
                 ctx,
@@ -814,10 +818,11 @@ fn evaluate_inputs<F: FileSystem>(
             all_diags.extend(batch.diagnostics);
             batch_map = batch.source_map;
             // Only the injected file changes between independent evaluations.
+            doc_loaded.packages[primary_idx].files.rotate_left(1);
             doc_loaded.packages[primary_idx].files.pop();
             for (expr, value) in batch.items {
                 if let Some(consume) = &mut visit {
-                    consume(&value);
+                    consume(&value, None);
                 } else {
                     let label = if req.expressions.is_empty() {
                         doc.display_name()
@@ -1023,7 +1028,7 @@ fn eval_data_against_schemas(
 
         if expressions.is_empty() {
             if let Some(consume) = &mut visit {
-                consume(&doc_out.value);
+                consume(&doc_out.value, None);
             } else {
                 items.push((doc.display_name(), doc_out.value));
             }

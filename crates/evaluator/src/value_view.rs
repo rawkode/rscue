@@ -12,16 +12,18 @@ use std::sync::Arc;
 
 use rscue_core::{
     Attr, BottomData, BottomInfo, BottomKind, BoundOp, CueFloat, CueInt, CueNumericOps,
-    Diagnostic, FieldInfo, FxInterner, Interner, NumericOps, Span, ValidatorConstraint,
+    Diagnostic, FieldInfo, FxInterner, Interner, NumericOps, Span, Spanned, ValidatorConstraint,
     ValidatorError, ValueKind, ValueView,
 };
+use rscue_hir::HirArena;
 use rscue_parser::FieldConstraint;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use crate::error::BottomPayload;
 use crate::graph::{
-    BoundConstraint, BoundRhs, DisjunctionData, EvalArena, EvalState, VertexId, VertexValue,
+    BoundConstraint, BoundRhs, ConjunctSource, DisjunctionData, EvalArena, EvalState, VertexId,
+    VertexValue,
 };
 
 // ============================================================================
@@ -346,6 +348,14 @@ pub(crate) fn format_float_cue(f: &CueFloat) -> String {
     s
 }
 
+/// Sparse diagnostic state, shared only by structs with unresolved fields.
+/// Entries use the same ordering as the frozen fields.
+#[derive(Clone, Debug, Default)]
+pub struct StructDiagnostics {
+    pending: Option<Arc<BottomData>>,
+    incomplete: Vec<(usize, Span)>,
+}
+
 // ============================================================================
 // Frozen Memoized DAG Node (`EvalNode` / `EvaluatedValue` / `EvalValueView`)
 // ============================================================================
@@ -365,7 +375,7 @@ pub enum EvalNode {
     Struct {
         fields: Vec<(FieldInfo, Arc<EvalNode>)>,
         field_index: Option<FxHashMap<String, usize>>,
-        pending_fields: Option<Arc<BottomData>>,
+        diagnostics: Option<Arc<StructDiagnostics>>,
         patterns: Vec<(Arc<EvalNode>, Arc<EvalNode>)>,
         attrs: Vec<Attr>,
         is_closed: bool,
@@ -439,10 +449,10 @@ impl ValueView for EvalNode {
                 | EvalNode::Bytes(Some(_)) => true,
                 EvalNode::Struct {
                     fields,
-                    pending_fields,
+                    diagnostics,
                     ..
                 } => {
-                    if pending_fields.is_some() {
+                    if diagnostics.as_ref().is_some_and(|d| d.pending.is_some()) {
                         return false;
                     }
                     let key = (node as *const EvalNode) as usize;
@@ -557,13 +567,29 @@ impl ValueView for EvalNode {
     }
 
     fn pending_fields(&self) -> Option<BottomInfo<'_>> {
-        match self {
-            Self::Struct {
-                pending_fields: Some(reason),
-                ..
-            } => Some(reason.as_info()),
-            _ => None,
-        }
+        let Self::Struct {
+            diagnostics: Some(diags),
+            ..
+        } = self
+        else {
+            return None;
+        };
+        Some(diags.pending.as_ref()?.as_info())
+    }
+
+    fn incomplete_field_span(&self, index: usize) -> Option<Span> {
+        let Self::Struct {
+            diagnostics: Some(diags),
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let entry = diags
+            .incomplete
+            .binary_search_by_key(&index, |&(i, _)| i)
+            .ok()?;
+        Some(diags.incomplete[entry].1)
     }
 
     #[inline]
@@ -797,6 +823,10 @@ impl ValueView for EvalValueView<'_> {
     fn pending_fields(&self) -> Option<BottomInfo<'_>> {
         self.node.pending_fields()
     }
+
+    fn incomplete_field_span(&self, index: usize) -> Option<Span> {
+        self.node.incomplete_field_span(index)
+    }
     #[inline]
     fn struct_len(&self) -> usize {
         self.node.struct_len()
@@ -899,7 +929,7 @@ impl EvaluatedValue {
         let root = EvalNode::Struct {
             fields: vec![(field, self.root)],
             field_index: None,
-            pending_fields: None,
+            diagnostics: None,
             patterns: Vec::new(),
             attrs: Vec::new(),
             is_closed: false,
@@ -1021,6 +1051,10 @@ impl ValueView for EvaluatedValue {
     fn pending_fields(&self) -> Option<BottomInfo<'_>> {
         self.root.pending_fields()
     }
+
+    fn incomplete_field_span(&self, index: usize) -> Option<Span> {
+        self.root.incomplete_field_span(index)
+    }
     #[inline]
     fn struct_len(&self) -> usize {
         self.root.struct_len()
@@ -1107,7 +1141,7 @@ pub fn freeze_vertex(
     interner: &FxInterner,
     memo: &mut FxHashMap<VertexId, Arc<EvalNode>>,
 ) -> Arc<EvalNode> {
-    freeze_vertex_impl(id, arena, interner, memo, false)
+    freeze_vertex_impl(id, arena, interner, memo, false, None)
 }
 
 /// Like [`freeze_vertex`], but only keeps what data exporters (JSON/YAML/text) and export
@@ -1121,7 +1155,7 @@ pub fn freeze_vertex_for_export(
     interner: &FxInterner,
     memo: &mut FxHashMap<VertexId, Arc<EvalNode>>,
 ) -> Arc<EvalNode> {
-    freeze_vertex_impl(id, arena, interner, memo, true)
+    freeze_vertex_impl(id, arena, interner, memo, true, None)
 }
 
 pub fn freeze_value(
@@ -1130,7 +1164,18 @@ pub fn freeze_value(
     interner: &FxInterner,
     memo: &mut FxHashMap<VertexId, Arc<EvalNode>>,
 ) -> Arc<EvalNode> {
-    freeze_value_impl(val, arena, interner, memo, false)
+    freeze_value_impl(val, arena, interner, memo, false, None)
+}
+
+/// A session can retain locations from the HIR before releasing it.
+pub(crate) fn freeze_evaluated(
+    id: VertexId,
+    arena: &EvalArena,
+    hir: &HirArena,
+    memo: &mut FxHashMap<VertexId, Arc<EvalNode>>,
+    export_only: bool,
+) -> Arc<EvalNode> {
+    freeze_vertex_impl(id, arena, hir.interner(), memo, export_only, Some(hir))
 }
 
 fn freeze_vertex_impl(
@@ -1139,6 +1184,7 @@ fn freeze_vertex_impl(
     interner: &FxInterner,
     memo: &mut FxHashMap<VertexId, Arc<EvalNode>>,
     export_only: bool,
+    hir: Option<&HirArena>,
 ) -> Arc<EvalNode> {
     if let Some(cached) = memo.get(&id) {
         return Arc::clone(cached);
@@ -1151,7 +1197,7 @@ fn freeze_vertex_impl(
     let node = if vertex.state == EvalState::Unstarted && vertex.conjuncts.is_empty() {
         Arc::new(EvalNode::Top)
     } else {
-        freeze_value_impl(&vertex.value, arena, interner, memo, export_only)
+        freeze_value_impl(&vertex.value, arena, interner, memo, export_only, hir)
     };
     memo.insert(id, Arc::clone(&node));
     node
@@ -1163,6 +1209,7 @@ fn freeze_value_impl(
     interner: &FxInterner,
     memo: &mut FxHashMap<VertexId, Arc<EvalNode>>,
     export_only: bool,
+    hir: Option<&HirArena>,
 ) -> Arc<EvalNode> {
     if let Some(error) = crate::schema_match::pending_error(val) {
         return Arc::new(EvalNode::Bottom(error.to_bottom_data()));
@@ -1319,7 +1366,7 @@ fn freeze_value_impl(
                 if let Some(b) = crate::lattice::extract_first_hard_bottom(val, arena) {
                     return Arc::new(EvalNode::Bottom(b.to_bottom_data()));
                 }
-                return freeze_value_impl(scalar, arena, interner, memo, export_only);
+                return freeze_value_impl(scalar, arena, interner, memo, export_only, hir);
             }
             let mut fields = Vec::with_capacity(st.fields.len());
             let mut field_index = if !export_only && st.fields.len() > 8 {
@@ -1340,6 +1387,7 @@ fn freeze_value_impl(
             } else {
                 &order
             };
+            let mut incomplete = Vec::new();
             let top_node = export_only.then(|| Arc::new(EvalNode::Top));
             for (idx, slot) in st.iter_export_fields_with(iter_order).enumerate() {
                 let label_str = interner.resolve(slot.label).to_string();
@@ -1373,8 +1421,46 @@ fn freeze_value_impl(
                 {
                     Arc::clone(top)
                 } else {
-                    freeze_vertex_impl(slot.value, arena, interner, memo, export_only)
+                    freeze_vertex_impl(slot.value, arena, interner, memo, export_only, hir)
                 };
+                if let Some(hir) = hir
+                    && !is_optional
+                    && !is_definition
+                    && !is_hidden
+                    && (info.is_required
+                        || matches!(
+                            child.as_ref(),
+                            EvalNode::Top
+                                | EvalNode::Number
+                                | EvalNode::Bool(None)
+                                | EvalNode::Int(None)
+                                | EvalNode::Float(None)
+                                | EvalNode::String(None)
+                                | EvalNode::Bytes(None)
+                                | EvalNode::Bound { .. }
+                                | EvalNode::Validator { .. }
+                                | EvalNode::Disjunction {
+                                    default_node: None,
+                                    ..
+                                }
+                        ))
+                {
+                    let v = arena.vertex(slot.value);
+                    let origin = if info.is_required {
+                        v.span
+                    } else {
+                        v.conjuncts
+                            .iter()
+                            .find_map(|c| match c.source {
+                                ConjunctSource::Expr(expr) => Some(hir.expr(expr).span()),
+                                _ => None,
+                            })
+                            .unwrap_or(v.span)
+                    };
+                    if !origin.is_dummy() {
+                        incomplete.push((fields.len(), origin));
+                    }
+                }
                 fields.push((info, child));
             }
             let pattern_count = if export_only { 0 } else { st.patterns.len() };
@@ -1387,7 +1473,12 @@ fn freeze_value_impl(
             EvalNode::Struct {
                 fields,
                 field_index,
-                pending_fields: st.pending_fields.clone(),
+                diagnostics: (!incomplete.is_empty() || st.pending_fields.is_some()).then(|| {
+                    Arc::new(StructDiagnostics {
+                        pending: st.pending_fields.clone(),
+                        incomplete,
+                    })
+                }),
                 patterns,
                 attrs: if export_only {
                     Vec::new()
@@ -1401,11 +1492,11 @@ fn freeze_value_impl(
             let elems = list
                 .elems
                 .iter()
-                .map(|&eid| freeze_vertex_impl(eid, arena, interner, memo, export_only))
+                .map(|&eid| freeze_vertex_impl(eid, arena, interner, memo, export_only, hir))
                 .collect();
             let open_elem = list
                 .open_elem
-                .map(|oe| freeze_vertex_impl(oe, arena, interner, memo, export_only));
+                .map(|oe| freeze_vertex_impl(oe, arena, interner, memo, export_only, hir));
             EvalNode::List {
                 elems,
                 is_open: list.is_open && list.open_elem.is_some(),
@@ -1444,13 +1535,13 @@ fn freeze_value_impl(
                 .map(|b| {
                     (
                         b.is_default,
-                        freeze_vertex_impl(b.vertex, arena, interner, memo, export_only),
+                        freeze_vertex_impl(b.vertex, arena, interner, memo, export_only, hir),
                     )
                 })
                 .collect();
             let default_node = disj
                 .default_vertex
-                .map(|dv| freeze_vertex_impl(dv, arena, interner, memo, export_only));
+                .map(|dv| freeze_vertex_impl(dv, arena, interner, memo, export_only, hir));
             EvalNode::Disjunction {
                 variants,
                 default_node,

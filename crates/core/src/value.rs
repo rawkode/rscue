@@ -488,6 +488,13 @@ pub trait ValueView {
         None
     }
 
+    /// Location of an incomplete or required field when the source is known.
+    /// Concrete data and values without source files can omit this metadata.
+    #[inline]
+    fn incomplete_field_span(&self, _index: usize) -> Option<Span> {
+        None
+    }
+
     /// Returns the number of fields in a struct (0 for non-structs).
     #[inline]
     fn struct_len(&self) -> usize {

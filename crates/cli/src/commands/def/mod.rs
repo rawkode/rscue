@@ -124,7 +124,7 @@ impl CliCommand for DefCommand {
                 append(&mut output, format, &prepare(text)?);
             }
         } else {
-            let batch = execute_eval_request(
+            let mut batch = execute_eval_request(
                 ctx,
                 &EvalRequest {
                     inputs: &args.inputs,
@@ -143,9 +143,13 @@ impl CliCommand for DefCommand {
                 .cloned()
                 .collect();
             for (_, value) in &batch.items {
-                errors.extend(collect_value_diagnostics(value, false).hard_errors);
+                errors.extend(collect_value_diagnostics(value, true).into_errors(false, false));
+                if !errors.is_empty() {
+                    break;
+                }
             }
             if !errors.is_empty() {
+                batch.locate_errors(&mut errors);
                 ctx.emit_diagnostics(&errors, &batch.source_map)?;
                 return Err(CliError::Reported {
                     count: errors.len(),

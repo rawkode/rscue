@@ -68,6 +68,8 @@ pub(super) struct BatchRenderPlan<'a> {
     pub exporter: AnyExporter,
     pub package_header: Option<&'a str>,
     pub expression_headers: bool,
+    /// Evaluation reports each independent record. Export stops at the first failing one.
+    pub evaluate_all: bool,
     require_concrete: bool,
     compact_cue: bool,
     separator: &'static [u8],
@@ -80,6 +82,7 @@ impl BatchRenderPlan<'_> {
             compact_cue: encoding == OutputFormatArg::CueCompact,
             package_header: None,
             expression_headers: false,
+            evaluate_all: false,
             require_concrete,
             separator: match ExportFormat::from(encoding) {
                 ExportFormat::Cue => b"// ---\n",
@@ -114,46 +117,49 @@ pub(super) fn render_batch(
     // Validate and export every item up front (in parallel for multi-package batches such
     // as `./...`); results are then consumed in item order, exactly as a sequential pass.
     let rendered = if errors.is_empty() || all_errors {
-        render_items(&batch.items, plan, all_errors)
+        render_items(&batch.items, plan)
     } else {
         Vec::new()
     };
 
-    for item in &rendered {
-        errors.extend(item.collected.hard_errors.iter().cloned());
-        if plan.require_concrete {
-            errors.extend(item.collected.incomplete_errors.iter().cloned());
-        }
-        if !all_errors && !errors.is_empty() {
+    // Keep successful independent values for stdout. Files are still staged
+    // atomically and are never opened if any input was invalid.
+    let bad_inputs = !errors.is_empty();
+    let mut buffers = Vec::with_capacity(rendered.len());
+    for (index, item) in rendered.into_iter().enumerate() {
+        let issues = item
+            .collected
+            .into_errors(plan.require_concrete, all_errors);
+        if !issues.is_empty() {
+            errors.extend(issues);
+            if plan.evaluate_all || all_errors {
+                continue;
+            }
             break;
         }
-    }
-
-    if !errors.is_empty() {
-        if !all_errors {
-            errors.truncate(1);
-        }
-        batch.locate_errors(&mut errors);
-        ctx.emit_diagnostics(&errors, &batch.source_map)?;
-        return Err(CliError::Reported {
-            count: errors.len(),
-        });
-    }
-
-    // Complete fallible rendering before touching stdout or truncating an output file.
-    let mut buffers = Vec::with_capacity(rendered.len());
-    for item in rendered {
-        match item.exported {
+        let bytes = match item.exported {
             Ok(bytes) if plan.compact_cue => {
                 let text = std::str::from_utf8(&bytes).map_err(plain)?;
-                buffers.push(compact_cue(text)?.into_bytes());
+                compact_cue(text)?.into_bytes()
             }
-            Ok(bytes) => buffers.push(bytes),
+            Ok(bytes) => bytes,
             Err(err) => {
-                let diag = export_error_to_diagnostic(&err);
-                ctx.emit_diagnostics(&[diag], &batch.source_map)?;
-                return Err(CliError::Reported { count: 1 });
+                errors.push(export_error_to_diagnostic(&err));
+                if plan.evaluate_all || all_errors {
+                    continue;
+                }
+                break;
             }
+        };
+        buffers.push((index, bytes));
+    }
+    if !errors.is_empty() {
+        batch.locate_errors(&mut errors);
+        ctx.emit_diagnostics(&errors, &batch.source_map)?;
+        if bad_inputs || buffers.is_empty() || outfile.is_some_and(|p| p != Path::new("-")) {
+            return Err(CliError::Reported {
+                count: errors.len(),
+            });
         }
     }
     write_output_with(ctx, outfile, force, OutputKind::Explicit, |sink| {
@@ -162,7 +168,8 @@ pub(super) fn render_batch(
             sink.write_bytes(&rawarg::to_bytes(package))?;
             sink.write_str("\n\n")?;
         }
-        for (index, ((label, _), bytes)) in batch.items.iter().zip(buffers).enumerate() {
+        for (index, (source, bytes)) in buffers.into_iter().enumerate() {
+            let label = &batch.items[source].0;
             if plan.expression_headers {
                 sink.write_str("// ")?;
                 sink.write_str(label)?;
@@ -173,19 +180,25 @@ pub(super) fn render_batch(
             sink.write_bytes(&bytes)?;
         }
         Ok(())
-    })
+    })?;
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(CliError::Reported {
+            count: errors.len(),
+        })
+    }
 }
 
 fn render_item(
     value: &EvaluatedValue,
     plan: &BatchRenderPlan<'_>,
-    all_errors: bool,
 ) -> RenderedItem {
     let collected = if matches!(&plan.exporter, AnyExporter::Cue(cue) if cue.inline_errors()) {
         // Parsing, loading and compilation errors remain in batch.diagnostics.
         CollectedValidation::default()
     } else {
-        collect_value_diagnostics(value, all_errors)
+        collect_value_diagnostics(value, true)
     };
     let mut bytes = Vec::new();
     let exported = plan.exporter.export_to(value, &mut bytes).map(|()| bytes);
@@ -198,17 +211,16 @@ fn render_item(
 fn render_items(
     items: &[(String, EvaluatedValue)],
     plan: &BatchRenderPlan<'_>,
-    all_errors: bool,
 ) -> Vec<RenderedItem> {
     if items.len() < 4 {
         return items
             .iter()
-            .map(|(_, value)| render_item(value, plan, all_errors))
+            .map(|(_, value)| render_item(value, plan))
             .collect();
     }
 
     items
         .par_iter()
-        .map(|(_, value)| render_item(value, plan, all_errors))
+        .map(|(_, value)| render_item(value, plan))
         .collect()
 }

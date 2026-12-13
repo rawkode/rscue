@@ -22,7 +22,7 @@ use crate::engine::{CueEvalEngine, EngineSnapshot, TagBinding};
 use crate::error::EvalError;
 use crate::graph::{ResolvedImportEntry, VertexValue};
 use crate::traits::Evaluator;
-use crate::value_view::{EvalNode, EvaluatedValue, freeze_vertex, freeze_vertex_for_export};
+use crate::value_view::{EvalNode, EvaluatedValue, freeze_evaluated};
 
 const EXPR_SYNTHETIC_FIELD: &str = "_rscue_eval_expr_";
 
@@ -633,11 +633,12 @@ impl CueEvaluator {
                             engine.eval_vertex(vertex);
                             engine.materialize_recursive(vertex);
                         }
-                        let node = freeze_vertex(
+                        let node = freeze_evaluated(
                             vertex,
                             &engine.state.arena,
-                            engine.state.hir.interner(),
+                            engine.state.hir,
                             &mut memo,
+                            false,
                         );
                         roots.push((
                             loaded.packages[idx].import_path.clone(),
@@ -657,16 +658,12 @@ impl CueEvaluator {
             let mut memo: FxHashMap<_, Arc<EvalNode>> = FxHashMap::default();
             for &ridx in &loaded.roots {
                 let root_vid = engine.eval_package(ridx);
-                let freeze = if options.export_data_only {
-                    freeze_vertex_for_export
-                } else {
-                    freeze_vertex
-                };
-                let node = freeze(
+                let node = freeze_evaluated(
                     root_vid,
                     &engine.state.arena,
-                    engine.state.hir.interner(),
+                    engine.state.hir,
                     &mut memo,
+                    options.export_data_only,
                 );
                 let eval_val = EvaluatedValue::with_diagnostics(node, Arc::clone(&shared));
                 let key = loaded.packages[ridx].import_path.clone();
@@ -727,11 +724,6 @@ impl CueEvaluator {
         let next = AtomicUsize::new(0);
         let results: Mutex<Vec<Option<(String, EvaluatedValue)>>> = Mutex::new(vec![None; n]);
 
-        let freeze = if options.export_data_only {
-            freeze_vertex_for_export
-        } else {
-            freeze_vertex
-        };
         let import_targets_by_pkg = build_import_targets(self.stdlib, loaded, compiled_pkgs);
         let base_snapshot = preevaluate_shared_deps(
             self.stdlib,
@@ -781,11 +773,12 @@ impl CueEvaluator {
                 }
                 let ridx = loaded.roots[i];
                 let root_vid = engine.eval_package(ridx);
-                let node = freeze(
+                let node = freeze_evaluated(
                     root_vid,
                     &engine.state.arena,
-                    engine.state.hir.interner(),
+                    engine.state.hir,
                     &mut memo,
+                    options.export_data_only,
                 );
                 let item = (
                     loaded.packages[ridx].import_path.clone(),

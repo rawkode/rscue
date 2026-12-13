@@ -143,11 +143,12 @@ impl SchemaSession<'_, '_> {
             engine.eval_vertex(target);
             engine.materialize_recursive(target);
         }
-        let node = freeze_vertex(
+        let node = freeze_evaluated(
             target,
             &engine.state.arena,
-            engine.state.hir.interner(),
+            engine.state.hir,
             &mut FxHashMap::default(),
+            false,
         );
         EvaluatedValue::with_diagnostics(node, Arc::clone(&schema.diagnostics))
     }

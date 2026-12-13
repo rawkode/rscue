@@ -267,6 +267,22 @@ pub struct CollectedValidation {
 }
 
 impl CollectedValidation {
+    /// Keep independent field errors in path order within each document.
+    /// An error in one field does not make other fields irrelevant.
+    pub(crate) fn into_errors(mut self, concrete: bool, all: bool) -> Vec<Diagnostic> {
+        if concrete {
+            self.hard_errors.append(&mut self.incomplete_errors);
+        }
+        let mut errors = self.hard_errors;
+        if errors.len() > 1 {
+            errors.sort_by(|a, b| a.value_path.cmp(&b.value_path));
+            if !all {
+                errors.dedup();
+            }
+        }
+        errors
+    }
+
     pub fn is_clean(&self) -> bool {
         self.hard_errors.is_empty() && self.incomplete_errors.is_empty()
     }
@@ -353,12 +369,22 @@ fn collect_rec<'a>(
                         if in_exported_data {
                             let p = format_segments(path);
                             out.incomplete_errors.push(Diagnostic::error(
-                                Span::dummy(),
+                                val.incomplete_field_span(i).unwrap_or_else(Span::dummy),
                                 format!("{p}: field is required but not present"),
-                            ));
+                            ).with_value_path(&p));
                         }
                     } else {
+                        let before = out.incomplete_errors.len();
                         collect_rec(child, in_exported_data, all_errors, path, visited, out);
+                        if out.incomplete_errors.len() > before
+                            && let Some(origin) = val.incomplete_field_span(i)
+                        {
+                            for issue in &mut out.incomplete_errors[before..] {
+                                if issue.span.is_dummy() {
+                                    issue.span = origin;
+                                }
+                            }
+                        }
                     }
                 } else {
                     // Definitions and hidden fields must still reject hard bottom errors,
@@ -397,7 +423,7 @@ fn collect_rec<'a>(
                 out.incomplete_errors.push(Diagnostic::error(
                     Span::dummy(),
                     format_path_message(&p, "incomplete value: disjunction has no unique default"),
-                ));
+                ).with_value_path(&p));
             }
         }
         ValueKind::Top | ValueKind::Number | ValueKind::Bound | ValueKind::Validator => {
@@ -416,7 +442,7 @@ fn collect_rec<'a>(
                 out.incomplete_errors.push(Diagnostic::error(
                     Span::dummy(),
                     format_path_message(&p, &format!("incomplete value {desc}")),
-                ));
+                ).with_value_path(&p));
             }
         }
         ValueKind::Bool if val.as_bool().is_none() => {
@@ -449,7 +475,7 @@ fn push_incomplete_scalar(
         out.incomplete_errors.push(Diagnostic::error(
             Span::dummy(),
             format_path_message(&p, &format!("incomplete value {ty_name}")),
-        ));
+        ).with_value_path(&p));
     }
 }
 

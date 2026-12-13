@@ -81,6 +81,7 @@ impl CliCommand for EvalCommand {
         )?;
 
         let mut plan = BatchRenderPlan::new(encoding, require_concrete);
+        plan.evaluate_all = true;
         if format == ExportFormat::Cue {
             let options = if self.args.is_concrete() {
                 CueOptions::export()

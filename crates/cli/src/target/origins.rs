@@ -27,6 +27,7 @@ impl EvalBatch {
                 continue;
             };
             let key = error.message.ends_with("field not allowed");
+            let required = error.message.ends_with("field is required but not present");
             for span in std::iter::once(&mut error.span)
                 .chain(error.secondary.iter_mut().map(|s| &mut s.span))
             {
@@ -37,9 +38,21 @@ impl EvalBatch {
                 if !documents.contains_key(&name) {
                     load(&name, &mut pending, &mut documents, &mut self.source_map);
                 }
-                if let Some(doc) = documents.get(&name)
-                    && let Some(position) = doc.locations.get(path)
-                {
+                let Some(doc) = documents.get(&name) else {
+                    continue;
+                };
+                let mut location_path = path;
+                // A missing field has no position of its own. CUE points at
+                // the nearest present parent object and the schema declaration.
+                if required {
+                    while !location_path.is_empty() {
+                        location_path = location_path.rsplit_once('.').map_or("", |(p, _)| p);
+                        if doc.locations.contains_key(location_path) {
+                            break;
+                        }
+                    }
+                }
+                if let Some(position) = doc.locations.get(location_path) {
                     let offset = if key { position.key } else { position.value };
                     if let Ok(offset) = u32::try_from(offset) {
                         *span = Span::new(doc.file, offset, offset);
