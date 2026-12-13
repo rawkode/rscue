@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -46,3 +47,37 @@ jobs:
         env:
           GO_CUE_BIN: ${{ runner.temp }}/cue
         run: cargo +stable test --locked -p rscue-cli --test go_cue_smoke --test mod_registry -- --ignored
+
+      - name: Check out upstream CUE v0.18.0 test archives
+        uses: actions/checkout@v4
+        with:
+          repository: cue-lang/cue
+          ref: 81b90d2963ed1d60b99306e45507fe6d73f37bb5
+          sparse-checkout: cue/testdata
+          path: .fixtures/cue
+          persist-credentials: false
+
+      - name: Compare upstream export and eval results
+        env:
+          CUE_FIXTURES_DIR: ${{ github.workspace }}/.fixtures
+          GO_CUE_BIN: ${{ runner.temp }}/cue
+          CUE_REGISTRY: none
+          GOMAXPROCS: '2'
+        run: |
+          test -d "$CUE_FIXTURES_DIR/cue/cue/testdata"
+          test -x "$GO_CUE_BIN"
+          cargo +stable test --locked -p rscue-conformance --test milestone_b -- --nocapture
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.x'
+          cache: false
+
+      - name: Check get go against Go source and a local module proxy
+        run: |
+          RSCUE_GO_BIN="$(command -v go)" cargo +stable test --locked -p rscue-cli --test go_scripts -- --ignored go_source_with_toolchain
+
+      # Keep external availability out of the pull request gate.
+      - name: Exercise fresh and cached Kubernetes imports from CUE Central
+        if: github.event_name == 'workflow_dispatch'
+        run: cargo +stable test --locked -p rscue-cli --test central_registry -- --ignored
