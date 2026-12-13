@@ -1315,7 +1315,9 @@ fn deep_acyclic_chains_and_true_cycle_separation() {
             .any(|e| e.kind == BottomKind::StructuralCycle)
     );
 
-    let same_def_unroll_out = eval_src(
+    // The recursive lookup uses the list length known from the second
+    // conjunct. This is a solvable cycle, including in legacy alias syntax.
+    let same_def_unroll_out = eval_json(
         r#"
         _Q: [{pos: 0}, {pos: 1}]
         #d: [rn=string]: [...{pos: uint}] & _Q[0:len(#d[rn])]
@@ -1323,13 +1325,7 @@ fn deep_acyclic_chains_and_true_cycle_separation() {
         d: #d
         "#,
     );
-    assert!(
-        same_def_unroll_out
-            .value
-            .collect_errors()
-            .iter()
-            .any(|e| e.kind == BottomKind::StructuralCycle)
-    );
+    assert_eq!(same_def_unroll_out["d"]["ben"], serde_json::json!([{"pos": 0}]));
 
     // Mutual cyclic disjunction terminates rapidly without overflowing stack
     let mutual_disj_out = eval_src(

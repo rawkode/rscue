@@ -711,16 +711,14 @@ where
             if label.is_definition()
                 && state.arena.vertex(res).state == EvalState::Evaluated
                 && !has_evaluating_field
+                // A pattern or selector inspecting the definition currently
+                // being closed must read its lexical source. Replaying the
+                // same recipes here would keep making fresh field vertices,
+                // bypassing the cycle detector and partial-value redirects.
+                && !state.active_def_lookups.contains(&res)
                 && matches!(state.arena.vertex(res).value, VertexValue::Struct(_))
             {
-                if state.eval_depth > 1024
-                    || state
-                        .active_def_lookups
-                        .iter()
-                        .filter(|&&r| r == res)
-                        .count()
-                        >= 14
-                {
+                if state.eval_depth > 1024 {
                     return state.arena.alloc_val(
                         VertexValue::bottom(
                             BottomKind::StructuralCycle,

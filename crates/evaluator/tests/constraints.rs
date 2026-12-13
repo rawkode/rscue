@@ -161,3 +161,17 @@ fn arithmetic_checks_decimal_range_before_the_next_operation() {
     assert!(!evaluate(&format!("{src}x: _n9 * 10")).has_errors());
     assert!(evaluate(&format!("{src}x: _n9 * _n9")).has_errors());
 }
+
+#[test]
+fn recursive_pattern_slices_read_the_current_field_length() {
+    let source = r#"
+_Q: [{pos: 0}, {pos: 1}]
+#d: {[string]~(rn,_): [...{pos: uint}] & _Q[:len(#d[rn])]}
+#d: {ben: [{}], empty: [], both: [{}, {}]}
+d: #d
+"#;
+    assert_eq!(
+        export(source),
+        json!({"d":{"ben":[{"pos":0}],"empty":[],"both":[{"pos":0},{"pos":1}]}})
+    );
+}
