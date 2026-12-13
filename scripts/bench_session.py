@@ -1,10 +1,10 @@
 """Linux release comparisons for schema size, root selection, validation and diagnostics."""
+import argparse
 import json
 import os
 from pathlib import Path
 from statistics import median
 from subprocess import PIPE, run
-import sys
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
@@ -18,10 +18,16 @@ def measure(binary, args, expected):
     _, status, usage = os.wait4(pid, 0)
     if os.waitstatus_to_exitcode(status) != expected:
         raise RuntimeError(f"unexpected exit status for {binary} {args}: {status}")
-    return (perf_counter() - start) * 1000, usage.ru_maxrss / 1024
+    return {
+        "elapsed_ms": (perf_counter() - start) * 1000,
+        "cpu_ms": (usage.ru_utime + usage.ru_stime) * 1000,
+        "peak_mib": usage.ru_maxrss / 1024,
+    }
 
 
 def compare(label, args, *, expected=0, output=None):
+    if options.case and label not in options.case:
+        return
     # Verify the full ordered stream once, outside the timed section. Convert
     # numbers to Decimal just as the project benchmark does for actual output.
     if args[0] == "export":
@@ -33,18 +39,30 @@ def compare(label, args, *, expected=0, output=None):
             if not equal(documents(result.stdout.decode()), reference):
                 raise RuntimeError(f"{binary} produced an incorrect export for {label}")
     runs = {binary: [] for binary in binaries}
-    for i in range(5):
+    for i in range(options.runs):
         start = i % len(binaries)
         for binary in binaries[start:] + binaries[:start]:
             runs[binary].append(measure(binary, args, expected))
-    for binary, results in runs.items():
-        times, peaks = zip(*results)
-        print(label, binary, f"{median(times):.1f} ms, {median(peaks):.1f} MiB", flush=True)
+    samples[label] = {str(binary): rows for binary, rows in runs.items()}
+    for binary, rows in runs.items():
+        elapsed = median(row["elapsed_ms"] for row in rows)
+        peak = median(row["peak_mib"] for row in rows)
+        print(label, binary, f"{elapsed:.1f} ms, {peak:.1f} MiB", flush=True)
 
 
-binaries = [Path(arg).resolve() for arg in sys.argv[1:]]
-if not binaries:
-    raise SystemExit("usage: python3 scripts/bench_session.py target/release/rscue [other-binary ...]")
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("binaries", type=Path, nargs="+")
+parser.add_argument("--runs", type=int, default=5, help="samples per binary and case")
+parser.add_argument("--case", action="append", help="run only this workload label, repeat to select more")
+parser.add_argument("--samples", type=Path, help="save elapsed time, CPU time and peak RSS as JSON")
+options = parser.parse_args()
+binaries = [path.resolve() for path in options.binaries]
+if options.runs < 1:
+    parser.error("--runs must be positive")
+if len(set(binaries)) != len(binaries):
+    parser.error("each binary must be distinct")
+samples = {}
+samples_path = options.samples.resolve() if options.samples else None
 
 with TemporaryDirectory() as tmp:
     os.chdir(tmp)
@@ -132,3 +150,10 @@ with TemporaryDirectory() as tmp:
             ["export", "embed.cue"],
             output=[{"records": records}],
         )
+
+if missing := set(options.case or ()) - samples.keys():
+    parser.error(f"unknown workloads: {', '.join(sorted(missing))}")
+if samples_path:
+    with samples_path.open("x") as stream:
+        json.dump(samples, stream, indent=2)
+        stream.write("\n")
