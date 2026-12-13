@@ -44,6 +44,7 @@ struct State {
     repository_access: Option<RepositoryAccess>,
     oauth_refresh: Option<OAuthRefresh>,
     device_login: Option<DeviceLogin>,
+    device_error: Option<Response>,
     device_polls: usize,
     response_delay: Duration,
     oci_error: Option<Response>,
@@ -315,6 +316,15 @@ impl MockRegistry {
     /// Serves the OAuth device flow at `/login/device/code` and `/login/oauth/token`.
     pub fn enable_device_login(&self, login: DeviceLogin) {
         self.lock().device_login = Some(login);
+    }
+
+    /// Serve a non-OAuth error page for a device authorization request.
+    pub fn reject_device_authorization(&self, status: &'static str) {
+        self.lock().device_error = Some(Response::new(
+            status,
+            "text/html",
+            "<html>registry response body</html>",
+        ));
     }
 
     /// Delays every response, widening race windows in concurrency tests.
@@ -757,6 +767,9 @@ fn oauth_token_endpoint(state: &mut State, body: &str) -> Response {
 }
 
 fn device_code_endpoint(state: &State, addr: SocketAddr) -> Response {
+    if let Some(error) = &state.device_error {
+        return error.clone();
+    }
     let Some(login) = &state.device_login else {
         return Response::not_found();
     };

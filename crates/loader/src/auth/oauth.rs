@@ -182,6 +182,20 @@ impl RegistryOAuth {
             .send_form([("client_id", "")])
             .map_err(|e| auth_error(e.to_string()))?;
         let status = response.status().as_u16();
+        // Standard OCI registries often return a large HTML error here.
+        // Preserve the status for callers without copying that body into
+        // a diagnostic or interpreting it as an OAuth error.
+        if matches!(status, 404 | 405) {
+            return Err(LoaderError::RegistryError {
+                host: self
+                    .base
+                    .split_once("://")
+                    .map_or(self.base.as_str(), |(_, host)| host)
+                    .to_owned(),
+                status: Some(status),
+                message: response.status().to_string(),
+            });
+        }
         let body = read_limited(&mut response).map_err(|e| auth_error(e.to_string()))?;
         if !(200..300).contains(&status) {
             return Err(auth_error(retrieve_error(status, &body).to_string()));

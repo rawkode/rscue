@@ -247,6 +247,10 @@ impl Script {
         std::fs::create_dir(&work).unwrap();
         for (name, data) in files {
             let path = work.join(name);
+            if name.ends_with('/') {
+                std::fs::create_dir_all(&path).unwrap();
+                continue;
+            }
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, data).unwrap();
         }
@@ -352,6 +356,22 @@ impl Script {
                 self.env.insert((*key).to_owned(), value.to_owned());
                 Ok(())
             }
+            ("oauthregistry", [mode]) if !negated => {
+                let registry = MockRegistry::start();
+                match *mode {
+                    "device-code-not-found" => registry.reject_device_authorization("404 Not Found"),
+                    "device-code-method-not-allowed" => registry.reject_device_authorization("405 Method Not Allowed"),
+                    // The token fixture must complete without contacting the device endpoint.
+                    "device-code-expired" => registry.reject_device_authorization("400 Bad Request"),
+                    _ => return Err(format!("unknown oauthregistry mode {mode}")),
+                }
+                self.env.insert(
+                    "CUE_REGISTRY".into(),
+                    format!("{}+insecure", registry.host()),
+                );
+                self.registries.push(registry);
+                Ok(())
+            }
             ("memregistry", [options @ .., key]) if !negated => self.memregistry(options, key),
             ("get-manifest", [reference, file]) if !negated => self.get_manifest(reference, file),
             #[cfg(unix)]
@@ -415,14 +435,18 @@ impl Script {
                 }
                 Ok(())
             }
-            ("stdout" | "stderr", [count, pattern]) if count.starts_with("-count=") => {
-                let count = count[7..].parse::<usize>().map_err(|e| e.to_string())?;
-                let output = if name == "stdout" { &self.stdout } else { &self.stderr };
-                let found = Regex::new(&format!("(?m){pattern}")).map_err(|e| e.to_string())?.find_iter(output).count();
-                if (found == count) == negated { return Err(format!("{name} count for {pattern:?} is {found}: {output}")); }
-                Ok(())
-            }
-            ("stdout" | "stderr" | "grep", [pattern, rest @ ..]) => {
+            ("stdout" | "stderr" | "grep", mut args) => {
+                let count = if let [first, rest @ ..] = args
+                    && let Some(n) = first.strip_prefix("-count=")
+                {
+                    args = rest;
+                    Some(n.parse::<usize>().map_err(|e| e.to_string())?)
+                } else {
+                    None
+                };
+                let [pattern, rest @ ..] = args else {
+                    return Err(format!("missing {name} pattern"));
+                };
                 let output = match (name.as_str(), rest) {
                     ("stdout", []) => self.stdout.clone(),
                     ("stderr", []) => self.stderr.clone(),
@@ -431,12 +455,20 @@ impl Script {
                 };
                 let quoted = pattern.strip_prefix(r"\Q").map(regex::escape);
                 let pattern = quoted.as_deref().unwrap_or(pattern);
-                let found = Regex::new(&format!("(?m){pattern}"))
-                    .map_err(|e| e.to_string())?
-                    .is_match(&output);
-                if found == negated {
+                // Go treats a trailing opening brace as a literal. The Rust
+                // regex parser expects a repetition count after it.
+                let regex = Regex::new(&format!("(?m){pattern}")).or_else(|err| {
+                    let prefix = pattern.strip_suffix('{').ok_or(err)?;
+                    Regex::new(&format!(r"(?m){prefix}\{{"))
+                }).map_err(|e| e.to_string())?;
+                if let Some(count) = count {
+                    let found = regex.find_iter(&output).count();
+                    if (found == count) == negated {
+                        return Err(format!("{name} count for {pattern:?} is {found}: {output}"));
+                    }
+                } else if regex.is_match(&output) == negated {
                     return Err(format!(
-                        "{name} match for {pattern:?} is {found}:\n{output}"
+                        "{name} match for {pattern:?} is {negated}:\n{output}"
                     ));
                 }
                 Ok(())
