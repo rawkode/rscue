@@ -1450,7 +1450,7 @@ dependencies = [
 
 [[package]]
 name = "rscue-cli"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "clap",
  "ctrlc",
@@ -1481,7 +1481,7 @@ dependencies = [
 
 [[package]]
 name = "rscue-conformance"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "criterion",
  "rayon",
@@ -1497,7 +1497,7 @@ dependencies = [
 
 [[package]]
 name = "rscue-core"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "bigdecimal",
  "indexmap",
@@ -1510,7 +1510,7 @@ dependencies = [
 
 [[package]]
 name = "rscue-evaluator"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "bigdecimal",
  "num-bigint",
@@ -1531,7 +1531,7 @@ dependencies = [
 
 [[package]]
 name = "rscue-export"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "base64 0.22.1",
  "indexmap",
@@ -1545,7 +1545,7 @@ dependencies = [
 
 [[package]]
 name = "rscue-hir"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "rscue-core",
  "rscue-parser",
@@ -1556,7 +1556,7 @@ dependencies = [
 
 [[package]]
 name = "rscue-loader"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -1581,7 +1581,7 @@ dependencies = [
 
 [[package]]
 name = "rscue-parser"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "memchr",
  "rscue-core",
@@ -1592,7 +1592,7 @@ dependencies = [
 
 [[package]]
 name = "rscue-stdlib"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "base64 0.22.1",
  "bigdecimal",
