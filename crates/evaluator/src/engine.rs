@@ -459,6 +459,41 @@ where
         Some((&mut self.state.arena, self.state.hir))
     }
 
+    fn operand_span(&self, value: &VertexValue, id: Option<VertexId>) -> Option<Span> {
+        diagnostics::operand_span(value, id, self.state)
+    }
+
+    fn unify_document(
+        &mut self,
+        schema: VertexId,
+        data: rscue_core::MaterializedValue,
+        span: Span,
+    ) -> Option<VertexId> {
+        let value = crate::value_view::materialized_to_vertex_value(
+            data,
+            &mut self.state.arena,
+            self.state.hir.interner_mut(),
+            Span::dummy(),
+        );
+        let data = self.state.arena.alloc_val(value, Span::dummy());
+        let result = self.unify_vertices(schema, data, span);
+        // Disjunction probes can stop at the first conflict. Document
+        // validators need all causes, including independent siblings.
+        let previous = self.state.current_eval_vertex.take();
+        materialize_vertex_with_policies(
+            result,
+            0,
+            self.state,
+            self.unifier,
+            self.bound_checker,
+            self.closedness,
+            self.cycle_detector,
+            self.default_resolver,
+        );
+        self.state.current_eval_vertex = previous;
+        Some(result)
+    }
+
     fn eval_vertex_id(&mut self, id: VertexId) -> VertexId {
         eval_vertex_with_policies(
             id,
@@ -4677,6 +4712,7 @@ pub(crate) mod closing;
 pub(crate) mod comparator;
 mod comprehension_order;
 mod comprehensions;
+pub(crate) mod document;
 mod dynamic;
 mod diagnostics;
 

@@ -2190,6 +2190,22 @@ where
         ),
         VertexValue::Builtin(BuiltinTarget::StdlibFn(builtin)) => {
             let qname = builtin.name();
+            if builtin.mode() == BuiltinMode::Validator
+                && matches!(arg_vids.len(), 1 | 2)
+                && let Some(mode) = crate::engine::document::Mode::for_builtin(qname)
+            {
+                return crate::engine::document::apply(
+                    mode,
+                    &arg_vids,
+                    span,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+            }
             let is_sorted = qname == "list.IsSorted";
             if (is_sorted && matches!(arg_vids.len(), 1 | 2)
                 || matches!(qname, "list.Sort" | "list.SortStable") && arg_vids.len() == 2)

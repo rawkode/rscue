@@ -74,6 +74,24 @@ pub trait UnifyHelper {
     fn arena_and_hir_mut(&mut self) -> Option<(&mut EvalArena, &HirArena)> {
         None
     }
+
+    /// Resolve an operand to its expression. A folded scalar may no longer
+    /// have a vertex of its own.
+    fn operand_span(&self, _value: &VertexValue, id: Option<VertexId>) -> Option<Span> {
+        id.map(|id| self.arena().vertex(id).span)
+    }
+
+    /// Unify a decoded document with its live schema and evaluate every
+    /// field so the validator can report all conflicts in one pass.
+    fn unify_document(
+        &mut self,
+        _schema: VertexId,
+        _value: rscue_core::MaterializedValue,
+        _span: Span,
+    ) -> Option<VertexId> {
+        None
+    }
+
     fn eval_vertex_id(&mut self, id: VertexId) -> VertexId;
     fn clone_vertex(&mut self, id: VertexId) -> VertexId;
     fn materialize_for_disjunction_check(&mut self, id: VertexId);

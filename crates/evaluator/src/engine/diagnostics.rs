@@ -122,6 +122,17 @@ pub(super) fn conflict<R>(
     }
 }
 
+#[cold]
+pub(super) fn operand_span<R>(
+    value: &VertexValue,
+    id: Option<VertexId>,
+    state: &EngineState<'_, R>,
+) -> Option<Span> {
+    let mut locations = Locations::new();
+    operand(&mut locations, value, id, state);
+    locations.into_iter().find(|s| !s.is_dummy())
+}
+
 fn operand<R>(
     out: &mut Locations,
     value: &VertexValue,

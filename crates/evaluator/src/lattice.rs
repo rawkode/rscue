@@ -295,15 +295,7 @@ fn check_eq_bound(
             span,
         )),
         Some(false) => {
-            let expected = match rhs {
-                BoundRhs::Null => "null".to_owned(),
-                BoundRhs::String(s) => format!("{s:?}"),
-                BoundRhs::Bool(b) => b.to_string(),
-                BoundRhs::Int(i) => i.to_string(),
-                BoundRhs::Float(f) => crate::value_view::format_float_cue(f),
-                BoundRhs::Bytes(_) => "bytes".to_owned(),
-                BoundRhs::Vertex(id) => kind_label(&arena.vertex(*id).value).to_owned(),
-            };
+            let expected = diagnostic_rhs(rhs, arena);
             Err(BottomPayload::new(
                 BottomKind::Conflict,
                 format!("invalid value (out of bound =={expected})"),
@@ -2866,6 +2858,15 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                 {
                     sorted.check(val, span, ctx)
                 }
+                Some(custom)
+                    if let Some(document) =
+                        custom.downcast_ref::<crate::engine::document::DocumentValidator>() =>
+                {
+                    if let Err(reason) = document.check(val, span, ctx, false) {
+                        return VertexValue::Bottom(reason);
+                    }
+                    Ok(())
+                }
                 _ => v.validate(&ArenaView::from_value(val, ctx.arena(), ctx.interner())),
             };
             match result {
@@ -3895,6 +3896,18 @@ pub(crate) fn type_conflict(lhs: &VertexValue, rhs: &VertexValue) -> String {
         kind_label(lhs),
         kind_label(rhs)
     )
+}
+
+pub(crate) fn diagnostic_rhs(rhs: &BoundRhs, arena: &EvalArena) -> String {
+    match rhs {
+        BoundRhs::Null => "null".to_owned(),
+        BoundRhs::String(s) => format!("{s:?}"),
+        BoundRhs::Bool(b) => b.to_string(),
+        BoundRhs::Int(i) => i.to_string(),
+        BoundRhs::Float(f) => crate::value_view::format_float_cue(f),
+        BoundRhs::Bytes(_) => "bytes".to_owned(),
+        BoundRhs::Vertex(id) => kind_label(&arena.vertex(*id).value).to_owned(),
+    }
 }
 
 /// Display concrete operands in errors without forcing lazy fields or references.

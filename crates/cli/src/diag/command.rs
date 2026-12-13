@@ -68,6 +68,8 @@ impl DiagnosticRenderer for CommandRenderer<'_> {
         writeln!(out, "{}:", self.message(diag))?;
         if !diag.secondary.is_empty()
             && diag.secondary.iter().all(|s| s.message.is_none())
+            && !diag.message.contains("does not satisfy encoding/")
+            && !diag.message.contains("error in call to encoding/")
             && (diag.message.contains("conflicting values ")
                 || diag.message.ends_with("field is required but not present"))
         {
