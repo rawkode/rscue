@@ -36,6 +36,43 @@ const PARALLEL_PARSE_MIN_FILES: usize = 16;
 /// Upper bound on worker engines cloned for parallel root evaluation.
 const PARALLEL_EVAL_MAX_WORKERS: usize = 16;
 
+/// A worker has its own engine, cloned interner and arena. For packages
+/// containing only literal data the setup can cost more than the field
+/// evaluation. Use a coarser grain there. A small computation (a comprehension,
+/// a reference or a builtin) can expand arbitrarily, so keep full parallelism.
+fn root_workers(hir: &HirArena, roots: usize) -> usize {
+    const LITERALS_PER_WORKER: usize = 16 * 1024;
+    if roots < PARALLEL_ROOTS_MIN {
+        return 1;
+    }
+    let workers = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .min(roots)
+        .min(PARALLEL_EVAL_MAX_WORKERS);
+    let count = hir.expr_count();
+    let budget = (count / LITERALS_PER_WORKER).max(1);
+    if budget < workers
+        && (0..count).all(|i| {
+            matches!(
+                hir.expr(HirExprId::from_raw(i as u32)),
+                HirExpr::Null(_)
+                    | HirExpr::Bool { .. }
+                    | HirExpr::Int { .. }
+                    | HirExpr::Float { .. }
+                    | HirExpr::String { .. }
+                    | HirExpr::Bytes { .. }
+                    | HirExpr::Struct { .. }
+                    | HirExpr::List { .. }
+            )
+        })
+    {
+        budget
+    } else {
+        workers
+    }
+}
+
 /// Stack size for evaluator threads so deep acyclic evaluation chains never overflow.
 const EVAL_STACK_SIZE: usize = 32 * 1024 * 1024;
 
@@ -629,13 +666,12 @@ impl CueEvaluator {
             .map(|sf| sf.source().len())
             .sum();
 
-        let workers = std::thread::available_parallelism()
-            .map(std::num::NonZeroUsize::get)
-            .unwrap_or(1)
-            .min(loaded.roots.len())
-            .min(PARALLEL_EVAL_MAX_WORKERS);
-        if expressions.is_empty() && workers > 1 && loaded.roots.len() >= PARALLEL_ROOTS_MIN
-        {
+        let workers = if expressions.is_empty() {
+            root_workers(&hir, loaded.roots.len())
+        } else {
+            1
+        };
+        if workers > 1 {
             let all_diags = diags.into_diagnostics();
             let roots = self.eval_roots_parallel(
                 loaded,
