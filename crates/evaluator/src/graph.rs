@@ -493,7 +493,7 @@ pub struct ClosedSet {
 
 /// Ordered regular field chain from a single struct literal or comprehension yield,
 /// used by CUE's topological field merge sort (`toposort_fields`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FieldChain {
     pub file: rscue_core::FileId,
     pub pos: u32,
@@ -564,6 +564,10 @@ impl StructData {
 
         let mut chains: SmallVec<[&FieldChain; 8]> = self.field_chains.iter().collect();
         chains.sort_by_key(|c| (c.is_comp, c.file.raw(), c.pos));
+        // A shared definition can reach a vertex through several paths.
+        // Treating repeated copies as distinct peers turns an implicit
+        // unification into an explicit one and creates spurious order cycles.
+        chains.dedup();
 
         let mut adj: Vec<SmallVec<[usize; 2]>> = vec![SmallVec::new(); n];
         let mut add_edge = |u: usize, v: usize| {

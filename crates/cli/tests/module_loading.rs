@@ -1524,3 +1524,112 @@ fn invalid_working_module_is_reported_for_nested_packages_and_data_files() {
         );
     }
 }
+
+#[test]
+fn imported_values_keep_the_local_order_of_fields_and_comprehensions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    module(root, "app", "");
+    write(
+        root,
+        "library/lib.cue",
+        r#"package library
+#Service: {
+    extras: [string]: string
+    generated: dependencies: {
+        a: 1
+        z: 2
+        for k, v in extras {
+            (k): v
+        }
+    }
+}
+"#,
+    );
+    write(
+        root,
+        "app.cue",
+        r#"package app
+import "example.com/app/library"
+import "encoding/json"
+_service: library.#Service & {extras: b: "extra"}
+result: json.Marshal(_service.generated)
+"#,
+    );
+    assert_result(
+        root,
+        "none",
+        "\"{\\\"dependencies\\\":{\\\"a\\\":1,\\\"z\\\":2,\\\"b\\\":\\\"extra\\\"}}\"\n",
+    );
+}
+
+#[test]
+fn reapplying_an_imported_list_schema_preserves_element_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    module(root, "app", "");
+    write(
+        root,
+        "library/schema.cue",
+        r#"package library
+#Job: {steps!: [#Step, ...#Step]}
+#Step: {
+    name?: string
+    id?: string
+    if?: string
+    uses?: string
+    env?: string
+    run?: string
+}
+"#,
+    );
+    write(
+        root,
+        "task.cue",
+        r#"package app
+import "example.com/app/library"
+#Task: {
+    library.#Step
+    #target!: string
+    run: "build \(#target)"
+}
+"#,
+    );
+    write(
+        root,
+        "release.cue",
+        r#"package app
+import "example.com/app/library"
+#Build: library.#Job & {
+    steps: [
+        {name: "checkout", uses: "checkout"},
+        {name: "build", if: "desktop", env: "mac", #Task & {#target: "app"}},
+    ]
+}
+"#,
+    );
+    write(
+        root,
+        "main.cue",
+        r#"package app
+import "example.com/app/library"
+result: #Build & library.#Job
+"#,
+    );
+    let output = run(root, "none", &["export", "-e", "result.steps[1]", "."]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        r#"{
+    "name": "build",
+    "if": "desktop",
+    "env": "mac",
+    "run": "build app"
+}
+"#
+    );
+}

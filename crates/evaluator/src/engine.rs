@@ -4303,8 +4303,14 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
             None,
             cg,
             embedding_host,
-            target_is_explicit && !is_emb,
-            false,
+            FieldOrder {
+                explicit: target_is_explicit && !is_emb,
+                comprehension: false,
+                // Only the order between competing struct literals is
+                // determined at the reference. Keep an isolated literal in
+                // its original file alongside its dynamic fields.
+                reference: eff_ref_span.filter(|_| recipes.len() > 1),
+            },
             eff_ref_span,
             &mut pending_embs,
             &mut pending_comps,
@@ -4510,8 +4516,11 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                         emb.owner_cs,
                         emb_cg,
                         Some(emb.env),
-                        emb_is_and,
-                        false,
+                        FieldOrder {
+                            explicit: emb_is_and,
+                            comprehension: false,
+                            reference: eff_ref_span,
+                        },
                         eff_ref_span,
                         &mut pending_embs,
                         &mut pending_comps,
@@ -5454,6 +5463,12 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
     state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
 }
 
+struct FieldOrder {
+    explicit: bool,
+    comprehension: bool,
+    reference: Option<Span>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn install_hir_struct<R, B, C, CD, DR>(
     target_vid: VertexId,
@@ -5464,8 +5479,7 @@ fn install_hir_struct<R, B, C, CD, DR>(
     inherited_owner_cs: Option<usize>,
     override_closed_group: Option<EnvId>,
     embedding_host: Option<EnvId>,
-    is_explicit: bool,
-    is_comp: bool,
+    order: FieldOrder,
     child_ref_span: Option<Span>,
     embs_out: &mut Vec<PendingEmb>,
     comps_out: &mut Vec<PendingComp>,
@@ -5623,7 +5637,7 @@ fn install_hir_struct<R, B, C, CD, DR>(
             // The HIR merges a package into one struct. A declaration in
             // another file starts a separate chain, with no ordering edge
             // between the last label in one file and the first in the next.
-            let site = child_ref_span.unwrap_or(hf_span);
+            let site = order.reference.unwrap_or(hf_span);
             if st_data.field_chains.len() > first_chain
                 && let Some(chain) = st_data.field_chains.last_mut()
                 && chain.file == site.file
@@ -5634,8 +5648,8 @@ fn install_hir_struct<R, B, C, CD, DR>(
                 st_data.field_chains.push(crate::graph::FieldChain {
                     file: site.file,
                     pos: site.start,
-                    is_explicit,
-                    is_comp,
+                    is_explicit: order.explicit,
+                    is_comp: order.comprehension,
                     is_for: false,
                     labels: smallvec::smallvec![hf_label],
                 });
@@ -5678,9 +5692,7 @@ fn install_hir_struct<R, B, C, CD, DR>(
         }
         for c_idx in 0..conj_count {
             let fc = state.hir.field_conjuncts(hf_conjuncts)[c_idx];
-            let c_span = child_ref_span
-                .filter(|&rs| rs != fc.span)
-                .unwrap_or(fc.span);
+            let c_span = child_ref_span.unwrap_or(fc.span);
             state.arena.vertex_mut(child_vid).push_conjunct(Conjunct {
                 env: struct_env,
                 source: ConjunctSource::Expr(fc.value),
@@ -6160,8 +6172,11 @@ fn absorb_comprehension_yields<R, B, C, CD, DR>(
                     owner_cs,
                     None,
                     None,
-                    false,
-                    true,
+                    FieldOrder {
+                        explicit: false,
+                        comprehension: true,
+                        reference: None,
+                    },
                     None,
                     pending_embs,
                     pending_comps,

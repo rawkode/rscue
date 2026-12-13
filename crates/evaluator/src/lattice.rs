@@ -3346,21 +3346,18 @@ fn lazy_unify_list_elem(
         .or_else(|| ctx.arena().vertex(eb).conjuncts.first())
         .map(|c| c.env)
         .unwrap_or_else(|| crate::graph::EnvId::from_raw(0));
+    // Each element keeps its own declaration position. The enclosing
+    // list's span can belong to a different file (a schema's open tail).
     let mut conjs = smallvec::SmallVec::new();
-    conjs.push(crate::graph::Conjunct {
-        env,
-        source: crate::graph::ConjunctSource::Vertex(ea),
-        close_mode: crate::graph::CloseMode::Open,
-        span,
-        caller_env: None,
-    });
-    conjs.push(crate::graph::Conjunct {
-        env,
-        source: crate::graph::ConjunctSource::Vertex(eb),
-        close_mode: crate::graph::CloseMode::Open,
-        span,
-        caller_env: None,
-    });
+    for elem in [ea, eb] {
+        conjs.push(crate::graph::Conjunct {
+            env,
+            source: crate::graph::ConjunctSource::Vertex(elem),
+            close_mode: crate::graph::CloseMode::Open,
+            span: ctx.arena().vertex(elem).span,
+            caller_env: None,
+        });
+    }
     let mut v = crate::graph::Vertex::new(span);
     v.lazy_list_pair = true;
     v.conjuncts = conjs;
