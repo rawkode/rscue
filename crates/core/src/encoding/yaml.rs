@@ -1,7 +1,7 @@
 use super::hex_byte;
 
 /// Output conventions for the streaming exporter and the stdlib YAML marshal functions.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum YamlScalarStyle {
     Export,
     Marshal,
@@ -9,8 +9,8 @@ pub enum YamlScalarStyle {
 
 /// Returns whether YAML syntax or an implicitly typed keyword requires quoting.
 ///
-/// The streaming exporter also checks numeric and timestamp spellings lexically.
-/// The stdlib caller checks number spellings against its existing scalar parser.
+/// Both encoders check numbers lexically. The streaming exporter also
+/// checks timestamps and single-letter YAML 1.1 booleans.
 pub fn yaml_needs_quotes(s: &str, is_key: bool, style: YamlScalarStyle) -> bool {
     if s.is_empty() {
         return true;
@@ -86,7 +86,8 @@ pub fn yaml_needs_quotes(s: &str, is_key: bool, style: YamlScalarStyle) -> bool 
                 spellings.contains(&s)
             }
         })
-        || (export && looks_like_yaml_number_or_timestamp(s))
+        || (export && matches!(s, "f" | "t" | "F" | "T"))
+        || looks_like_yaml_number_or_timestamp(s, export)
 }
 
 // The exporter quotes every case variant, while marshal uses YAML keyword spellings.
@@ -106,14 +107,18 @@ const TYPED_KEYWORDS: [[&str; 3]; 13] = [
     [".nan", ".NaN", ".NAN"],
 ];
 
-fn looks_like_yaml_number_or_timestamp(s: &str) -> bool {
+fn looks_like_yaml_number_or_timestamp(s: &str, timestamps: bool) -> bool {
     let bytes = s.as_bytes();
     if bytes.is_empty() {
         return false;
     }
 
     // YAML timestamp prefix: YYYY-MM... (4 digits + '-')
-    if bytes.len() >= 5 && bytes[0..4].iter().all(u8::is_ascii_digit) && bytes[4] == b'-' {
+    if timestamps
+        && bytes.len() >= 5
+        && bytes[0..4].iter().all(u8::is_ascii_digit)
+        && bytes[4] == b'-'
+    {
         return true;
     }
 

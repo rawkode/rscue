@@ -434,6 +434,20 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
         if self.cur().kind == TokenKind::KwImport {
             file_attrs.extend(post_pkg_attrs);
         } else {
+            // In a standalone value there is no package or import clause
+            // for leading attributes to precede. Only file directives stay
+            // in the preamble. Other attributes apply to the value itself.
+            if package.is_none() {
+                file_attrs.retain(|id| {
+                    let name = self.arena.str(self.arena.attr(*id).name);
+                    if matches!(name, "if" | "experiment" | "extern") {
+                        true
+                    } else {
+                        post_pkg_attrs.push(*id);
+                        false
+                    }
+                });
+            }
             for attr_id in post_pkg_attrs {
                 let d = self.arena.alloc_decl(Decl::Attr(attr_id));
                 decl_buf.push(d);

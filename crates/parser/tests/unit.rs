@@ -1061,3 +1061,29 @@ fn legacy_lists_require_a_comma_between_elements_only() {
         );
     }
 }
+
+#[test]
+fn standalone_attributes_belong_to_the_value_except_file_directives() {
+    for (source, files, values) in [
+        ("@example(a)\nx: 1", 0, 1),
+        ("@if(dev)\n@experiment(openlists)\n@example(a)\nx: []", 2, 1),
+        ("@extern(embed)\n@example(a)\npackage p\nx: 1", 2, 0),
+        ("package p\n@example(a)\nx: 1", 0, 1),
+        (
+            "@example(a)\nimport \"strings\"\nx: strings.ToUpper(\"a\")",
+            1,
+            0,
+        ),
+    ] {
+        let mut diags = VecDiagnosticSink::new();
+        let (file, arena) = parse_file(FileId::new(0), source, &mut diags);
+        assert!(!diags.has_errors(), "{source} {:?}", diags.diagnostics());
+        assert_eq!(arena.attr_list(file.attrs).len(), files, "{source}");
+        let attrs = arena
+            .decl_list(file.decls)
+            .iter()
+            .filter(|id| matches!(arena.decl(**id), Decl::Attr(_)))
+            .count();
+        assert_eq!(attrs, values, "{source}");
+    }
+}

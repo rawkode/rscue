@@ -31,7 +31,7 @@ use crate::graph::{
     VertexValue,
 };
 use crate::lattice::{
-    has_hard_bottom_recursive, is_incomplete_value, kind_label, ord_matches, unwrap_default_val,
+    has_hard_bottom_recursive, is_incomplete_value, kind_label, ord_matches, unwrap_operand,
     vertex_values_structurally_equal,
 };
 use crate::traits::{
@@ -1438,7 +1438,7 @@ where
                         cycle_detector,
                         default_resolver,
                     );
-                    let val = unwrap_default_val(&state.arena.vertex(vid).value, &state.arena);
+                    let val = operand_value(vid, &state.arena);
                     match val {
                         VertexValue::Bottom(b) => {
                             return state.arena.alloc_val(VertexValue::Bottom(b.clone()), pspan);
@@ -1507,14 +1507,7 @@ where
                         cycle_detector,
                         default_resolver,
                     );
-                    let mut val = unwrap_default_val(&state.arena.vertex(vid).value, &state.arena);
-                    while let VertexValue::Struct(st) = val {
-                        if let Some(sc) = &st.embedded_scalar {
-                            val = unwrap_default_val(sc, &state.arena);
-                        } else {
-                            break;
-                        }
-                    }
+                    let val = operand_value(vid, &state.arena);
                     match val {
                         VertexValue::Bottom(b) if !b.kind.is_incomplete() => {
                             return state.arena.alloc_val(VertexValue::Bottom(b.clone()), pspan);
@@ -1778,8 +1771,8 @@ where
         default_resolver,
     );
 
-    let bval = unwrap_default_val(&state.arena.vertex(base_vid).value, &state.arena).clone();
-    let ival = unwrap_default_val(&state.arena.vertex(idx_vid).value, &state.arena).clone();
+    let bval = operand_value(base_vid, &state.arena).clone();
+    let ival = operand_value(idx_vid, &state.arena).clone();
 
     if let VertexValue::Bottom(b) = bval {
         return state.arena.alloc_val(VertexValue::Bottom(b), span);
@@ -2151,7 +2144,7 @@ where
         cycle_detector,
         default_resolver,
     );
-    let func_val = unwrap_default_val(&state.arena.vertex(func_vid).value, &state.arena).clone();
+    let func_val = operand_value(func_vid, &state.arena).clone();
     let arg_exprs: SmallVec<[HirExprId; 4]> = state.hir.expr_list(args).iter().copied().collect();
     let mut arg_vids: SmallVec<[VertexId; 4]> = SmallVec::with_capacity(arg_exprs.len());
     let arg_mode = match func_val {
@@ -2561,9 +2554,8 @@ where
                 }
                 // Avoid building an owned view of every child (including the
                 // active field itself) just to count visible fields or items.
-                let count =
-                    match unwrap_default_val(&state.arena.vertex(*subject).value, &state.arena) {
-                        VertexValue::Struct(st) if st.embedded_scalar.is_none() => Some(
+                let count = match operand_value(*subject, &state.arena) {
+                        VertexValue::Struct(st) => Some(
                             st.fields
                                 .iter()
                                 .filter(|f| {
@@ -2831,16 +2823,9 @@ where
     )
 }
 
-/// An embedding can retain a struct for its definitions and attributes.
-/// Scalar operations use the value of that embedding.
+#[inline]
 fn operand_value(id: VertexId, arena: &EvalArena) -> &VertexValue {
-    let mut value = unwrap_default_val(&arena.vertex(id).value, arena);
-    while let VertexValue::Struct(st) = value
-        && let Some(inner) = st.embedded_scalar.as_deref()
-    {
-        value = unwrap_default_val(inner, arena);
-    }
-    value
+    unwrap_operand(&arena.vertex(id).value, arena)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3282,7 +3267,7 @@ fn list_arithmetic(
             continue;
         };
         for (i, &id) in list.elems.iter().enumerate() {
-            let value = unwrap_default_val(&arena.vertex(id).value, arena);
+            let value = operand_value(id, arena);
             if let VertexValue::Bottom(bottom) = value {
                 return VertexValue::Bottom(bottom.clone());
             }
@@ -4005,7 +3990,7 @@ where
                 default_resolver,
             );
             let src_val =
-                unwrap_default_val(&state.arena.vertex(src_vid).value, &state.arena).clone();
+                operand_value(src_vid, &state.arena).clone();
             match src_val {
                 VertexValue::Bottom(b) => {
                     if in_try && b.optional_miss {
@@ -4156,7 +4141,7 @@ where
                 default_resolver,
             );
             let cval =
-                unwrap_default_val(&state.arena.vertex(cond_vid).value, &state.arena).clone();
+                operand_value(cond_vid, &state.arena).clone();
             match cval {
                 VertexValue::Bool(Some(true)) => expand_clauses_rec(
                     clauses,

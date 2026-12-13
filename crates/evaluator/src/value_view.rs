@@ -368,6 +368,12 @@ pub struct StructDiagnostics {
 pub enum EvalNode {
     Top,
     Bottom(BottomData),
+    /// Declaration attributes on an embedded non-struct, such as
+    /// `{ "x", @yaml(,tag="!Type") }`. Field attributes stay on `FieldInfo`.
+    Annotated {
+        attrs: Vec<Attr>,
+        value: Arc<EvalNode>,
+    },
     /// Preserve the expression for partial CUE output without making it a
     /// concrete value or suppressing the validation error.
     Deferred {
@@ -410,6 +416,16 @@ pub enum EvalNode {
 }
 
 impl EvalNode {
+    /// Metadata is transparent to all value operations except attribute lookup.
+    #[inline]
+    fn unannotated(&self) -> &Self {
+        let mut node = self;
+        while let Self::Annotated { value, .. } = node {
+            node = value;
+        }
+        node
+    }
+
     fn bound_rhs_to_node(
         rhs: &BoundRhs,
         arena: &EvalArena,
@@ -432,6 +448,7 @@ impl ValueView for EvalNode {
     #[inline]
     fn kind(&self) -> ValueKind {
         match self {
+            Self::Annotated { value, .. } => value.kind(),
             Self::Top => ValueKind::Top,
             Self::Bottom(_) | Self::Deferred { .. } => ValueKind::Bottom,
             Self::Null => ValueKind::Null,
@@ -452,6 +469,7 @@ impl ValueView for EvalNode {
     fn is_concrete(&self) -> bool {
         fn is_concrete_memo(node: &EvalNode, memo: &mut FxHashMap<usize, bool>) -> bool {
             match node {
+                EvalNode::Annotated { value, .. } => is_concrete_memo(value, memo),
                 EvalNode::Null => true,
                 EvalNode::Bool(Some(_))
                 | EvalNode::Int(Some(_))
@@ -506,6 +524,7 @@ impl ValueView for EvalNode {
             }
         }
         match self {
+            Self::Annotated { value, .. } => value.is_concrete(),
             Self::Null => true,
             Self::Bool(Some(_))
             | Self::Int(Some(_))
@@ -533,7 +552,7 @@ impl ValueView for EvalNode {
 
     #[inline]
     fn as_bool(&self) -> Option<bool> {
-        match self {
+        match self.unannotated() {
             Self::Bool(b) => *b,
             _ => None,
         }
@@ -541,7 +560,7 @@ impl ValueView for EvalNode {
 
     #[inline]
     fn as_int(&self) -> Option<&CueInt> {
-        match self {
+        match self.unannotated() {
             Self::Int(Some(i)) => Some(i),
             _ => None,
         }
@@ -549,7 +568,7 @@ impl ValueView for EvalNode {
 
     #[inline]
     fn as_float(&self) -> Option<&CueFloat> {
-        match self {
+        match self.unannotated() {
             Self::Float(Some(f)) => Some(f),
             _ => None,
         }
@@ -557,7 +576,7 @@ impl ValueView for EvalNode {
 
     #[inline]
     fn as_str(&self) -> Option<&str> {
-        match self {
+        match self.unannotated() {
             Self::String(Some(s)) => Some(s.as_str()),
             _ => None,
         }
@@ -565,7 +584,7 @@ impl ValueView for EvalNode {
 
     #[inline]
     fn as_bytes(&self) -> Option<&[u8]> {
-        match self {
+        match self.unannotated() {
             Self::Bytes(Some(b)) => Some(b.as_slice()),
             _ => None,
         }
@@ -573,7 +592,7 @@ impl ValueView for EvalNode {
 
     #[inline]
     fn bottom_info(&self) -> Option<BottomInfo<'_>> {
-        match self {
+        match self.unannotated() {
             Self::Bottom(b) => Some(b.as_info()),
             Self::Deferred { error, .. } => Some(error.as_info()),
             _ => None,
@@ -586,7 +605,7 @@ impl ValueView for EvalNode {
             conjunct,
             ellipsis,
             ..
-        } = self
+        } = self.unannotated()
         {
             return Some(IncompleteExpression {
                 expression,
@@ -601,7 +620,7 @@ impl ValueView for EvalNode {
         let Self::Struct {
             diagnostics: Some(diags),
             ..
-        } = self
+        } = self.unannotated()
         else {
             return None;
         };
@@ -612,7 +631,7 @@ impl ValueView for EvalNode {
         let Self::Struct {
             diagnostics: Some(diags),
             ..
-        } = self
+        } = self.unannotated()
         else {
             return None;
         };
@@ -624,7 +643,7 @@ impl ValueView for EvalNode {
         let Self::Struct {
             diagnostics: Some(diags),
             ..
-        } = self
+        } = self.unannotated()
         else {
             return None;
         };
@@ -637,7 +656,7 @@ impl ValueView for EvalNode {
 
     #[inline]
     fn struct_len(&self) -> usize {
-        match self {
+        match self.unannotated() {
             Self::Struct { fields, .. } => fields.len(),
             _ => 0,
         }
@@ -654,7 +673,7 @@ impl ValueView for EvalNode {
         &self,
         index: usize,
     ) -> Option<(std::borrow::Cow<'_, FieldInfo>, &dyn ValueView)> {
-        match self {
+        match self.unannotated() {
             Self::Struct { fields, .. } => fields.get(index).map(|(info, val)| {
                 (
                     std::borrow::Cow::Borrowed(info),
@@ -667,7 +686,7 @@ impl ValueView for EvalNode {
 
     #[inline]
     fn lookup_field(&self, name: &str) -> Option<&dyn ValueView> {
-        match self {
+        match self.unannotated() {
             Self::Struct {
                 fields,
                 field_index,
@@ -691,14 +710,14 @@ impl ValueView for EvalNode {
     #[inline]
     fn struct_attrs(&self) -> &[Attr] {
         match self {
-            Self::Struct { attrs, .. } => attrs,
+            Self::Struct { attrs, .. } | Self::Annotated { attrs, .. } => attrs,
             _ => &[],
         }
     }
 
     #[inline]
     fn struct_is_closed(&self) -> bool {
-        match self {
+        match self.unannotated() {
             Self::Struct { is_closed, .. } => *is_closed,
             _ => false,
         }
@@ -706,7 +725,7 @@ impl ValueView for EvalNode {
 
     #[inline]
     fn pattern_constraint_len(&self) -> usize {
-        match self {
+        match self.unannotated() {
             Self::Struct { patterns, .. } => patterns.len(),
             _ => 0,
         }
@@ -714,7 +733,7 @@ impl ValueView for EvalNode {
 
     #[inline]
     fn pattern_constraint(&self, index: usize) -> Option<(&dyn ValueView, &dyn ValueView)> {
-        match self {
+        match self.unannotated() {
             Self::Struct { patterns, .. } => patterns
                 .get(index)
                 .map(|(p, v)| (p.as_ref() as &dyn ValueView, v.as_ref() as &dyn ValueView)),
@@ -724,7 +743,7 @@ impl ValueView for EvalNode {
 
     #[inline]
     fn list_len(&self) -> usize {
-        match self {
+        match self.unannotated() {
             Self::List { elems, .. } => elems.len(),
             _ => 0,
         }
@@ -732,7 +751,7 @@ impl ValueView for EvalNode {
 
     #[inline]
     fn list_elem(&self, index: usize) -> Option<&dyn ValueView> {
-        match self {
+        match self.unannotated() {
             Self::List { elems, .. } => elems.get(index).map(|v| v.as_ref() as &dyn ValueView),
             _ => None,
         }
@@ -740,7 +759,7 @@ impl ValueView for EvalNode {
 
     #[inline]
     fn list_is_open(&self) -> bool {
-        match self {
+        match self.unannotated() {
             Self::List { is_open, .. } => *is_open,
             _ => false,
         }
@@ -748,7 +767,7 @@ impl ValueView for EvalNode {
 
     #[inline]
     fn list_open_elem(&self) -> Option<&dyn ValueView> {
-        match self {
+        match self.unannotated() {
             Self::List { open_elem, .. } => {
                 open_elem.as_ref().map(|v| v.as_ref() as &dyn ValueView)
             }
@@ -758,7 +777,7 @@ impl ValueView for EvalNode {
 
     #[inline]
     fn bound_len(&self) -> usize {
-        match self {
+        match self.unannotated() {
             Self::Bound { bounds } | Self::Validator { bounds, .. } => bounds.len(),
             _ => 0,
         }
@@ -766,7 +785,7 @@ impl ValueView for EvalNode {
 
     #[inline]
     fn bound_at(&self, index: usize) -> Option<(BoundOp, &dyn ValueView)> {
-        match self {
+        match self.unannotated() {
             Self::Bound { bounds } | Self::Validator { bounds, .. } => bounds
                 .get(index)
                 .map(|(op, val)| (*op, val.as_ref() as &dyn ValueView)),
@@ -776,7 +795,7 @@ impl ValueView for EvalNode {
 
     #[inline]
     fn disjunction_len(&self) -> usize {
-        match self {
+        match self.unannotated() {
             Self::Disjunction { variants, .. } => variants.len(),
             _ => 0,
         }
@@ -784,7 +803,7 @@ impl ValueView for EvalNode {
 
     #[inline]
     fn disjunction_variant(&self, index: usize) -> Option<(bool, &dyn ValueView)> {
-        match self {
+        match self.unannotated() {
             Self::Disjunction { variants, .. } => variants
                 .get(index)
                 .map(|(def, v)| (*def, v.as_ref() as &dyn ValueView)),
@@ -794,7 +813,7 @@ impl ValueView for EvalNode {
 
     #[inline]
     fn default_view(&self) -> Option<&dyn ValueView> {
-        match self {
+        match self.unannotated() {
             Self::Disjunction { default_node, .. } => {
                 default_node.as_ref().map(|v| v.as_ref() as &dyn ValueView)
             }
@@ -804,7 +823,7 @@ impl ValueView for EvalNode {
 
     #[inline]
     fn shared_validator(&self) -> Option<&Arc<dyn ValidatorConstraint>> {
-        match self {
+        match self.unannotated() {
             Self::Validator { constraint, .. } => Some(constraint),
             _ => None,
         }
@@ -1066,6 +1085,7 @@ impl EvaluatedValue {
         let mut stack = vec![self.root.as_ref()];
         let mut visited = FxHashSet::default();
         while let Some(node) = stack.pop() {
+            let node = node.unannotated();
             match node {
                 EvalNode::Bottom(b) if !b.kind.is_unresolved() => {
                     if stop(b.as_info()) {
@@ -1541,7 +1561,14 @@ fn freeze_contents(
                 if let Some(b) = crate::lattice::extract_first_hard_bottom(val, arena) {
                     return Arc::new(EvalNode::Bottom(b.to_bottom_data()));
                 }
-                return freeze_value_impl(scalar, arena, interner, memo, export_only, origin);
+                let value = freeze_value_impl(scalar, arena, interner, memo, export_only, origin);
+                if st.attrs.is_empty() {
+                    return value;
+                }
+                return Arc::new(EvalNode::Annotated {
+                    attrs: st.attrs.clone(),
+                    value,
+                });
             }
             let mut fields = Vec::with_capacity(st.fields.len());
             let mut field_index = if !export_only && st.fields.len() > 8 {
@@ -1582,11 +1609,9 @@ fn freeze_contents(
                     is_required: slot.constraint == FieldConstraint::Required,
                     is_definition,
                     is_hidden,
-                    attrs: if export_only {
-                        Vec::new()
-                    } else {
-                        slot.attrs.iter().map(|a| (**a).clone()).collect()
-                    },
+                    // YAML export uses field and declaration attributes even
+                    // when optional fields and constraints are omitted.
+                    attrs: slot.attrs.iter().map(|a| (**a).clone()).collect(),
                 };
                 let child = if let Some(ref top) = top_node
                     && (info.is_optional
@@ -1665,11 +1690,7 @@ fn freeze_contents(
                     })
                 }),
                 patterns,
-                attrs: if export_only {
-                    Vec::new()
-                } else {
-                    st.attrs.clone()
-                },
+                attrs: st.attrs.clone(),
                 is_closed: st.is_closed && !st.has_ellipsis,
             }
         }
@@ -1926,7 +1947,15 @@ impl<'a> ArenaView<'a> {
                     if let Some(b) = crate::lattice::extract_first_hard_bottom(val, arena) {
                         return Self::OwnedNode(Arc::new(EvalNode::Bottom(b.to_bottom_data())));
                     }
-                    return Self::from_value(scalar, arena, interner);
+                    if st.attrs.is_empty() {
+                        return Self::from_value(scalar, arena, interner);
+                    }
+                    return Self::OwnedNode(freeze_value(
+                        val,
+                        arena,
+                        interner,
+                        &mut FxHashMap::default(),
+                    ));
                 }
                 if st.pending_fields.is_some() {
                     return Self::OwnedNode(freeze_value(

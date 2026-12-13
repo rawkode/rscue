@@ -130,6 +130,41 @@ error. `-T` enables variables such as `now`, `rand`, `os`, `arch`, `cwd`,
 shared across the selected package roots. Separate invocations can give
 different timestamps or random values.
 
+The CLI validates `CUE_EXPERIMENT` and `CUE_DEBUG` at startup. Use
+`CUE_EXPERIMENT=formatv2=false` to select the older formatter and
+`CUE_DEBUG=toolsflow` to trace workflow dependencies. Recognition of
+other Go debug flags does not enable tracing of the Go evaluator.
+
+## Export tagged YAML
+
+The first argument of `@yaml` is reserved. Put a comma before `tag`.
+
+```sh
+cat >tags.cue <<'CUE'
+package shop
+
+stack: {
+    name: "shop" @yaml(,tag="!Name")
+    ref: {"Database", @yaml(,tag="!Ref")}
+}
+CUE
+rscue export --out yaml -e stack tags.cue
+rscue export --out yaml -e stack.ref tags.cue
+```
+
+The first export produces the following mapping.
+
+```yaml
+name: !Name shop
+ref: !Ref Database
+```
+
+The second prints `!Ref Database`. A declaration inside a value travels
+with that value through selection and references. A tag attached to a
+field stays on the mapping entry. Selecting `stack.name` on its own
+produces `shop`. On an entry with both tags, the field tag takes precedence.
+JSON export ignores YAML tags.
+
 ## Preserve references when combining data and schemas
 
 ```sh

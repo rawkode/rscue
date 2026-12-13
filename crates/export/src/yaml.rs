@@ -1,5 +1,7 @@
 //! Native zero-dependency YAML 1.2 exporter matching Go `cue export --out yaml` semantics.
 
+mod tag;
+
 use rscue_core::encoding::{YamlScalarStyle, write_yaml_quoted, yaml_needs_quotes};
 use rscue_core::{ValueKind, ValueView};
 
@@ -17,19 +19,44 @@ enum YamlPos {
     Root,
     MapValue,
     SeqItem,
+    TaggedRoot,
+    TaggedSeqItem,
 }
 
 /// High-performance native YAML 1.2 exporter over [`ValueView`] and [`FormatWriter`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct YamlExporter {
     options: YamlOptions,
+    style: YamlScalarStyle,
+    omit_scalar_tag: bool,
+}
+
+impl Default for YamlExporter {
+    fn default() -> Self {
+        Self::new(YamlOptions::new())
+    }
 }
 
 impl YamlExporter {
     /// Creates a [`YamlExporter`] with the given [`YamlOptions`].
     #[inline]
     pub const fn new(options: YamlOptions) -> Self {
-        Self { options }
+        Self {
+            options,
+            style: YamlScalarStyle::Export,
+            omit_scalar_tag: false,
+        }
+    }
+
+    /// Use the standard library's scalar quoting conventions. Only
+    /// `yaml.Marshal` unwraps a standalone scalar before encoding it.
+    /// `yaml.MarshalStream` preserves the declaration on each document.
+    pub const fn for_marshal(stream: bool) -> Self {
+        Self {
+            options: YamlOptions::new(),
+            style: YamlScalarStyle::Marshal,
+            omit_scalar_tag: !stream,
+        }
     }
 
     fn write_value<V, W>(
@@ -39,72 +66,88 @@ impl YamlExporter {
         indent: usize,
         pos: YamlPos,
         path: Option<&PathNode<'_>>,
+        field_tag: Option<&str>,
     ) -> Result<(), ExportError>
     where
         V: ValueView + ?Sized,
         W: FormatWriter + ?Sized,
     {
-        match value.kind() {
-            ValueKind::Null => {
-                self.write_inline_prefix(w, pos)?;
-                w.write_str("null")
+        // A field annotation belongs only to the enclosing map entry.
+        // A declaration stays with the value when selected or referenced.
+        let kind = value.kind();
+        let declared = if self.omit_scalar_tag
+            && path.is_none()
+            && !matches!(
+                kind,
+                ValueKind::Struct | ValueKind::List | ValueKind::Disjunction
+            ) {
+            None
+        } else {
+            tag::extract(value.struct_attrs())?
+        };
+        let tag = field_tag.or(declared.as_deref());
+        if kind == ValueKind::Disjunction {
+            let def = value
+                .default_view()
+                .ok_or_else(|| ExportError::AmbiguousDisjunction {
+                    path: format_path(path),
+                })?;
+            return self.write_value(resolve_concrete_view(def, path)?, w, indent, pos, path, tag);
+        }
+        let action = tag.map_or(tag::Action::Implicit, |t| tag::action(value, t));
+        let mut pos = pos;
+        if let tag::Action::Explicit(label) = action {
+            self.write_inline_prefix(w, pos)?;
+            tag::write(w, label)?;
+            if value.as_str() == Some("") || value.as_bytes() == Some(&[]) {
+                return Ok(());
             }
-            ValueKind::Bool => match value.as_bool() {
-                Some(b) => {
-                    self.write_inline_prefix(w, pos)?;
-                    w.write_str(if b { "true" } else { "false" })
-                }
-                None => Err(incomplete_error(value, path)),
-            },
-            ValueKind::Int => match value.as_int() {
-                Some(n) => {
-                    self.write_inline_prefix(w, pos)?;
-                    write_cue_int(w, n)
-                }
-                None => Err(incomplete_error(value, path)),
-            },
-            ValueKind::Float => match value.as_float() {
-                Some(f) => {
-                    self.write_inline_prefix(w, pos)?;
-                    write_cue_float(w, f, true)
-                }
-                None => Err(incomplete_error(value, path)),
-            },
-            ValueKind::String => match value.as_str() {
-                Some(s) => {
-                    self.write_inline_prefix(w, pos)?;
-                    self.write_yaml_string(w, s, indent)
-                }
-                None => Err(incomplete_error(value, path)),
-            },
-            ValueKind::Bytes => match value.as_bytes() {
-                Some(bytes) => {
-                    self.write_inline_prefix(w, pos)?;
-                    if bytes.is_empty() {
-                        w.write_str("!!binary")
-                    } else {
-                        w.write_str("!!binary ")?;
-                        write_base64(w, bytes)
+            pos = match pos {
+                YamlPos::Root => YamlPos::TaggedRoot,
+                YamlPos::SeqItem => YamlPos::TaggedSeqItem,
+                other => other,
+            };
+        }
+        match kind {
+            ValueKind::Struct => return self.write_struct(value, w, indent, pos, path),
+            ValueKind::List => return self.write_list(value, w, indent, pos, path),
+            ValueKind::Bottom => return Err(bottom_error(value, path)),
+            _ => {}
+        }
+        self.write_inline_prefix(w, pos)?;
+        let quoted = matches!(action, tag::Action::Quoted);
+        if quoted {
+            w.write_byte(b'"')?;
+        }
+        let missing = || incomplete_error(value, path);
+        match kind {
+            ValueKind::Null => w.write_str("null")?,
+            ValueKind::Bool => w.write_str(if value.as_bool().ok_or_else(missing)? {
+                "true"
+            } else {
+                "false"
+            })?,
+            ValueKind::Int => write_cue_int(w, value.as_int().ok_or_else(missing)?)?,
+            ValueKind::Float => write_cue_float(w, value.as_float().ok_or_else(missing)?, true)?,
+            ValueKind::String => {
+                self.write_yaml_string(w, value.as_str().ok_or_else(missing)?, indent)?
+            }
+            ValueKind::Bytes => {
+                let bytes = value.as_bytes().ok_or_else(missing)?;
+                if tag.is_none() {
+                    w.write_str("!!binary")?;
+                    if !bytes.is_empty() {
+                        w.write_byte(b' ')?;
                     }
                 }
-                None => Err(incomplete_error(value, path)),
-            },
-            ValueKind::Struct => self.write_struct(value, w, indent, pos, path),
-            ValueKind::List => self.write_list(value, w, indent, pos, path),
-            ValueKind::Disjunction => match value.default_view() {
-                Some(def) => {
-                    let resolved = resolve_concrete_view(def, path)?;
-                    self.write_value(resolved, w, indent, pos, path)
-                }
-                None => Err(ExportError::AmbiguousDisjunction {
-                    path: format_path(path),
-                }),
-            },
-            ValueKind::Bottom => Err(bottom_error(value, path)),
-            ValueKind::Top | ValueKind::Number | ValueKind::Bound | ValueKind::Validator => {
-                Err(incomplete_error(value, path))
+                write_base64(w, bytes)?;
             }
+            _ => return Err(missing()),
         }
+        if quoted {
+            w.write_byte(b'"')?;
+        }
+        Ok(())
     }
 
     #[inline]
@@ -113,7 +156,7 @@ impl YamlExporter {
         w: &mut W,
         pos: YamlPos,
     ) -> Result<(), ExportError> {
-        if pos == YamlPos::MapValue {
+        if !matches!(pos, YamlPos::Root | YamlPos::SeqItem) {
             w.write_byte(b' ')?;
         }
         Ok(())
@@ -139,9 +182,9 @@ impl YamlExporter {
         }
 
         let field_indent = match pos {
-            YamlPos::Root => indent,
+            YamlPos::Root | YamlPos::TaggedRoot => indent,
             YamlPos::MapValue => indent + self.options.indent,
-            YamlPos::SeqItem => indent + 2,
+            YamlPos::SeqItem | YamlPos::TaggedSeqItem => indent + 2,
         };
 
         let mut first = true;
@@ -163,7 +206,7 @@ impl YamlExporter {
                             w.write_spaces(field_indent)?;
                         }
                     }
-                    YamlPos::MapValue => {
+                    YamlPos::MapValue | YamlPos::TaggedRoot | YamlPos::TaggedSeqItem => {
                         w.write_byte(b'\n')?;
                         w.write_spaces(field_indent)?;
                     }
@@ -176,9 +219,16 @@ impl YamlExporter {
                 w.write_spaces(field_indent)?;
             }
 
-            write_yaml_key(w, &info.label)?;
+            write_yaml_key(w, &info.label, self.style)?;
             w.write_byte(b':')?;
-            self.write_value(child, w, field_indent, YamlPos::MapValue, Some(&field_path))?;
+            self.write_value(
+                child,
+                w,
+                field_indent,
+                YamlPos::MapValue,
+                Some(&field_path),
+                tag::extract(&info.attrs)?.as_deref(),
+            )?;
         }
 
         Ok(())
@@ -203,7 +253,7 @@ impl YamlExporter {
         }
 
         let item_indent = match pos {
-            YamlPos::Root => indent,
+            YamlPos::Root | YamlPos::TaggedRoot => indent,
             YamlPos::MapValue => {
                 if self.options.indent_sequences {
                     indent + self.options.indent
@@ -211,7 +261,7 @@ impl YamlExporter {
                     indent
                 }
             }
-            YamlPos::SeqItem => indent + 2,
+            YamlPos::SeqItem | YamlPos::TaggedSeqItem => indent + 2,
         };
 
         for i in 0..len {
@@ -222,7 +272,7 @@ impl YamlExporter {
                             w.write_spaces(item_indent)?;
                         }
                     }
-                    YamlPos::MapValue => {
+                    YamlPos::MapValue | YamlPos::TaggedRoot | YamlPos::TaggedSeqItem => {
                         w.write_byte(b'\n')?;
                         w.write_spaces(item_indent)?;
                     }
@@ -237,7 +287,14 @@ impl YamlExporter {
             w.write_str("- ")?;
             if let Some(elem) = value.list_elem(i) {
                 let elem_path = PathNode::index(path, i);
-                self.write_value(elem, w, item_indent, YamlPos::SeqItem, Some(&elem_path))?;
+                self.write_value(
+                    elem,
+                    w,
+                    item_indent,
+                    YamlPos::SeqItem,
+                    Some(&elem_path),
+                    None,
+                )?;
             }
         }
 
@@ -253,8 +310,8 @@ impl YamlExporter {
         if can_use_block_scalar(s) {
             return self.write_block_scalar(w, s, parent_indent);
         }
-        if s.starts_with('#') && s.bytes().all(|b| b.is_ascii_graphic() || b == b' ') {
-            // A literal # at the start would introduce a YAML comment.
+        if s.starts_with(['#', '!']) && s.bytes().all(|b| b.is_ascii_graphic() || b == b' ') {
+            // A leading # or ! would begin a comment or tag.
             w.write_byte(b'\'')?;
             for (i, part) in s.split('\'').enumerate() {
                 if i > 0 {
@@ -263,8 +320,8 @@ impl YamlExporter {
                 w.write_str(part)?;
             }
             w.write_byte(b'\'')
-        } else if needs_yaml_quotes(s, false) {
-            write_yaml_double_quoted(w, s)
+        } else if yaml_needs_quotes(s, false, self.style) {
+            write_yaml_quoted(s, self.style, |part| w.write_str(part))
         } else {
             w.write_str(s)
         }
@@ -326,7 +383,7 @@ impl Exporter for YamlExporter {
         if self.options.document_start {
             writer.write_str("---\n")?;
         }
-        self.write_value(value, writer, 0, YamlPos::Root, None)?;
+        self.write_value(value, writer, 0, YamlPos::Root, None, None)?;
         if self.options.trailing_newline {
             writer.write_byte(b'\n')?;
         }
@@ -360,9 +417,13 @@ fn analyze_struct_fields<V: ValueView + ?Sized>(
     Ok(exported)
 }
 
-fn write_yaml_key<W: FormatWriter + ?Sized>(w: &mut W, key: &str) -> Result<(), ExportError> {
-    if needs_yaml_quotes(key, true) {
-        write_yaml_double_quoted(w, key)
+fn write_yaml_key<W: FormatWriter + ?Sized>(
+    w: &mut W,
+    key: &str,
+    style: YamlScalarStyle,
+) -> Result<(), ExportError> {
+    if yaml_needs_quotes(key, true, style) {
+        write_yaml_quoted(key, style, |part| w.write_str(part))
     } else {
         w.write_str(key)
     }
@@ -387,19 +448,14 @@ fn can_use_block_scalar(s: &str) -> bool {
     s.chars().all(|ch| {
         ch == '\n'
             || ch == '\t'
-            || (!ch.is_control() && !matches!(ch, '\u{0085}' | '\u{2028}' | '\u{2029}' | '\u{007f}'))
+            || (!ch.is_control()
+                && !matches!(ch, '\u{0085}' | '\u{2028}' | '\u{2029}' | '\u{007f}'))
     })
 }
 
+#[cfg(test)]
 fn needs_yaml_quotes(s: &str, is_key: bool) -> bool {
     yaml_needs_quotes(s, is_key, YamlScalarStyle::Export)
-}
-
-fn write_yaml_double_quoted<W: FormatWriter + ?Sized>(
-    w: &mut W,
-    s: &str,
-) -> Result<(), ExportError> {
-    write_yaml_quoted(s, YamlScalarStyle::Export, |part| w.write_str(part))
 }
 
 #[cfg(test)]
@@ -415,11 +471,16 @@ mod tests {
             MaterializedStruct::new()
                 .with_field(&medium_key, MaterializedValue::string("2025-05-01"))
                 .with_field(&long_key, MaterializedValue::string("on"))
-                .with_field("key:part", MaterializedValue::string("a\x00\u{85}\u{2028}\u{2029}z")),
+                .with_field(
+                    "key:part",
+                    MaterializedValue::string("a\x00\u{85}\u{2028}\u{2029}z"),
+                ),
         );
         assert_eq!(
             YamlExporter::default().export_to_string(&value).unwrap(),
-            format!("\"{medium_key}\": \"2025-05-01\"\n\"{long_key}\": \"on\"\n\"key:part\": \"a\\0\\N\\L\\Pz\"\n")
+            format!(
+                "\"{medium_key}\": \"2025-05-01\"\n\"{long_key}\": \"on\"\n\"key:part\": \"a\\0\\N\\L\\Pz\"\n"
+            )
         );
     }
 

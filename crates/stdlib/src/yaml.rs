@@ -10,20 +10,19 @@ use locations::Record;
 pub use locations::source_locations;
 
 use std::collections::HashMap;
-use std::convert::Infallible;
-use std::fmt::Write as _;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use num_bigint::BigInt;
-use rscue_core::encoding::{YamlScalarStyle, write_yaml_quoted, yaml_needs_quotes};
 use rscue_core::num::{CueInt, parse_cue_float, parse_cue_int};
 use rscue_core::value::{
     BottomKind, DisjunctionVariant, MaterializedList, MaterializedStruct, MaterializedValue,
-    ValidatorError, ValueKind, ValueView, ValueViewExt,
+    ValidatorError, ValueView, ValueViewExt,
 };
 
-use crate::helpers::{check_encodable, stream_list, unify_values, unwrap_default};
+use rscue_export::{ExportError, Exporter, YamlExporter};
+
+use crate::helpers::{stream_list, unify_values};
 
 /// Returns `true` if `src` is valid YAML (single document or stream).
 pub fn is_valid_yaml(src: &[u8]) -> bool {
@@ -33,10 +32,7 @@ pub fn is_valid_yaml(src: &[u8]) -> bool {
 /// Marshals a concrete [`ValueView`] to a YAML 1.2 string.
 pub fn marshal_yaml(v: &dyn ValueView) -> Result<String, ValidatorError> {
     let mut out = String::with_capacity(128);
-    emit_yaml_root(v, &mut out)?;
-    if !out.ends_with('\n') {
-        out.push('\n');
-    }
+    emit_yaml_root(v, &mut out, false)?;
     Ok(out)
 }
 
@@ -48,10 +44,7 @@ pub fn marshal_yaml_stream(v: &dyn ValueView) -> Result<String, ValidatorError> 
         if idx > 0 {
             out.push_str("---\n");
         }
-        emit_yaml_root(elem, &mut out)?;
-        if !out.ends_with('\n') {
-            out.push('\n');
-        }
+        emit_yaml_root(elem, &mut out, true)?;
     }
     Ok(out)
 }
@@ -119,222 +112,14 @@ fn decode_stream(
 // YAML 1.2 Emitter
 // ============================================================================
 
-fn emit_yaml_root(v: &dyn ValueView, out: &mut String) -> Result<(), ValidatorError> {
-    emit_yaml_value(v, 0, true, out)
-}
-
-fn emit_yaml_value(
-    v: &dyn ValueView,
-    indent: usize,
-    is_root_or_after_newline: bool,
-    out: &mut String,
-) -> Result<(), ValidatorError> {
-    let v = unwrap_default(v);
-    check_encodable(v)?;
-
-    match v.kind() {
-        ValueKind::Null => out.push_str("null"),
-        ValueKind::Bool => {
-            let b = v.as_bool().ok_or_else(|| {
-                ValidatorError::incomplete("non-concrete bool in yaml.Marshal")
-            })?;
-            out.push_str(if b { "true" } else { "false" });
-        }
-        ValueKind::Int => {
-            let i = v.as_int().ok_or_else(|| {
-                ValidatorError::incomplete("non-concrete int in yaml.Marshal")
-            })?;
-            let _ = write!(out, "{i}");
-        }
-        ValueKind::Float => {
-            let f = v.as_float().ok_or_else(|| {
-                ValidatorError::incomplete("non-concrete float in yaml.Marshal")
-            })?;
-            let s = f.to_string();
-            out.push_str(&s);
-        }
-        ValueKind::Bytes => {
-            let b = v.as_bytes().ok_or_else(|| {
-                ValidatorError::incomplete("non-concrete bytes in yaml.Marshal")
-            })?;
-            out.push_str("!!binary ");
-            out.push_str(&BASE64_STD.encode(b));
-        }
-        ValueKind::String => {
-            let s = v.as_str().ok_or_else(|| {
-                ValidatorError::incomplete("non-concrete string in yaml.Marshal")
-            })?;
-            emit_yaml_string(s, indent, is_root_or_after_newline, out);
-        }
-        ValueKind::List => {
-            if v.list_len() == 0 {
-                out.push_str("[]");
-                return Ok(());
-            }
-            for (idx, elem) in v.iter_list().enumerate() {
-                if idx > 0 {
-                    out.push('\n');
-                    push_spaces(out, indent);
-                }
-                out.push_str("- ");
-                emit_yaml_value(elem, indent + 2, false, out)?;
-            }
-        }
-        ValueKind::Struct => {
-            let fields: Vec<_> = v
-                .iter_fields()
-                .filter(|(info, _)| {
-                    info.is_required || info.is_exported_data()
-                })
-                .collect();
-            for (info, _) in &fields {
-                if info.is_required {
-                    return Err(ValidatorError::incomplete(format!(
-                        "missing required field '{}' in yaml.Marshal",
-                        info.label
-                    )));
-                }
-            }
-            if fields.is_empty() {
-                out.push_str("{}");
-                return Ok(());
-            }
-            for (idx, (info, field_val)) in fields.into_iter().enumerate() {
-                if idx > 0 {
-                    out.push('\n');
-                    push_spaces(out, indent);
-                }
-                emit_yaml_key(&info.label, out);
-                let fv = unwrap_default(field_val);
-                check_encodable(fv)?;
-                match fv.kind() {
-                    ValueKind::Struct => {
-                        let child_has_fields = fv
-                            .iter_fields()
-                            .any(|(i, _)| i.is_exported_data() || i.is_required);
-                        if child_has_fields {
-                            out.push_str(":\n");
-                            push_spaces(out, indent + 2);
-                            emit_yaml_value(fv, indent + 2, true, out)?;
-                        } else {
-                            out.push_str(": {}");
-                        }
-                    }
-                    ValueKind::List => {
-                        if fv.list_len() == 0 {
-                            out.push_str(": []");
-                        } else {
-                            out.push_str(":\n");
-                            push_spaces(out, indent + 2);
-                            emit_yaml_value(fv, indent + 2, true, out)?;
-                        }
-                    }
-                    _ => {
-                        out.push_str(": ");
-                        emit_yaml_value(fv, indent + 2, false, out)?;
-                    }
-                }
-            }
-        }
-        ValueKind::Top
-        | ValueKind::Number
-        | ValueKind::Bound
-        | ValueKind::Disjunction
-        | ValueKind::Validator => {
-            return Err(ValidatorError::incomplete(format!(
-                "non-concrete value of kind {:?} in yaml.Marshal",
-                v.kind()
-            )));
-        }
-        ValueKind::Bottom => unreachable!("checked above"),
-    }
-    Ok(())
-}
-
-fn push_spaces(out: &mut String, n: usize) {
-    for _ in 0..n {
-        out.push(' ');
-    }
-}
-
-fn emit_yaml_key(key: &str, out: &mut String) {
-    if is_safe_plain_yaml_scalar(key, true) {
-        out.push_str(key);
-    } else {
-        emit_yaml_double_quoted(key, out);
-    }
-}
-
-fn emit_yaml_string(
-    s: &str,
-    indent: usize,
-    _at_line_start: bool,
-    out: &mut String,
-) {
-    if s.contains('\n') && !s.contains('\r') && !s.chars().any(|c| c != '\n' && c != '\t' && c.is_control()) {
-        // Use YAML literal block scalar (`|`, `|-`, or `|+`).
-        let trailing_newlines = s.bytes().rev().take_while(|&b| b == b'\n').count();
-        let chomp = match trailing_newlines {
-            0 => "-",
-            1 => "",
-            _ => "+",
-        };
-        let body = &s[..s.len() - trailing_newlines];
-        let body_indent = if indent == 0 { 2 } else { indent };
-        let needs_explicit_indent = body
-            .lines()
-            .find(|l| !l.is_empty())
-            .is_some_and(|l| l.starts_with(' '));
-        out.push('|');
-        if needs_explicit_indent {
-            let _ = write!(out, "2");
-        }
-        out.push_str(chomp);
-        for line in body.split('\n') {
-            out.push('\n');
-            if !line.is_empty() {
-                push_spaces(out, body_indent);
-                out.push_str(line);
-            }
-        }
-        for _ in 1..trailing_newlines {
-            out.push('\n');
-        }
-        return;
-    }
-
-    if is_safe_plain_yaml_scalar(s, false) {
-        out.push_str(s);
-    } else {
-        emit_yaml_double_quoted(s, out);
-    }
-}
-
-fn emit_yaml_double_quoted(s: &str, out: &mut String) {
-    write_yaml_quoted(s, YamlScalarStyle::Marshal, |part| {
-        out.push_str(part);
-        Ok::<_, Infallible>(())
-    })
-    .unwrap();
-}
-
-fn is_safe_plain_yaml_scalar(s: &str, is_key: bool) -> bool {
-    !yaml_needs_quotes(s, is_key, YamlScalarStyle::Marshal) && !looks_like_yaml_number(s)
-}
-
-fn looks_like_yaml_number(s: &str) -> bool {
-    let rest = s.strip_prefix(['+', '-']).unwrap_or(s);
-    if rest.is_empty() {
-        return false;
-    }
-    if rest.starts_with("0x") || rest.starts_with("0X") || rest.starts_with("0o") || rest.starts_with("0O") {
-        return true;
-    }
-    let first = rest.as_bytes()[0];
-    if first.is_ascii_digit() || first == b'.' {
-        return parse_yaml_int(s).is_some() || parse_yaml_float(s).is_some();
-    }
-    false
+fn emit_yaml_root(v: &dyn ValueView, out: &mut String, stream: bool) -> Result<(), ValidatorError> {
+    YamlExporter::for_marshal(stream)
+        .export_to(v, out)
+        .map_err(|error| match error {
+            ExportError::Bottom { kind, message, .. } => ValidatorError::new(kind, message),
+            error if error.is_incomplete() => ValidatorError::incomplete(error.to_string()),
+            error => ValidatorError::new(BottomKind::EvalError, error.to_string()),
+        })
 }
 
 // ============================================================================

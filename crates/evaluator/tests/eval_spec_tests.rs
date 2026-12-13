@@ -1850,3 +1850,49 @@ fn cuenv_compat_regressions_bugs_1_to_4() {
     );
 }
 
+#[test]
+fn declaration_attributes_preserve_embedded_list_and_scalar_semantics() {
+    let src = r#"
+        xs: {[1,2], @example(a)}
+        s: {"a", @example(b)}
+        i: {2, @example(c)}
+        b: {true, @example(d)}
+        n: {null, @example(e)}
+        sum: i + 1
+        join: "test" + s
+        size: len(xs)
+        access: xs[0]
+        neg: !b
+        check: n == null
+        copy: s
+        refined: s & "a"
+        if b {ok: true}
+    "#;
+    for export_data_only in [false, true] {
+        let out = CueEvaluator::new()
+            .eval_source(
+                src,
+                &EvalOptions {
+                    export_data_only,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(!out.has_errors(), "{:?}", out.value.collect_errors());
+        assert!(out.value.is_concrete());
+        let data: serde_json::Value =
+            serde_json::from_str(&export_json(&out.value).unwrap()).unwrap();
+        assert_eq!(data["sum"], 3);
+        assert_eq!(data["join"], "testa");
+        assert_eq!(data["size"], 2);
+        assert_eq!(data["access"], 1);
+        assert_eq!(data["neg"], false);
+        assert_eq!(data["check"], true);
+        assert_eq!(data["ok"], true);
+        for name in ["xs", "s", "i", "b", "n", "copy", "refined"] {
+            let field = out.value.lookup_field(name).unwrap();
+            assert_eq!(field.struct_attrs().len(), 1, "{name}");
+            assert_eq!(field.struct_attrs()[0].name, "example");
+        }
+    }
+}

@@ -88,7 +88,7 @@ impl IsSorted {
         ctx: &mut dyn UnifyHelper,
         check_only: bool,
     ) -> Result<VertexValue, ValidatorError> {
-        let list = match unwrap_default_val(input, ctx.arena()) {
+        let list = match unwrap_operand(input, ctx.arena()) {
             VertexValue::List(list) => Arc::clone(list),
             VertexValue::Bottom(e) => return Err(ValidatorError::new(e.kind, e.message.clone())),
             v if is_incomplete_value(v) => {
@@ -96,7 +96,7 @@ impl IsSorted {
             }
             _ => return Err(error("expected a list")),
         };
-        match unwrap_default_val(&ctx.arena().vertex(self.comparator).value, ctx.arena()) {
+        match unwrap_operand(&ctx.arena().vertex(self.comparator).value, ctx.arena()) {
             // Even an empty list requires an actual comparator. Optional
             // and required constraints alone do not supply these fields.
             VertexValue::Struct(st) => {

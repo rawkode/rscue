@@ -79,7 +79,7 @@ impl PendingKeys {
                 default_resolver,
             );
             let span = state.hir.expr(field.key_expr).span();
-            let value = unwrap_default_val(&state.arena.vertex(key).value, &state.arena);
+            let value = unwrap_operand(&state.arena.vertex(key).value, &state.arena);
             let error = match value {
                 VertexValue::String {
                     concrete: Some(label),

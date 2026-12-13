@@ -276,7 +276,7 @@ fn check_eq_bound(
     ops: &CueNumericOps,
     span: Span,
 ) -> Result<(), BottomPayload> {
-    let val = unwrap_default_val(val, arena);
+    let val = unwrap_operand(val, arena);
     if is_incomplete_value(val) {
         return Ok(());
     }
@@ -3403,8 +3403,8 @@ pub fn vertex_values_structurally_equal(
     arena: &EvalArena,
     ops: &CueNumericOps,
 ) -> Option<bool> {
-    let a = unwrap_default_val(a, arena);
-    let b = unwrap_default_val(b, arena);
+    let a = unwrap_operand(a, arena);
+    let b = unwrap_operand(b, arena);
 
     if a.is_bottom() || b.is_bottom() {
         return None;
@@ -3493,12 +3493,6 @@ pub fn vertex_values_structurally_equal(
             Some(true)
         }
         (VertexValue::Struct(sa), VertexValue::Struct(sb)) => {
-            if let Some(sca) = &sa.embedded_scalar {
-                return vertex_values_structurally_equal(sca, b, arena, ops);
-            }
-            if let Some(scb) = &sb.embedded_scalar {
-                return vertex_values_structurally_equal(a, scb, arena, ops);
-            }
             let fa: Vec<&FieldSlot> = sa
                 .fields
                 .iter()
@@ -3545,6 +3539,23 @@ pub fn unwrap_default_val<'a>(mut v: &'a VertexValue, arena: &'a EvalArena) -> &
         }
     }
     v
+}
+
+/// Definitions and declaration attributes can keep an embedded scalar
+/// or list in a struct. A value operation uses the embedded operand even
+/// if the original struct must survive unification and export.
+#[inline]
+pub(crate) fn unwrap_operand<'a>(mut v: &'a VertexValue, arena: &'a EvalArena) -> &'a VertexValue {
+    loop {
+        v = unwrap_default_val(v, arena);
+        if let VertexValue::Struct(st) = v
+            && let Some(inner) = st.embedded_scalar.as_deref()
+        {
+            v = inner;
+        } else {
+            return v;
+        }
+    }
 }
 
 #[inline]

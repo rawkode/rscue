@@ -32,7 +32,7 @@ use crate::graph::{
 };
 use crate::lattice::{
     CueBoundChecker, CueClosednessPolicy, CueCycleDetector, CueDefaultResolver, CueSubsumer,
-    CueUnifier, branches_equivalent, quick_branches_disjoint, unwrap_default_val,
+    CueUnifier, branches_equivalent, quick_branches_disjoint, unwrap_operand,
 };
 use crate::traits::{
     BoundChecker, ClosednessPolicy, ComprehensionEngine, CycleDetector, DefaultResolver,
@@ -6176,6 +6176,7 @@ fn expand_struct<R, B, C, CD, DR>(
         let synced_origins = st.origin_structs.clone();
         state.arena.vertex_mut(target_vid).origin_structs = synced_origins;
         if let Some(sc) = st.embedded_scalar.as_deref()
+            && st.attrs.is_empty()
             && st.fields.is_empty()
             && st.patterns.is_empty()
             && st.dynamic_fields.is_empty()

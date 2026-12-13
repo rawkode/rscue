@@ -2113,3 +2113,145 @@ fn explicit_files_have_stable_comprehension_order_across_directories() {
         files.reverse();
     }
 }
+
+#[test]
+fn yaml_tags_follow_declarations_and_map_entries() {
+    let dir = FixtureDir::new("yaml-tags");
+    dir.write(
+        "tags.cue",
+        r##"import "encoding/yaml"
+value: {
+    @yaml(,tag="!Stack")
+    name: "service" @yaml(,tag="!Name")
+    ref: {"Vpc", @yaml(,tag="!Ref")}
+    ports: [80, 443] @yaml(,tag="!Ports")
+    block: { key: "a" } @yaml(,tag="!Map")
+    seq: [{@yaml(,tag="!Nested"), key: true}, {"entry", @yaml(,tag="!Item")}]
+    attr: {"data", @yaml(,tag="!Inner")} @yaml(,tag="!Outer")
+    empty: {} @yaml(,tag="!Empty")
+    raw: 'hi' @yaml(,tag="!Encoded")
+}
+asText: yaml.Marshal(value)
+scalar: yaml.Marshal(value.ref)
+stream: yaml.MarshalStream([value, value.ref])
+"##,
+    );
+    let expected = r#"!Stack
+name: !Name service
+ref: !Ref Vpc
+ports: !Ports
+  - 80
+  - 443
+block: !Map
+  key: a
+seq:
+  - !Nested
+    key: true
+  - !Item entry
+attr: !Outer data
+empty: !Empty {}
+raw: !Encoded aGk=
+"#;
+    for (expression, stream) in [
+        ("value", expected),
+        ("value.name", "service\n"),
+        ("value.ref", "!Ref Vpc\n"),
+        ("value.attr", "!Inner data\n"),
+        ("value.seq[0]", "!Nested\nkey: true\n"),
+        ("value.seq[1]", "!Item entry\n"),
+    ] {
+        let out = run_rscue(
+            dir.path(),
+            &["export", "--out", "yaml", "-e", expression, "tags.cue"],
+        );
+        assert!(
+            out.status.success(),
+            "{expression}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            stream,
+            "{expression}"
+        );
+    }
+    let out = run_rscue(dir.path(), &["export", "tags.cue"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(data["value"]["ports"], serde_json::json!([80, 443]));
+    assert_eq!(data["value"]["ref"], "Vpc");
+    assert_eq!(data["asText"], expected);
+    assert_eq!(data["scalar"], "Vpc\n");
+    assert_eq!(data["stream"], format!("{expected}---\n!Ref Vpc\n"));
+}
+
+#[test]
+fn yaml_tag_arguments_and_conflicts_are_scoped_to_yaml_export() {
+    let dir = FixtureDir::new("yaml-tag-arguments");
+    for (source, expected) in [
+        ("@yaml(,tag=\"!Doc\")\nx: 1\n", "!Doc\nx: 1\n"),
+        ("@yaml(,tag=\"!Doc\")\n[1]\n", "!Doc\n- 1\n"),
+        ("@yaml(,tag=\"!Doc\")\npackage p\nx: 1\n", "x: 1\n"),
+        ("package p\n@yaml(,tag=\"!Doc\")\nx: 1\n", "!Doc\nx: 1\n"),
+    ] {
+        dir.write("doc.cue", source);
+        let out = run_rscue(dir.path(), &["export", "--out", "yaml", "doc.cue"]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), expected);
+    }
+    dir.write(
+        "uri.cue",
+        r##"
+local: "a" @yaml(,tag=#"!é x![]"#)
+global: "b" @yaml(,tag="tag:example.org,2026:name")
+encoded: "c" @yaml(,tag="!foo\n%#")
+reserved: "d" @yaml(tag="!positional")
+first: "e" @yaml(,tag="!first",tag="!later")
+repeat: true @yaml(,tag="!same") @yaml(,tag="!same")
+implicit: "123" @yaml(,tag="!!str")
+quoted: 45 @yaml(,tag="!!str")
+"##,
+    );
+    let out = run_rscue(dir.path(), &["export", "--out", "yaml", "uri.cue"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        concat!(
+            "local: !%C3%A9%20x%21[] a\n",
+            "global: !<tag:example.org,2026:name> b\n",
+            "encoded: !foo%0A%25%23 c\n",
+            "reserved: d\n",
+            "first: !first e\n",
+            "repeat: !same true\n",
+            "implicit: \"123\"\n",
+            "quoted: \"45\"\n",
+        )
+    );
+    dir.write(
+        "bad.cue",
+        "x: \"foo\" @yaml(,tag=\"!one\") @yaml(,tag=\"!two\")\n",
+    );
+    let out = run_rscue(dir.path(), &["export", "--out", "yaml", "bad.cue"]);
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "yaml: conflicting tags \"!one\" and \"!two\":\n    ./bad.cue:1:29\n"
+    );
+    let out = run_rscue(dir.path(), &["export", "bad.cue"]);
+    assert!(out.status.success());
+    let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(data["x"], "foo");
+}

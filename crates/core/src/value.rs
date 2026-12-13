@@ -597,7 +597,8 @@ pub trait ValueView {
         None
     }
 
-    /// Returns struct-level attributes attached to this value.
+    /// Declaration attributes attached to this value. These can also
+    /// accompany an embedded scalar or list. Field attributes are on `FieldInfo`.
     #[inline]
     fn struct_attrs(&self) -> &[Attr] {
         &[]
