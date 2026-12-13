@@ -31,6 +31,11 @@ pub const E_INVALID_ALIAS: &str = "HIR012";
 /// Diagnostic code for a fixed non-concrete operand of a binary operation.
 pub const E_INVALID_OPERAND: &str = "HIR013";
 
+/// Diagnostic code for cyclic let expressions.
+pub const E_CYCLIC_LET: &str = "HIR014";
+/// Diagnostic code for a declared name that is never used.
+pub const E_UNUSED_BINDING: &str = "HIR015";
+
 /// Fatal structural error during HIR compilation setup.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum HirError {

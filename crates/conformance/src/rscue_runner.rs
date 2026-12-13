@@ -120,6 +120,7 @@ impl RscueEvalRunner {
 
     fn merge_options(&self, extra: &ParsedExtraArgs) -> EvalOptions {
         let mut opts = self.base_options.clone();
+        opts.check_unused = true;
         // The oracle is the CLI, so use its standalone dialect. Keep
         // dependency-specific module versions and explicit overrides intact.
         opts.fallback_language_version

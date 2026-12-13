@@ -127,6 +127,12 @@ pub trait ScopeResolver {
     /// and universe symbols.
     fn resolve_ident(&self, name: &str, name_id: StrId) -> Option<ResolvedRef>;
 
+    /// Declaration location for a resolved let or alias, if tracked.
+    /// The compiler uses this identity to distinguish shadowed names.
+    fn binding_span(&self, _name: StrId, _depth: u16) -> Option<Span> {
+        None
+    }
+
     /// Resolves a predeclared universe identifier (including `__*` reserved forms).
     fn resolve_universe(&self, name: &str) -> Option<UniverseSymbol>;
 }
@@ -584,6 +590,21 @@ impl ScopeResolver for CueScopeResolver {
             }
             ScopeKind::Struct => frame.bindings.contains_key(&name),
             _ => false,
+        }
+    }
+
+    fn binding_span(&self, name: StrId, depth: u16) -> Option<Span> {
+        let frame = self.frames.iter().rev().nth(usize::from(depth))?;
+        if frame.kind == ScopeKind::PackageRoot {
+            return frame
+                .file_lets
+                .get(&name)
+                .or_else(|| frame.file_aliases.get(&name))
+                .map(|&(_, span)| span);
+        }
+        match frame.bindings.get(&name)? {
+            ScopeEntry::Let { span, .. } | ScopeEntry::Alias { span, .. } => Some(*span),
+            ScopeEntry::Field { .. } => None,
         }
     }
 

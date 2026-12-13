@@ -38,6 +38,7 @@ impl CliCommand for VetCommand {
     ) -> Result<i32, CliError> {
         let check_concrete = self.args.concrete != Some(false);
         let eval_options = EvalOptions {
+            check_unused: true,
             fallback_language_version: Some(super::sources::fallback_version(
                 self.args.language_version.as_deref(),
             )?),

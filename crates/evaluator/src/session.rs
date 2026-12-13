@@ -53,6 +53,8 @@ pub struct EvalOptions {
     pub include_tests: bool,
     /// Include `*_tool.cue` files in main module packages.
     pub include_tools: bool,
+    /// Report unused imports, let bindings and field aliases as compile errors.
+    pub check_unused: bool,
     /// Enforce concrete export semantics (`-c` / concrete export mode).
     pub concrete: bool,
     /// Include definitions and hidden fields when inspecting/exporting (`-a`).
@@ -479,7 +481,7 @@ impl CueEvaluator {
 
         // Compile all loaded packages into one shared HirArena with distinct PkgIds
         let mut hir = HirArena::new();
-        let mut compiler = CueCompiler::new();
+        let mut compiler = CueCompiler::new().with_unused_checks(options.check_unused);
         let mut compiled_pkgs = Vec::with_capacity(loaded.packages.len());
 
         for (idx, (lpkg, allow_siblings)) in loaded.packages.iter().zip(legacy).enumerate() {

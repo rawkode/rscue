@@ -1223,3 +1223,50 @@ fn fixed_binary_operands_are_invalid_even_when_not_evaluated() {
         assert!(!diags.has_errors(), "{source}: {:?}", diags.diagnostics());
     }
 }
+
+#[test]
+fn let_dependency_cycles_are_rejected_before_evaluation() {
+    for src in [
+        "let X = Y, let Y = X, v: X",
+        "let X = Y, let Y = Z, let Z = X | 1, v: X | 2",
+        "s: {let X = {q:Y}, let Y = X, v: 1}",
+        "#D: {let X = Y, let Y = X, v: X}",
+    ] {
+        let (_, _, diags) = compile_single(src);
+        assert!(
+            diags.diagnostics().iter().any(|d| d.message.contains("cyclic references in let")),
+            "{src} {diags:?}"
+        );
+    }
+    for src in [
+        "let X = Y, let Y = c, c: 5, v: X",
+        "let X = b, b: X, b: 2",
+        "let X = {let Y = 2, q:Y}, let Y = X, v: Y",
+        "let X = [for Y in [1] { Y }], let Y = X, v: Y",
+    ] {
+        let (_, _, diags) = compile_single(src);
+        assert!(!diags.has_errors(), "{src} {diags:?}");
+    }
+}
+
+#[test]
+fn detecting_unused_bindings_is_optional_and_lexically_scoped() {
+    let src = "import unused \"strings\"\nlet X = 1\nnested: {let X = 2, v:X}";
+    let (_, _, diags) = compile_single(src);
+    assert!(!diags.has_errors());
+    let mut diags = VecDiagnosticSink::new();
+    let (file, ast) = parse_file(FileId::new(0), src, &mut diags);
+    let mut hir = HirArena::new();
+    CueCompiler::new().with_unused_checks(true).compile_file(
+        &file,
+        &ast,
+        PkgId::new(1),
+        &mut hir,
+        &mut diags,
+    );
+    let messages = diags.diagnostics().iter().map(|d| d.message.as_str()).collect::<Vec<_>>();
+    assert_eq!(
+        messages,
+        ["imported and not used: \"strings\" as unused", "unreferenced alias or let clause X"]
+    );
+}

@@ -54,6 +54,7 @@ impl CliCommand for CmdCommand {
                 inject_vars: args.inject_vars,
                 include_tools: true,
                 all_definitions: true,
+                check_unused: true,
                 fallback_language_version: args.language_version.clone(),
                 ..Default::default()
             },

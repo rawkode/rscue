@@ -43,6 +43,7 @@ impl CliCommand for ExportCommand {
         )?;
         let format = ExportFormat::from(encoding);
         let eval_options = EvalOptions {
+            check_unused: true,
             fallback_language_version: Some(super::sources::fallback_version(
                 self.args.language_version.as_deref(),
             )?),

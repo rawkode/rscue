@@ -62,6 +62,7 @@ impl CliCommand for DefCommand {
         let opts = EvalOptions {
             tags: args.inject.iter().map(|s| TagBinding::parse(s)).collect(),
             inject_vars: args.inject_vars,
+            check_unused: true,
             fallback_language_version: data.language_version.clone(),
             all_definitions: true,
             ..Default::default()

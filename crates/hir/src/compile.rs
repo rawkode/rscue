@@ -2,6 +2,9 @@
 //! label desugaring, field conjunct merging, eager literal/number decoding,
 //! and static-dispatch scope resolution.
 
+mod bindings;
+
+use bindings::{Bindings, Name};
 use rscue_core::num::check_cue_decimal_range;
 use rscue_core::{
     AttrTarget, BoundOp, CueNumber, DiagnosticSink, FxInterner, Idx, IdxRange, Interner, LabelId,
@@ -105,6 +108,7 @@ pub trait Compiler {
 pub struct CueCompiler<R: ScopeResolver = CueScopeResolver> {
     config: CompilerConfig,
     resolver: R,
+    bindings: Bindings,
 }
 
 impl CueCompiler<CueScopeResolver> {
@@ -113,6 +117,7 @@ impl CueCompiler<CueScopeResolver> {
         Self {
             config: CompilerConfig::default(),
             resolver: CueScopeResolver::new(),
+            bindings: Bindings::default(),
         }
     }
 
@@ -121,6 +126,7 @@ impl CueCompiler<CueScopeResolver> {
         Self {
             config,
             resolver: CueScopeResolver::new(),
+            bindings: Bindings::default(),
         }
     }
 }
@@ -128,7 +134,18 @@ impl CueCompiler<CueScopeResolver> {
 impl<R: ScopeResolver> CueCompiler<R> {
     /// Creates a [`CueCompiler`] with explicit [`CompilerConfig`] and custom [`ScopeResolver`].
     pub fn with_resolver(config: CompilerConfig, resolver: R) -> Self {
-        Self { config, resolver }
+        Self {
+            config,
+            resolver,
+            bindings: Bindings::default(),
+        }
+    }
+
+    /// Enables diagnostics for unused imports, aliases and let bindings.
+    /// By default callers may compile partial or generated packages.
+    pub fn with_unused_checks(mut self, enabled: bool) -> Self {
+        self.bindings.check_unused = enabled;
+        self
     }
 
     /// Returns the active [`CompilerConfig`].
@@ -572,6 +589,17 @@ impl<R: ScopeResolver> Compiler for CueCompiler<R> {
                     let pkg_qualifier = qual_str.map(|q| hir.intern_str(q));
                     let raw_path = hir.intern_str(pf.ast.str(spec.raw_path));
 
+                    if self.bindings.check_unused {
+                        let alias = alias_str_opt.map(|_| alias_or_pkg_name);
+                        self.bindings.declare(
+                            spec.span,
+                            spec.span,
+                            Name::Import {
+                                path: import_path,
+                                alias,
+                            },
+                        );
+                    }
                     import_refs.push(ImportRef {
                         file_id: pf.file.file_id,
                         alias_or_pkg_name,
@@ -636,6 +664,7 @@ impl<R: ScopeResolver> Compiler for CueCompiler<R> {
             module_mut.attrs = mod_attrs_range;
             module_mut.imports = imports_range;
 
+            self.bindings.finish(hir, diags);
             self.resolver.end_file();
         }
 
@@ -674,7 +703,9 @@ impl<R: ScopeResolver> Compiler for CueCompiler<R> {
             module_id: None,
             in_pattern_label: false,
         };
-        self.lower_expr(expr, &ctx, hir, diags)
+        let expr = self.lower_expr(expr, &ctx, hir, diags);
+        self.bindings.finish(hir, diags);
+        expr
     }
 }
 
@@ -702,6 +733,7 @@ impl<R: ScopeResolver> CueCompiler<R> {
                         let label =
                             hir.interner_mut()
                                 .intern_label(name_str, LabelKind::Let, None);
+                        self.bindings.declare(let_decl.name.span, let_decl.span, Name::Local(name_hir));
                         slots.lets.insert(
                             decl_id,
                             HirBinding {
@@ -842,6 +874,16 @@ impl<R: ScopeResolver> CueCompiler<R> {
             }
         }
 
+        if self.bindings.check_unused {
+            for binding in [out.prefix_or_label, out.value].into_iter().flatten() {
+                let name = hir.label(binding.label);
+                if name != "_" {
+                    let name = hir.interner().label_str_id(binding.label);
+                    self.bindings
+                        .declare(binding.span, binding.span, Name::Local(name));
+                }
+            }
+        }
         out
     }
 
@@ -1000,7 +1042,10 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 if had_binding.is_some() {
                     self.resolver.set_hidden_in_current(Some(name_hir), None);
                 }
+                let outer = self.bindings.active;
+                self.bindings.active = self.bindings.index(let_decl.name.span);
                 let value = self.lower_expr(let_decl.value, ctx, hir, diags);
+                self.bindings.active = outer;
                 if had_binding.is_some() {
                     self.resolver.set_hidden_in_current(None, None);
                 }
@@ -1742,6 +1787,20 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 }
 
                 if let Some(resolved) = self.resolver.resolve_ident(name_str, name_hir) {
+                    match resolved {
+                        ResolvedRef::Import { import_id } if self.bindings.check_unused => {
+                            self.bindings
+                                .reference(hir.import_by_raw(import_id).span, ident.span);
+                        }
+                        ResolvedRef::Let { depth, .. } | ResolvedRef::Alias { depth, .. }
+                            if self.bindings.check_unused || self.bindings.active.is_some() =>
+                        {
+                            if let Some(decl) = self.resolver.binding_span(name_hir, depth) {
+                                self.bindings.reference(decl, ident.span);
+                            }
+                        }
+                        _ => {}
+                    }
                     hir.alloc_expr(HirExpr::Ref {
                         reference: resolved,
                         span: ident.span,
