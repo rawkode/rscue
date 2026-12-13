@@ -1,6 +1,7 @@
 //! Expression evaluation, operators, stdlib/universe calls, comprehensions,
 //! and demand-driven deep materialization for `CueEvalEngine`.
 
+mod alternatives;
 mod inline;
 pub(crate) use inline::InlineSelection;
 
@@ -1223,6 +1224,14 @@ where
                 );
             }
             let child = state.resolve_speculative(value);
+            if child == value
+                && !label.is_definition()
+                && !state.active_disjunctions.is_empty()
+                && state.arena.vertex(child).state == EvalState::Evaluating
+                && alternatives::defer(cycle_detector.cycle_path(child), state)
+            {
+                return state.arena.alloc_val(VertexValue::Top, span);
+            }
             // A definition referenced by one of its own alternatives has no
             // final value yet. Do not write a cycle bottom into the definition
             // while probing the branch. Its caller can supply the selector

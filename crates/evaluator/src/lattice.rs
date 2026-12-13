@@ -1306,6 +1306,13 @@ impl CycleDetector for CueCycleDetector {
         self.eval_stack.last().copied()
     }
 
+    fn cycle_path(&self, vertex: VertexId) -> &[VertexId] {
+        self.eval_stack
+            .iter()
+            .rposition(|&v| v == vertex)
+            .map_or(&[], |start| &self.eval_stack[start..])
+    }
+
     fn is_evaluating(&self, vertex: VertexId) -> bool {
         self.eval_stack.contains(&vertex)
     }

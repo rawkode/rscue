@@ -207,6 +207,11 @@ pub trait CycleDetector {
         None
     }
 
+    /// Active chain starting at a re-entered vertex, when tracked.
+    fn cycle_path(&self, _vertex: VertexId) -> &[VertexId] {
+        &[]
+    }
+
     /// Returns `true` if `vertex` is currently active on the value evaluation stack.
     fn is_evaluating(&self, _vertex: VertexId) -> bool {
         false

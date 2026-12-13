@@ -2647,31 +2647,37 @@ pub(crate) fn eval_vertex_with_policies<R, B, C, CD, DR>(
     state.eval_depth -= 1;
     state.active_parent_groups.truncate(apg_mark);
     cycle_detector.exit_vertex(id);
-    if !state.deferred_references.is_empty() && state.arena.vertex(id).is_definition {
-        // An unresolved reference in a tentative branch may be evaluable now
-        // that its recursive definition has a final set of alternatives.
-        while let Some(i) = state
-            .deferred_references
-            .iter()
-            .position(|&(source, _)| source == id)
-        {
-            let (_, reader) = state.deferred_references.swap_remove(i);
-            if let VertexValue::Bottom(b) = &state.arena.vertex(reader).value
-                && b.kind.is_incomplete()
-                && state.arena.vertex(reader).state == EvalState::Evaluated
-                && !state.arena.vertex(reader).conjuncts.is_empty()
-            {
-                state.arena.vertex_mut(reader).reset_unstarted();
-                eval_vertex_with_policies(
-                    reader,
-                    state,
-                    unifier,
-                    bound_checker,
-                    closedness,
-                    cycle_detector,
-                    default_resolver,
-                );
+    if !state.deferred_references.is_empty() {
+        // Invalidate every provisional reader before re-evaluating any of
+        // them. For a chain A -> B -> C -> A, B must now see C constrained
+        // by the final alternatives of A.
+        let definition = state.arena.vertex(id).is_definition;
+        let mut retry = SmallVec::<[VertexId; 4]>::new();
+        state.deferred_references.retain(|&mut (source, reader)| {
+            if source != id {
+                return true;
             }
+            let v = state.arena.vertex_mut(reader);
+            if v.state == EvalState::Evaluated
+                && !v.conjuncts.is_empty()
+                && (!definition
+                    || matches!(&v.value, VertexValue::Bottom(b) if b.kind.is_incomplete()))
+            {
+                v.reset_unstarted();
+                retry.push(reader);
+            }
+            false
+        });
+        for reader in retry {
+            eval_vertex_with_policies(
+                reader,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
         }
     }
     if state.eval_depth > 0

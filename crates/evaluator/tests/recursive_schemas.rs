@@ -410,3 +410,32 @@ fn inline_selection_follows_separate_bindings_across_comprehension_iterations() 
     "#;
     assert_eq!(export(source), json!({"out":[0,1,2]}));
 }
+
+#[test]
+fn cyclic_alternatives_keep_every_consistent_solution() {
+    let cycle = "a: b & {x:1} | {y:1}\nb: {x:2} | c & {z:2}\nc: a & {y:3} | {z:3}";
+    for source in [
+        cycle,
+        "a: a & 1 | 2",
+        "a: b & 1 | 2, b: c & 1 | 3, c: a & 1 | 4",
+    ] {
+        let result = evaluate(source);
+        assert!(!result.has_errors(), "{source}");
+        assert!(export_json(&result.value).is_err(), "{source}");
+    }
+
+    // Refining an earlier field also needs to recheck both later readers.
+    assert_eq!(
+        export(&format!("{cycle}\na: y: 1")),
+        json!({"a":{"y":1}, "b":{"x":2}, "c":{"z":3}})
+    );
+    for order in [
+        "a: b & 1 | 2, b: c, c: a & 1 | 4",
+        "c: a & 1 | 4, b: c, a: b & 1 | 2",
+    ] {
+        assert_eq!(
+            export(&format!("{order}, a: 2")),
+            json!({"a":2, "b":4, "c":4})
+        );
+    }
+}
