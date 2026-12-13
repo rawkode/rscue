@@ -429,6 +429,12 @@ pub trait ValidatorConstraint: Send + Sync + fmt::Debug {
     /// Validates `value` against the constraint, returning `Ok(())` when satisfied.
     fn validate(&self, value: &dyn ValueView) -> Result<(), ValidatorError>;
 
+    /// Test the current value in a direct predicate call. A validator that
+    /// defers a conflict during unification may still answer a direct query.
+    fn predicate(&self, value: &dyn ValueView) -> Result<bool, ValidatorError> {
+        self.validate(value).map(|()| true)
+    }
+
     /// Human-readable representation of the validator and its bound arguments.
     fn describe(&self) -> String {
         self.name().to_string()
@@ -615,6 +621,14 @@ pub trait ValueView {
     #[inline]
     fn struct_is_closed(&self) -> bool {
         false
+    }
+
+    /// Whether a definition or explicit close applies to this composite.
+    /// An ellipsis can admit further fields while a close still applies.
+    /// A fixed-length list literal alone does not imply a close.
+    #[inline]
+    fn has_close_constraint(&self) -> bool {
+        self.struct_is_closed()
     }
 
     /// Returns the number of pattern constraints (`[pattern]: constraint`) on a struct.

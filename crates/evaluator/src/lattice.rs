@@ -1105,7 +1105,9 @@ impl ClosednessPolicy for CueClosednessPolicy {
         if let VertexValue::List(list) = val
             && list.can_reopen
         {
-            Arc::make_mut(list).is_open = true;
+            let list = Arc::make_mut(list);
+            list.is_open = true;
+            list.closed_by_definition = false;
         }
         fn open_inherited(st: &mut StructData, arena: &mut EvalArena, is_root: bool) {
             if is_root {
@@ -2821,9 +2823,22 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
     ) -> VertexValue {
         match val {
             VertexValue::List(list) => {
-                let elem_ids = list.elems.clone();
-                for eid in elem_ids {
+                // A standalone validator sees an immutable arena view.
+                // Nested elements must already have real values when it
+                // compares two same-length lists or two structs.
+                let inspect = vs
+                    .iter()
+                    .any(|v| v.expected_kind() == rscue_core::ValueKind::List);
+                for &eid in &list.elems {
                     ctx.eval_vertex_id(eid);
+                    if inspect
+                        && matches!(
+                            ctx.arena().vertex(eid).value,
+                            VertexValue::List(_) | VertexValue::Struct(_)
+                        )
+                    {
+                        ctx.materialize_for_validation(eid);
+                    }
                 }
             }
             VertexValue::Struct(st) => {
@@ -3184,6 +3199,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                 VertexValue::list_val(ListData {
                     elems,
                     can_reopen: la.can_reopen && lb.can_reopen,
+                    closed_by_definition: la.closed_by_definition || lb.closed_by_definition,
                     is_open: false,
                     open_elem: None,
                     validators: SmallVec::new(),
@@ -3274,6 +3290,8 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                             return VertexValue::list_val(ListData {
                                 elems,
                                 can_reopen: false,
+                                closed_by_definition: la.closed_by_definition
+                                    || lb.closed_by_definition,
                                 is_open: false,
                                 open_elem: None,
                                 validators: SmallVec::new(),
@@ -3285,6 +3303,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                     VertexValue::list_val(ListData {
                         elems,
                         can_reopen: false,
+                        closed_by_definition: la.closed_by_definition || lb.closed_by_definition,
                         is_open: false,
                         open_elem: None,
                         validators: SmallVec::new(),
@@ -3293,6 +3312,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                     VertexValue::list_val(ListData {
                         elems,
                         can_reopen: la.can_reopen || lb.can_reopen,
+                        closed_by_definition: la.closed_by_definition || lb.closed_by_definition,
                         is_open: true,
                         open_elem: (la.open_elem.is_some() || lb.open_elem.is_some())
                             .then_some(combined_tail),
@@ -3338,6 +3358,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         VertexValue::list_val(ListData {
             elems,
             can_reopen: closed.can_reopen,
+            closed_by_definition: closed.closed_by_definition || open.closed_by_definition,
             is_open: false,
             open_elem: None,
             validators: SmallVec::new(),

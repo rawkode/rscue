@@ -524,8 +524,8 @@ impl<C: ValidatorConstraint + 'static> ValidatorFn for ZeroArgValidatorBuiltin<C
             [] => Ok(MaterializedValue::Validator(
                 Arc::clone(&self.constraint) as Arc<dyn ValidatorConstraint>,
             )),
-            [val] => match self.constraint.validate(*val) {
-                Ok(()) => Ok(MaterializedValue::bool(true)),
+            [val] => match self.constraint.predicate(*val) {
+                Ok(result) => Ok(MaterializedValue::bool(result)),
                 Err(err) if err.kind != BottomKind::Conflict || self.error_on_direct_false => {
                     Err(err)
                 }
@@ -654,8 +654,8 @@ where
         } else if args.len() == self.constraint_arity + 1 {
             let target = args[0];
             let constraint = (self.factory)(&args[1..])?;
-            match constraint.validate(target) {
-                Ok(()) => Ok(MaterializedValue::bool(true)),
+            match constraint.predicate(target) {
+                Ok(result) => Ok(MaterializedValue::bool(result)),
                 Err(err) if err.kind != BottomKind::Conflict || self.error_on_direct_false => {
                     Err(err)
                 }

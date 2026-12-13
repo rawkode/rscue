@@ -477,11 +477,16 @@ where
         );
         let data = self.state.arena.alloc_val(value, Span::dummy());
         let result = self.unify_vertices(schema, data, span);
-        // Disjunction probes can stop at the first conflict. Document
-        // validators need all causes, including independent siblings.
+        self.materialize_for_validation(result);
+        Some(result)
+    }
+
+    fn materialize_for_validation(&mut self, id: VertexId) {
+        // A disjunction probe can stop at the first conflict and skip
+        // private fields. A validator needs the full operand.
         let previous = self.state.current_eval_vertex.take();
         materialize_vertex_with_policies(
-            result,
+            id,
             0,
             self.state,
             self.unifier,
@@ -491,7 +496,6 @@ where
             self.default_resolver,
         );
         self.state.current_eval_vertex = previous;
-        Some(result)
     }
 
     fn eval_vertex_id(&mut self, id: VertexId) -> VertexId {
@@ -864,6 +868,7 @@ fn attach_parent_groups_inner<R: StdlibRegistry>(
             let new_val = VertexValue::list_val(crate::graph::ListData {
                 elems: new_elems,
                 can_reopen: list_arc.can_reopen,
+                closed_by_definition: list_arc.closed_by_definition,
                 is_open: list_arc.is_open,
                 open_elem: new_open_elem,
                 validators: list_arc.validators.clone(),

@@ -1746,6 +1746,7 @@ where
         VertexValue::list_val(ListData {
             elems: out_elems,
             can_reopen: open_by_default,
+            closed_by_definition: close_mode.is_closed(),
             is_open,
             open_elem,
             validators: SmallVec::new(),
@@ -2131,6 +2132,7 @@ where
                 elems: list.elems[lo..hi].to_vec(),
                 is_open: open_by_default,
                 can_reopen: open_by_default,
+                closed_by_definition: false,
                 open_elem: None,
                 validators: SmallVec::new(),
             }),

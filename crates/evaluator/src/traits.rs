@@ -95,6 +95,11 @@ pub trait UnifyHelper {
     fn eval_vertex_id(&mut self, id: VertexId) -> VertexId;
     fn clone_vertex(&mut self, id: VertexId) -> VertexId;
     fn materialize_for_disjunction_check(&mut self, id: VertexId);
+    /// Evaluate the operand of a validator, including definitions and
+    /// package-private fields that participate in CUE Value.Equals.
+    fn materialize_for_validation(&mut self, id: VertexId) {
+        self.materialize_for_disjunction_check(id);
+    }
     fn unify_vertices(&mut self, lhs: VertexId, rhs: VertexId, span: Span) -> VertexId;
     fn check_bound_vs_value(
         &mut self,

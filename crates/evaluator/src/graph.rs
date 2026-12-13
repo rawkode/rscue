@@ -901,6 +901,9 @@ pub struct ListData {
     /// A list with implicit length under @experiment(openlists) may be
     /// reopened after crossing a definition boundary. A #[...] may not.
     pub can_reopen: bool,
+    /// Distinct from fixed length. An ordinary list literal can still
+    /// become more specific when constraints are applied to its elements.
+    pub closed_by_definition: bool,
     pub elems: Vec<VertexId>,
     pub is_open: bool,
     pub open_elem: Option<VertexId>,

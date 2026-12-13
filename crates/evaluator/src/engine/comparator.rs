@@ -131,6 +131,7 @@ impl IsSorted {
         Ok(VertexValue::list_val(ListData {
             elems,
             can_reopen: false,
+            closed_by_definition: false,
             is_open: false,
             open_elem: None,
             validators: SmallVec::new(),

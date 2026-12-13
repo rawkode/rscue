@@ -399,10 +399,12 @@ pub enum EvalNode {
         patterns: Vec<(Arc<EvalNode>, Arc<EvalNode>)>,
         attrs: Vec<Attr>,
         is_closed: bool,
+        has_close_constraint: bool,
     },
     List {
         elems: Vec<Arc<EvalNode>>,
         is_open: bool,
+        closed_by_definition: bool,
         open_elem: Option<Arc<EvalNode>>,
     },
     Bound {
@@ -774,6 +776,21 @@ impl ValueView for EvalNode {
     }
 
     #[inline]
+    fn has_close_constraint(&self) -> bool {
+        match self.unannotated() {
+            Self::Struct {
+                has_close_constraint,
+                ..
+            } => *has_close_constraint,
+            Self::List {
+                closed_by_definition,
+                ..
+            } => *closed_by_definition,
+            _ => false,
+        }
+    }
+
+    #[inline]
     fn list_open_elem(&self) -> Option<&dyn ValueView> {
         match self.unannotated() {
             Self::List { open_elem, .. } => {
@@ -955,6 +972,10 @@ impl ValueView for EvalValueView<'_> {
         self.node.list_is_open()
     }
     #[inline]
+    fn has_close_constraint(&self) -> bool {
+        self.node.has_close_constraint()
+    }
+    #[inline]
     fn list_open_elem(&self) -> Option<&dyn ValueView> {
         self.node.list_open_elem()
     }
@@ -1041,6 +1062,7 @@ impl EvaluatedValue {
             patterns: Vec::new(),
             attrs: Vec::new(),
             is_closed: false,
+            has_close_constraint: false,
         };
         Self::with_diagnostics(Arc::new(root), self.diagnostics)
     }
@@ -1220,6 +1242,10 @@ impl ValueView for EvaluatedValue {
     #[inline]
     fn list_is_open(&self) -> bool {
         self.root.list_is_open()
+    }
+    #[inline]
+    fn has_close_constraint(&self) -> bool {
+        self.root.has_close_constraint()
     }
     #[inline]
     fn list_open_elem(&self) -> Option<&dyn ValueView> {
@@ -1731,6 +1757,7 @@ fn freeze_contents(
                 patterns,
                 attrs: st.attrs.clone(),
                 is_closed: st.is_closed && !st.has_ellipsis,
+                has_close_constraint: st.is_closed,
             }
         }
         VertexValue::List(list) => {
@@ -1745,6 +1772,7 @@ fn freeze_contents(
             EvalNode::List {
                 elems,
                 is_open: list.is_open && list.open_elem.is_some(),
+                closed_by_definition: list.closed_by_definition,
                 open_elem,
             }
         }
@@ -1873,10 +1901,12 @@ pub enum ArenaView<'a> {
         fields: Vec<(FieldInfo, ArenaView<'a>)>,
         attrs: &'a [Attr],
         is_closed: bool,
+        has_close_constraint: bool,
     },
     List {
         elems: Vec<ArenaView<'a>>,
         is_open: bool,
+        closed_by_definition: bool,
         open_elem: Option<Box<ArenaView<'a>>>,
     },
     Bound {
@@ -2033,6 +2063,7 @@ impl<'a> ArenaView<'a> {
                     fields,
                     attrs: &st.attrs,
                     is_closed: st.is_closed && !st.has_ellipsis,
+                    has_close_constraint: st.is_closed,
                 }
             }
             VertexValue::List(list) => {
@@ -2047,6 +2078,7 @@ impl<'a> ArenaView<'a> {
                 Self::List {
                     elems,
                     is_open: list.is_open && list.open_elem.is_some(),
+                    closed_by_definition: list.closed_by_definition,
                     open_elem,
                 }
             }
@@ -2322,6 +2354,21 @@ impl ValueView for ArenaView<'_> {
         }
     }
 
+    fn has_close_constraint(&self) -> bool {
+        match self {
+            Self::Struct {
+                has_close_constraint,
+                ..
+            } => *has_close_constraint,
+            Self::List {
+                closed_by_definition,
+                ..
+            } => *closed_by_definition,
+            Self::OwnedNode(n) => n.has_close_constraint(),
+            _ => false,
+        }
+    }
+
     fn list_open_elem(&self) -> Option<&dyn ValueView> {
         match self {
             Self::List { open_elem, .. } => open_elem.as_deref().map(|v| v as &dyn ValueView),
@@ -2461,6 +2508,7 @@ pub fn materialized_to_vertex_value(
                 elems,
                 is_open: ml.is_open,
                 can_reopen: false,
+                closed_by_definition: false,
                 open_elem,
                 validators: SmallVec::new(),
             })
