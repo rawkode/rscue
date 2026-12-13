@@ -622,3 +622,14 @@ fn sibling_order_uses_lexical_scope_for_explicit_schemas_and_scalar_expressions(
     assert!(!selected.has_errors(), "{:?}", selected.diagnostics);
     assert_eq!(export_json(&selected.value).unwrap().trim(), "3999");
 }
+
+#[test]
+fn long_list_conjunctions_keep_each_element_and_check_late_conflicts() {
+    // A shared list tail and thousands of refinements contribute to the same
+    // two elements. Resolving those declarations must not recurse per list.
+    let mut source = String::from("out: [...(int & >=0)]");
+    source.push_str(&" & [1, 2]".repeat(1600));
+    assert_eq!(export(&source), json!({"out": [1, 2]}));
+    source.push_str(" & [1, 3]");
+    assert!(evaluate(&source).has_errors());
+}

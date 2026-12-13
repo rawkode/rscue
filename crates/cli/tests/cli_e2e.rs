@@ -2731,3 +2731,85 @@ d: list.Contains([1], int)
         assert!(stderr.contains(message), "{stderr}");
     }
 }
+
+#[test]
+fn list_elements_check_composite_validators_after_combining_their_inputs() {
+    let dir = FixtureDir::new("list-validators");
+    let rule = r#"matchN(1, [{kind?: "ip"}, {kind?: "dns"}]) & {kind?: string}"#;
+    let valid = r#"[{kind: "ip"}, {kind: "dns"}]"#;
+    for src in [
+        format!("x: [...({rule})] & {valid}"),
+        format!("x: {valid} & [...({rule})]"),
+        format!("x: [{rule}] & [{{kind: \"dns\"}}]"),
+        format!("x: [{{kind: \"ip\"}}] & [{rule}]"),
+    ] {
+        dir.write("input.cue", &src);
+        let out = run_rscue(dir.path(), &["export", "input.cue"]);
+        assert!(out.status.success(), "{src}: {out:?}");
+    }
+    for src in [
+        format!("x: {rule}"),
+        format!("x: [{rule}]"),
+        format!("x: [...({rule})] & [{{}}]"),
+        format!(r#"x: [...({rule})] & [{{kind:"ip"}}, {{kind:"other"}}]"#),
+    ] {
+        dir.write("input.cue", &src);
+        let out = run_rscue(dir.path(), &["export", "input.cue"]);
+        assert!(!out.status.success(), "{src}: {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("matchN"),
+            "{src}: {out:?}"
+        );
+    }
+    dir.write("input.cue", &format!("#T: {{rows?: [...({rule})]}}"));
+    for (row, ok) in [
+        (r#"{"kind":"ip"}"#, true),
+        (r#"{"kind":"other"}"#, false),
+        ("{}", false),
+    ] {
+        dir.write("data.json", &format!(r#"{{"rows":[{row}]}}"#));
+        let out = run_rscue(
+            dir.path(),
+            &["vet", "-c", "-d", "#T", "input.cue", "data.json"],
+        );
+        assert_eq!(out.status.success(), ok, "{row}: {out:?}");
+    }
+}
+
+#[test]
+fn list_validation_combines_named_and_conditional_rules_without_losing_closedness() {
+    let dir = FixtureDir::new("list-conjunctions");
+    dir.write(
+        "schema.cue",
+        r#"
+        let One = matchN(1, [{kind?: "ip"}, {kind?: "dns"}])
+        #T: [...(One & {kind?: string})]
+        #Row: {rows?: [...({a?: int} & {b?: int})]}
+    "#,
+    );
+    let export = |source: &str| {
+        dir.write("input.cue", source);
+        run_rscue(dir.path(), &["export", "schema.cue", "input.cue"])
+    };
+    let out = export(
+        r#"
+        x: #T & [{}, {}] & [{kind: "dns"}, {kind: "ip"}]
+        y: [...(matchIf({kind?: "ip"}, {count?: 1}, {count?: 2}) &
+                 {kind?: string, count: 2})] & [{kind: "dns"}]
+        z: {rows: [{a: 1, b: 2}]} & #Row
+    "#,
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
+        serde_json::json!({"x":[{"kind":"dns"},{"kind":"ip"}],
+            "y":[{"kind":"dns","count":2}],"z":{"rows":[{"a":1,"b":2}]}})
+    );
+    for bad in [
+        r#"x: #T & [{}] & [{kind: "invalid"}]"#,
+        r#"x: #Row & {rows: [{a: 1, b: 2, c: 3}]}"#,
+        r#"x: [...(matchIf({kind?: "ip"}, {count?: 1}, {count?: 2}) & {kind?: string, count: 2})] & [{kind: "ip"}]"#,
+    ] {
+        assert!(!export(bad).status.success(), "{bad}");
+    }
+}

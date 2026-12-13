@@ -14,7 +14,7 @@ use rscue_hir::{
 };
 use rscue_stdlib::{DefaultStdlibRegistry, StdlibRegistry};
 use rscue_parser::FieldConstraint;
-use rustc_hash::{FxHashMap, FxHasher};
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use smallvec::SmallVec;
 
 use crate::error::BottomPayload;
@@ -2876,6 +2876,64 @@ fn close_list_definition<R: StdlibRegistry>(
     }
 }
 
+/// Treat each list position as a single conjunction. For example, both
+/// branches of matchN can accept an empty template and become exclusive
+/// only after another list supplies an optional field. Keep named validators
+/// in the same lexical scope as their declarations.
+///
+/// The list unifier stores pairs. Walk the shared tree once on demand,
+/// without copying the growing prefix into every intermediate vertex.
+fn list_element_conjuncts(
+    pair: &Vertex,
+    arena: &EvalArena,
+    hir: &HirArena,
+) -> SmallVec<[Conjunct; 1]> {
+    let mut pending: SmallVec<[_; 4]> = pair.conjuncts.iter().rev().collect();
+    let mut seen = FxHashSet::default();
+    let mut out = SmallVec::with_capacity(pair.conjuncts.len());
+    while let Some(item) = pending.pop() {
+        let ConjunctSource::Vertex(id) = item.source else {
+            out.push(item.clone());
+            continue;
+        };
+        let vertex = arena.vertex(id);
+        if vertex.lazy_list_pair {
+            if seen.insert(id) {
+                pending.extend(vertex.conjuncts.iter().rev());
+            }
+            continue;
+        }
+        if let [source] = vertex.conjuncts.as_slice()
+            && let ConjunctSource::Expr(expr) = source.source
+            && matches!(
+                hir.expr(expr),
+                HirExpr::Binary {
+                    op: HirBinaryOp::And,
+                    ..
+                }
+            )
+        {
+            let mut part = source.clone();
+            // Sibling literals describe a single closed element. Their
+            // combined set of fields must still exclude unknown fields.
+            if let CloseMode::InheritedClosed {
+                allow_embedding_siblings,
+            } = part.close_mode
+            {
+                part.close_mode = CloseMode::DefinitionPart {
+                    definition: id,
+                    allow_embedding_siblings,
+                    inherited: true,
+                };
+            }
+            out.push(part);
+        } else {
+            out.push(item.clone());
+        }
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
     id: VertexId,
@@ -3036,9 +3094,15 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
         }
     }
 
-    let conjuncts = state.arena.vertex(id).conjuncts.clone();
+    let vertex = state.arena.vertex(id);
+    let conjuncts = if vertex.lazy_list_pair {
+        list_element_conjuncts(vertex, &state.arena, state.hir)
+    } else {
+        vertex.conjuncts.clone()
+    };
 
-    if state.arena.vertex(id).lazy_list_pair && conjuncts.len() == 2
+    if vertex.lazy_list_pair
+        && conjuncts.len() == 2
         && let (ConjunctSource::Vertex(ea), ConjunctSource::Vertex(eb)) =
             (&conjuncts[0].source, &conjuncts[1].source)
     {
