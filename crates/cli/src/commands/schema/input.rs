@@ -175,7 +175,7 @@ fn render(
                 for (name, def) in entries {
                     sections.push(format!(
                         "{}: {}",
-                        definition(name),
+                        definition(name, true),
                         context.expression(def, true)?
                     ));
                 }
@@ -209,7 +209,7 @@ fn render(
                         } else {
                             format!("{doc}\n")
                         },
-                        definition(name)
+                        definition(name, true)
                     ));
                 }
             }
@@ -302,16 +302,24 @@ impl Context {
             else {
                 return Err(plain(format!("unsupported schema reference {reference:?}")));
             };
-            let mut segments = path.split('/');
-            let mut target = definition(
-                &segments
-                    .next()
-                    .unwrap_or_default()
-                    .replace("~1", "/")
-                    .replace("~0", "~"),
-            );
-            for segment in segments.filter(|s| *s != "properties") {
-                target.push_str(&format!("[{}]", quoted(segment)));
+            // Decode the URI fragment first, then unescape each JSON
+            // Pointer token. An escaped slash is part of the field name.
+            let path = percent_encoding::percent_decode_str(path)
+                .decode_utf8()
+                .map_err(plain)?;
+            let mut segments = path
+                .split('/')
+                .map(|s| s.replace("~1", "/").replace("~0", "~"));
+            let mut target = definition(&segments.next().unwrap_or_default(), false);
+            while let Some(keyword) = segments.next() {
+                let segment = if keyword == "properties" {
+                    segments
+                        .next()
+                        .ok_or_else(|| plain("missing property in schema reference"))?
+                } else {
+                    keyword
+                };
+                target.push_str(&format!("[{}]", quoted(&segment)));
             }
             terms.push(target);
         }

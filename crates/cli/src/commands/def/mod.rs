@@ -32,59 +32,75 @@ impl CliCommand for DefCommand {
     fn execute(&self, ctx: &mut CliContext<'_>) -> Result<i32, CliError> {
         let args = &self.0;
         let data = &args.data;
-        let (mut encoding, mut outfile) = (args.out.as_deref(), data.outfile.as_deref());
-        if let Some(raw) = outfile.and_then(Path::to_str)
-            && let Some((prefix, path)) = raw.split_once(':')
-            && prefix.len() > 1
-        {
-            encoding = Some(prefix);
-            outfile = Some(Path::new(path));
+        let target = output_target(
+            args.out
+                .as_deref()
+                .map(OutputFormatArg::parse)
+                .transpose()
+                .map_err(plain)?,
+            data.outfile.as_deref(),
+            OutputMode::Def,
+        )?;
+        let outfile = target.path;
+        if target.graph {
+            // Graph output resolves references and omits definitions.
+            // Share the concrete pipeline, including selection and placement.
+            return ExportCommand::new(
+                ExportArgs {
+                    out: Some(target.encoding),
+                    outfile: target.path.map(Path::to_owned),
+                    inputs: args.inputs.clone(),
+                    placement: data.placement.clone(),
+                    schemas: data.schemas.clone(),
+                    expressions: args.expressions.clone(),
+                    inject: args.inject.clone(),
+                    inject_vars: args.inject_vars,
+                    package: data.package.clone(),
+                    force: data.force,
+                    language_version: data.language_version.clone(),
+                    ..Default::default()
+                },
+                false,
+            )
+            .execute(ctx);
         }
-        let format = encoding
-            .or_else(|| outfile.and_then(Path::extension).and_then(|e| e.to_str()))
-            .unwrap_or("cue");
-        let encoding = if format.starts_with("jsonschema") || format.starts_with("openapi") {
-            None
-        } else {
-            let target = output_target(
-                Some(OutputFormatArg::parse(format).map_err(plain)?),
-                outfile,
-                OutputMode::Def,
-            )?;
-            if target.graph {
-                // Graph output resolves references and omits definitions.
-                // Share the concrete pipeline, including selection and placement.
-                return ExportCommand::new(
-                    ExportArgs {
-                        out: Some(target.encoding),
-                        outfile: target.path.map(Path::to_owned),
-                        inputs: args.inputs.clone(),
-                        placement: data.placement.clone(),
-                        schemas: data.schemas.clone(),
-                        expressions: args.expressions.clone(),
-                        inject: args.inject.clone(),
-                        inject_vars: args.inject_vars,
-                        package: data.package.clone(),
-                        force: data.force,
-                        language_version: data.language_version.clone(),
-                        ..Default::default()
-                    },
-                    false,
-                )
-                .execute(ctx);
-            }
-            Some(target.encoding)
-        };
-        let format = encoding
-            .map(|e| ExportFormat::from(e).as_str())
-            .unwrap_or(format);
+        let encoding = target.encoding;
+        let format = ExportFormat::from(encoding).as_str();
         let prepare = |text: String| {
-            if encoding == Some(OutputFormatArg::CueCompact) {
+            if encoding == OutputFormatArg::CueCompact {
                 super::render::compact_cue(&text)
             } else {
                 Ok(text)
             }
         };
+        if let OutputFormatArg::Schema(output) = encoding {
+            let options = EvalOptions {
+                tags: args.inject.iter().map(|s| TagBinding::parse(s)).collect(),
+                inject_vars: args.inject_vars,
+                fallback_language_version: Some(super::sources::fallback_version(
+                    data.language_version.as_deref(),
+                )?),
+                check_unused: true,
+                ..Default::default()
+            };
+            let request = EvalRequest {
+                inputs: &args.inputs,
+                eval_options: &options,
+                expressions: &args.expressions,
+                schemas: &data.schemas,
+                independent_data_docs: data.placement.merge == Some(false),
+                require_schema_for_data: false,
+            };
+            return schema::write(
+                ctx,
+                request,
+                &data.placement,
+                output,
+                outfile,
+                data.force,
+                OutputMode::Def,
+            );
+        }
         if format == "cue"
             && let Some(text) = super::proto::definition(&ctx.work_dir, &args.inputs, data)?
         {
@@ -156,8 +172,6 @@ impl CliCommand for DefCommand {
                 let selector = args.expressions.get(i % width).map(String::as_str);
                 let text = if format == "cue" {
                     document::consolidate(&sources, root, selector, value, args)?
-                } else if format.starts_with("jsonschema") || format.starts_with("openapi") {
-                    schema::encode(&sources, root, selector, format)?
                 } else {
                     encode(encoding, value)?
                 };
@@ -173,7 +187,7 @@ impl CliCommand for DefCommand {
                 require_schema_for_data: false,
             };
             let (mut batch, retained) = if format == "cue" && !classified.cue_targets.is_empty() {
-                execute_definition_request(ctx, &request)?
+                execute_definition_request(ctx, &request, None)?
             } else {
                 (execute_eval_request(ctx, &request)?, None)
             };
@@ -234,7 +248,7 @@ impl CliCommand for DefCommand {
     }
 }
 
-fn append(output: &mut Vec<u8>, format: &str, text: &str) {
+pub(super) fn append(output: &mut Vec<u8>, format: &str, text: &str) {
     if !output.is_empty() {
         match format {
             "cue" => output.extend_from_slice(b"// ---\n"),
@@ -262,8 +276,7 @@ fn cue(value: &dyn ValueView, braces: bool) -> Result<String, CliError> {
     Ok(CueExporter::new(options).export_to_string(value)?)
 }
 
-fn encode(encoding: Option<OutputFormatArg>, value: &dyn ValueView) -> Result<String, CliError> {
-    let encoding = encoding.ok_or_else(|| plain("schema output requires a CUE package"))?;
+fn encode(encoding: OutputFormatArg, value: &dyn ValueView) -> Result<String, CliError> {
     if ExportFormat::from(encoding) == ExportFormat::Cue {
         return cue(value, false);
     }

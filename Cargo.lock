@@ -1539,6 +1539,7 @@ dependencies = [
  "base64 0.22.1",
  "indexmap",
  "num-traits",
+ "percent-encoding",
  "rscue-core",
  "rscue-parser",
  "serde",

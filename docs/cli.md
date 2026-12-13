@@ -55,6 +55,38 @@ sources, so a stream containing many errors uses more memory. JSON, YAML
 and TOML inputs are decoded as whole files. Use `-c=false` when you intend
 to validate a partial instance and `-c` to report individual incomplete fields.
 
+### Validate encoded strings
+
+The JSON and YAML validators use the original CUE constraints, including
+optional fields, recursive definitions, patterns and references between fields.
+You can call a validator with the data and schema, or constrain a field with
+the one-argument form.
+
+```sh
+cat >encoded.cue <<'CUE'
+import "encoding/json"
+import "encoding/yaml"
+
+#Point:  {x!: int, y: int, name?: string}
+ok:      json.Validate(#"{"x":1}"#, #Point)
+stream:  yaml.Validate(#Point)
+stream:  "x: 1\ny: 2\n---\nx: 3\ny: 4"
+partial: yaml.ValidatePartial("x: 1", #Point)
+CUE
+rscue export encoded.cue
+```
+
+| Schema against `{}` | `json.Validate` | `yaml.Validate` | `yaml.ValidatePartial` |
+| --- | --- | --- | --- |
+| `{x: int}` | Pass | Fail | Pass |
+| `{x!: int}` | Fail on export | Fail | Pass |
+| `{x?: int}` | Pass | Pass | Pass |
+| `{x: *1 \| int}` | Pass | Pass | Pass |
+
+YAML checks every document in a stream. The partial form still rejects a
+supplied value with the wrong type. Use `export` or `vet -c` to catch
+outstanding requirements after evaluation.
+
 ## Restrict input and output forms
 
 Use `data:` to check a CUE file for references, definitions and expressions
@@ -204,6 +236,33 @@ supplies `revision`. An imported definition can similarly retain its import.
 Use `--inline-imports` for a self-contained definition. For a selected field
 with multiple contributions, `def` can emit its evaluated value to preserve
 all the constraints together.
+
+## Generate JSON Schema and OpenAPI
+
+```sh
+cat >catalog.cue <<'CUE'
+#Port: int & >=1 & <=65535
+#Server: {
+    host: string
+    port: #Port
+    label?: string
+}
+CUE
+rscue def --out jsonschema -e '#Server' catalog.cue
+rscue export -o openapi+yaml:- -e '{#Endpoint: #Server}' catalog.cue
+```
+
+The first command produces a JSON Schema draft 2020-12 document. The
+second creates an OpenAPI 3.0.0 document with `Endpoint`, `Server` and
+`Port` under `components.schemas`. Use the same output qualifiers with
+`eval`, `def` or `export`. JSON is the default encoding. To change it,
+specify an encoding such as `+yaml` or `+cue` explicitly.
+
+JSON Schema can express the value constraints on a referenced field, but
+two fields that use the same schema can have different values. A CUE rule
+like `b: a` can enforce equality. Validate against the original CUE when
+you need this relationship. Computed field names, comprehensions and
+arbitrary CUE functions can also prevent conversion.
 
 ## Run a workflow
 

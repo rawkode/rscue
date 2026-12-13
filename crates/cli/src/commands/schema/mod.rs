@@ -6,7 +6,7 @@ use super::mod_common::plain;
 use crate::error::CliError;
 pub(crate) use input::{convert, read_schema};
 pub(super) use input::{decode, import};
-pub(super) use output::encode;
+pub(super) use output::write;
 use rscue_parser::format::{Options, format_source};
 use serde_json::Value;
 
@@ -68,11 +68,13 @@ pub(super) fn data_body(value: &Value) -> String {
     }
 }
 
-fn definition(name: &str) -> String {
+fn definition(name: &str, declaration: bool) -> String {
     if name.starts_with(|c: char| c.is_alphabetic() || c == '_')
         && name.chars().all(|c| c.is_alphanumeric() || c == '_')
     {
         format!("#{name}")
+    } else if declaration {
+        format!("#Definitions: {}", quoted(name))
     } else {
         format!("#Definitions[{}]", quoted(name))
     }

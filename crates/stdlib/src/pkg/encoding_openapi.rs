@@ -126,6 +126,8 @@ fn marshal<'a>(
             version,
             info,
             expand_references,
+            selector: None,
+            all_schemas: true,
         },
     )
     .map_err(invalid)?;

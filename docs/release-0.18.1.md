@@ -17,6 +17,8 @@ workspace crates at the same version when migrating. See the checklist below.
 - Validate with `matchN` and `matchIf`. Each candidate schema is checked
   independently. Partial checks remain visible in CUE output. `vet` can
   reuse one compiled schema across independent JSONL records.
+  [JSON and YAML validators](cli.md#validate-encoded-strings) check the
+  original constraints and report independent conflicts in one document.
 - Use `fmt`, `def`, `trim`, `fix`, `import` and `get go` for source maintenance.
   Review diffs before committing changes, especially after a language upgrade.
   `trim` compares results with the current defaults and build settings.
@@ -33,11 +35,17 @@ workspace crates at the same version when migrating. See the checklist below.
   Both `__reclose` and `__closeAll` require CUE v0.18 or the
   `@experiment(explicitopen)` directive in older modules.
 - Convert TOML and binary data, import JSON Schema, OpenAPI and Protobuf
-  definitions and emit OpenAPI schemas. New library functionality includes
+  definitions. [Generate JSON Schema and OpenAPI](cli.md#generate-json-schema-and-openapi)
+  from CUE using `def`, `eval` and `export`. New library functionality includes
   HMAC, Ed25519 verification, tabwriter and additional math functions.
 - Start [a language server or workflow](cli.md). Run `cmd` only on trusted
   inputs. Tasks can modify the filesystem, start programs and access the
   network. Importing a task schema during ordinary evaluation runs no tasks.
+
+The evaluator orders forward references before their readers in long chains
+of sibling fields while retaining source order in exported data.
+`strconv.ParseFloat(s, 32)` preserves the binary32 rounding when converting
+the result to CUE. The decimal representation still rejects non-finite values.
 
 The CLI checks unused imports, aliases, bindings and build tags. The `-T`
 flag reads each injected variable once for all roots in an evaluation.
@@ -63,8 +71,8 @@ overwrites. Use `-f` with `eval` or `export` when replacing existing output.
    Use `eval_loaded_with_fs` to retain the filesystem used for package
    loading and embeds. Populate `EvalOptions::input_forms` with normalized
    loaded paths and `rscue_parser::FileForm` to restrict CUE input syntax.
-   CLI users matching `OutputFormatArg` should handle `Qualified` as well
-   as the individual encodings.
+   CLI users matching `OutputFormatArg` should handle `Qualified` and
+   `Schema` as well as the individual encodings.
 3. For batches, use `CueEvaluator::compile_schema`, inspect diagnostics,
    then call `CompiledSchema::with_session` and `SchemaSession::validate`.
    [Session tests](../crates/cli/tests/session.rs) include examples.

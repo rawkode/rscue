@@ -11,13 +11,14 @@ keywords.workspace = true
 categories.workspace = true
 
 [features]
-schema = ["dep:rscue-parser", "serde_json/preserve_order", "serde_json/arbitrary_precision"]
+schema = ["dep:rscue-parser", "dep:percent-encoding", "serde_json/preserve_order", "serde_json/arbitrary_precision"]
 
 [dependencies]
 rscue-parser = { workspace = true, optional = true }
 base64.workspace = true
 indexmap.workspace = true
 num-traits.workspace = true
+percent-encoding = { workspace = true, optional = true }
 rscue-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true

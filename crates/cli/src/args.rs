@@ -10,6 +10,22 @@ use rscue_parser::FileForm;
 mod mod_compat;
 pub(crate) use mod_compat::{pflag_bool, try_parse_mod};
 
+/// Schema dialect, independent of the encoding used to write the document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SchemaDialect {
+    JsonSchema,
+    OpenApi,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SchemaOutput {
+    pub dialect: SchemaDialect,
+    pub encoding: ExportFormat,
+    pub compact: bool,
+    pub indent_sequences: bool,
+    pub all_schemas: bool,
+}
+
 /// Output encoding accepted by `--out`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
 pub enum OutputFormatArg {
@@ -27,6 +43,8 @@ pub enum OutputFormatArg {
     JsonCompact,
     #[value(skip)]
     YamlUnindented,
+    #[value(skip)]
+    Schema(SchemaOutput),
     /// A form qualifier may leave the encoding to the output extension.
     #[value(skip)]
     Qualified {
@@ -42,8 +60,19 @@ impl OutputFormatArg {
         let mut encoding = None;
         let mut compact = None;
         let mut indent_sequences = None;
+        let mut dialect = None;
+        let mut all_schemas = None;
         for part in value.split('+') {
-            if let Some(f) = FileForm::parse(part) {
+            if matches!(part, "jsonschema" | "openapi") {
+                let schema = if part == "jsonschema" {
+                    SchemaDialect::JsonSchema
+                } else {
+                    SchemaDialect::OpenApi
+                };
+                if dialect.replace(schema).is_some() {
+                    return Err("invalid tag combination".into());
+                }
+            } else if let Some(f) = FileForm::parse(part) {
                 if form.replace(f).is_some() {
                     return Err("invalid tag combination".into());
                 }
@@ -55,12 +84,16 @@ impl OutputFormatArg {
                 let (tag, raw) = part.split_once('=').unwrap_or((part, "true"));
                 let setting = match tag {
                     "compact" => &mut compact,
+                    "allSchemas" => &mut all_schemas,
                     "indentSequences" => &mut indent_sequences,
                     "xml" | "ini" => return Err(format!("unsupported encoding {tag:?}")),
                     _ => return Err(format!("unknown filetype {tag}")),
                 };
                 *setting = Some(pflag_bool(raw).map_err(|err| format!("{tag} {err}"))?);
             }
+        }
+        if all_schemas.is_some() && dialect != Some(SchemaDialect::OpenApi) {
+            return Err(r#"field "allSchemas" not allowed"#.into());
         }
         for (tag, setting, allowed) in [
             (
@@ -76,11 +109,28 @@ impl OutputFormatArg {
         ] {
             if setting.is_some() && !allowed {
                 let Some(e) = encoding else {
+                    if dialect.is_some() {
+                        return Err(format!("field {tag:?} not allowed"));
+                    }
                     return Err(format!("tag {tag} is not allowed in this context"));
                 };
                 let name = ExportFormat::from(e).as_str();
                 return Err(format!("field {tag:?} not allowed for encoding {name:?}"));
             }
+        }
+        if let Some(dialect) = dialect {
+            if form == Some(FileForm::Data) || matches!(encoding, Some(Self::Text | Self::Binary)) {
+                return Err("invalid tag combination".into());
+            }
+            return Ok(Self::Schema(SchemaOutput {
+                dialect,
+                encoding: encoding
+                    .map(ExportFormat::from)
+                    .unwrap_or(ExportFormat::Json),
+                compact: compact.unwrap_or(false),
+                indent_sequences: indent_sequences.unwrap_or(true),
+                all_schemas: all_schemas.unwrap_or(false),
+            }));
         }
         let Some(base) = encoding else {
             return Ok(Self::Qualified {
@@ -120,6 +170,7 @@ impl From<OutputFormatArg> for ExportFormat {
             OutputFormatArg::Toml => ExportFormat::Toml,
             OutputFormatArg::Text => ExportFormat::Text,
             OutputFormatArg::Binary => ExportFormat::Binary,
+            OutputFormatArg::Schema(format) => format.encoding,
         }
     }
 }

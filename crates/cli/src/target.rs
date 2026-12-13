@@ -387,9 +387,19 @@ pub(crate) struct DefinitionInputs {
 pub(crate) fn execute_definition_request(
     ctx: &mut CliContext<'_>,
     req: &EvalRequest<'_>,
+    placement: Option<&PlacementArgs>,
 ) -> Result<(EvalBatch, Option<DefinitionInputs>), CliError> {
     let mut inputs = None;
-    let batch = evaluate_os(ctx, req, None, Output::Definition(&mut inputs))?;
+    let placement = placement
+        .map(|p| Placement::for_evaluation(p, !req.schemas.is_empty()))
+        .transpose()?
+        .flatten();
+    let batch = evaluate_os(
+        ctx,
+        req,
+        placement.as_ref(),
+        Output::Definition(&mut inputs),
+    )?;
     Ok((batch, inputs))
 }
 
@@ -601,6 +611,14 @@ fn evaluate_inputs<F: FileSystem>(
                 .map(|(name, value)| paths.wrap_cue(value).map(|value| (name, value)))
                 .collect::<Result<_, _>>()?;
         }
+        if let Some(inputs) = retain
+            && placement.is_none()
+        {
+            *inputs = Some(DefinitionInputs {
+                graph: base_loaded,
+                data_count: 0,
+            });
+        }
         return Ok(batch);
     }
 
@@ -669,6 +687,13 @@ fn evaluate_inputs<F: FileSystem>(
             req.expressions,
         )?;
         batch.original_inputs = original_inputs;
+        if let Some(inputs) = retain {
+            let data_count = base_loaded.packages[primary_idx].files.len() - schema_files;
+            *inputs = Some(DefinitionInputs {
+                graph: base_loaded,
+                data_count,
+            });
+        }
         return Ok(batch);
     }
 
@@ -857,9 +882,7 @@ fn evaluate_inputs<F: FileSystem>(
         &options,
         req.expressions,
     )?;
-    if let Some(inputs) = retain
-        && schema_files > 0
-    {
+    if let Some(inputs) = retain {
         let data_count = merged_loaded.packages[primary_idx].files.len() - schema_files;
         if data_count > 0 {
             *inputs = Some(DefinitionInputs {

@@ -5,9 +5,11 @@
 //! selected struct span together until schemas and their references are emitted.
 
 mod emitter;
+mod json;
+mod projection;
 mod references;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use rscue_core::{FileId, Severity, Span, Spanned, VecDiagnosticSink};
@@ -16,7 +18,7 @@ use rscue_parser::{
 };
 use serde_json::{Value, json};
 
-use emitter::{Emitter, merge, property};
+use emitter::{Emitter, merge};
 
 /// Output dialect and document-level options.
 #[derive(Debug)]
@@ -28,6 +30,8 @@ pub enum SchemaFormat<'a> {
         version: &'a str,
         info: Option<Value>,
         expand_references: bool,
+        selector: Option<&'a str>,
+        all_schemas: bool,
     },
 }
 
@@ -70,7 +74,44 @@ pub fn generate<'a>(
     sources: impl IntoIterator<Item = SchemaSource<'a>>,
     format: SchemaFormat<'_>,
 ) -> Result<Value, SchemaError> {
+    generate_inner(sources, format, None)
+}
+
+/// Generate a schema using the evaluated selection for computed scalars
+/// and the original source for constraints and reference identity.
+pub fn generate_for_value<'a>(
+    sources: impl IntoIterator<Item = SchemaSource<'a>>,
+    format: SchemaFormat<'_>,
+    value: &dyn rscue_core::ValueView,
+) -> Result<Value, SchemaError> {
+    generate_inner(sources, format, Some(value))
+}
+
+fn generate_inner<'a>(
+    sources: impl IntoIterator<Item = SchemaSource<'a>>,
+    format: SchemaFormat<'_>,
+    value: Option<&dyn rscue_core::ValueView>,
+) -> Result<Value, SchemaError> {
     let openapi = matches!(format, SchemaFormat::OpenApi { .. });
+    let selector = match &format {
+        SchemaFormat::JsonSchema { selector } | SchemaFormat::OpenApi { selector, .. } => *selector,
+    }
+    .map(str::trim);
+    let openapi31 = matches!(
+        format,
+        SchemaFormat::OpenApi {
+            version: "3.1.0",
+            ..
+        }
+    );
+    let all = matches!(
+        format,
+        SchemaFormat::OpenApi {
+            all_schemas: true,
+            ..
+        }
+    );
+    let mut files = Vec::new();
     let mut document = Document {
         shape: json!({"type":"object"}),
         ..Document::default()
@@ -85,18 +126,6 @@ pub fn generate<'a>(
         {
             return Err(invalid(&error.message));
         }
-        let emitter = Emitter {
-            arena: &arena,
-            text: source.text,
-            openapi,
-            openapi31: matches!(
-                format,
-                SchemaFormat::OpenApi {
-                    version: "3.1.0",
-                    ..
-                }
-            ),
-        };
         let decls = if let Some(span) = source.scope {
             let mut finder = FindScope {
                 target: span,
@@ -120,7 +149,62 @@ pub fn generate<'a>(
             }
             arena.decl_list(ast.decls)
         };
-        document.add(&emitter, decls, &format)?;
+        let decls = decls.to_vec();
+        files.push(projection::Source {
+            arena,
+            decls,
+            text: source.text,
+        });
+    }
+    let mut needed = None;
+    let mut synthetic = None;
+    if let Some(text) = selector {
+        let mut diagnostics = VecDiagnosticSink::new();
+        let (id, arena) = rscue_parser::parse_expr(FileId::new(0), text, &mut diagnostics);
+        if let Some(err) = diagnostics
+            .diagnostics()
+            .iter()
+            .find(|err| err.severity == Severity::Error)
+        {
+            return Err(invalid(&err.message));
+        }
+        if !all {
+            needed = Some(projection::inputs(&files, &arena, id));
+        }
+        if let Expr::Struct(st) = arena.expr(id) {
+            let emitter = Emitter {
+                arena: &arena,
+                text,
+                openapi,
+                value,
+                projection: None,
+                closed: false,
+                openapi31,
+            };
+            let mut output = Document {
+                shape: json!({"type":"object"}),
+                ..Document::default()
+            };
+            output.add(&emitter, arena.decl_list(st.decls), None, None)?;
+            synthetic = Some(output);
+        }
+    }
+    for file in files {
+        let emitter = Emitter {
+            arena: &file.arena,
+            text: file.text,
+            value: value.filter(|_| selector.is_none()),
+            projection: selector.zip(value),
+            closed: false,
+            openapi,
+            openapi31,
+        };
+        document.add(&emitter, &file.decls, selector, needed.as_ref())?;
+    }
+    if let Some(output) = synthetic {
+        document.selection = Some(output.definitions.keys().cloned().collect());
+        document.definitions.extend(output.definitions);
+        document.selected = Some(output.shape);
     }
     document.finish(format)
 }
@@ -188,6 +272,7 @@ struct Document {
     title: Option<String>,
     version: Option<String>,
     selected: Option<Value>,
+    selection: Option<BTreeSet<String>>,
     prefix: String,
 }
 
@@ -196,22 +281,42 @@ impl Document {
         &mut self,
         emitter: &Emitter<'_>,
         decls: &[DeclId],
-        format: &SchemaFormat<'_>,
+        selector: Option<&str>,
+        needed: Option<&BTreeSet<String>>,
     ) -> Result<(), SchemaError> {
         let arena = emitter.arena;
         for &decl in decls {
             let fid = match arena.decl(decl) {
                 Decl::Field(id) => *id,
                 Decl::Let(_) | Decl::Attr(_) | Decl::Ellipsis(_) => continue,
+                Decl::Embedding(embedding)
+                    if let rscue_parser::EmbeddingKind::Expr(id) = embedding.kind =>
+                {
+                    let shape = emitter.expr(id)?;
+                    if emitter.openapi {
+                        if selector.is_none() && shape != json!({"type":"object"}) {
+                            return Err(invalid("openapi: unsupported top-level embedding"));
+                        }
+                    } else if self.shape == json!({"type":"object"}) {
+                        self.shape = shape;
+                    } else {
+                        merge(&mut self.shape, shape);
+                    }
+                    continue;
+                }
                 _ => return Err(invalid("cannot represent a computed schema declaration")),
             };
             let field = arena.field(fid);
             let labels = arena.field_labels(field.labels);
-            let first = emitter.label(&labels[0].kind)?;
-            let identifier = matches!(labels[0].kind, FieldLabelKind::Ident(_));
-            if identifier && first.starts_with('_') {
+            if let FieldLabelKind::Pattern(id) = labels[0].kind {
+                if !emitter.openapi && selector.is_none() {
+                    let child = emitter.child(&labels[0].kind)?;
+                    emitter.pattern(&mut self.shape, id, child.field_value(field)?)?;
+                }
                 continue;
             }
+            let first = emitter.label(&labels[0].kind)?;
+            let identifier = matches!(labels[0].kind, FieldLabelKind::Ident(_));
             if first == "$version" && emitter.openapi {
                 let Expr::String(v) = arena.expr(field.value) else {
                     return Err(invalid("$version must be a string"));
@@ -219,37 +324,41 @@ impl Document {
                 self.version = Some(arena.str(v.value).to_owned());
                 continue;
             }
-            let definition = identifier.then(|| first.strip_prefix('#')).flatten();
-            if emitter.openapi && definition.is_none() {
+            if needed.is_some_and(|names| !names.contains(&first)) {
+                continue;
+            }
+            let private = identifier && first.starts_with(['#', '_']);
+            if emitter.openapi && !private && selector.is_none() {
+                if labels[0].constraint == rscue_parser::FieldConstraint::Optional {
+                    continue;
+                }
                 return Err(invalid(format!(
                     "openapi: unsupported top-level field {first:?}"
                 )));
             }
-            let mut expr = emitter.field_value(field)?;
+            let child = emitter.child(&labels[0].kind)?;
+            let mut expr = child.field_value(field)?;
             emitter.describe(field.span, &mut expr);
-            if matches!(format, SchemaFormat::JsonSchema {selector:Some(path)} if path == &first) {
-                merge(self.selected.get_or_insert_with(|| json!({})), expr.clone());
-            }
-            if let Some(name) = definition {
+            if private {
                 merge(
-                    self.definitions
-                        .entry(name.to_owned())
-                        .or_insert_with(|| json!({})),
+                    self.definitions.entry(first).or_insert_with(|| json!({})),
                     expr,
                 );
             } else {
-                property(&mut self.shape, first, labels[0].constraint, expr)?;
+                child.property(&mut self.shape, first, labels[0].constraint, expr)?;
             }
         }
         Ok(())
     }
 
-    fn finish(self, format: SchemaFormat<'_>) -> Result<Value, SchemaError> {
+    fn finish(mut self, format: SchemaFormat<'_>) -> Result<Value, SchemaError> {
         match format {
             SchemaFormat::OpenApi {
                 version,
                 info,
                 expand_references,
+                selector,
+                all_schemas,
             } => {
                 if !matches!(version, "3.0.0" | "3.1.0") {
                     return Err(invalid(format!("unsupported version {version}")));
@@ -260,26 +369,21 @@ impl Document {
                         "version":self.version.as_deref().unwrap_or("no version")
                     })
                 });
-                let schemas =
-                    references::resolve(self.definitions, &self.prefix, expand_references)?;
+                self.shape["$defs"] = Value::Object(self.definitions.into_iter().collect());
+                let components =
+                    references::components(&self.shape, selector, self.selection, all_schemas)?;
+                let schemas = references::resolve(components, &self.prefix, expand_references)?;
                 Ok(
                     json!({"openapi":version,"info":info,"paths":{},"components":{"schemas":schemas}}),
                 )
             }
-            SchemaFormat::JsonSchema { selector } => {
-                let mut value = json!({"$schema":"https://json-schema.org/draft/2020-12/schema"});
-                let shape = match selector {
-                    Some(path) => self
-                        .selected
-                        .ok_or_else(|| invalid(format!("cannot find schema {path:?}")))?,
-                    None => self.shape,
-                };
-                merge(&mut value, shape);
-                if !self.definitions.is_empty() {
-                    value["$defs"] = json!(self.definitions);
-                }
-                Ok(value)
-            }
+            SchemaFormat::JsonSchema { selector } => json::finish(
+                self.shape,
+                self.definitions,
+                self.selected,
+                selector,
+                self.title.as_deref(),
+            ),
         }
     }
 }

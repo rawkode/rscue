@@ -70,19 +70,26 @@ impl CliCommand for EvalCommand {
             ..EvalOptions::default()
         };
 
-        let mut batch = evaluate_command(
-            ctx,
-            &EvalRequest {
-                inputs: &self.args.inputs,
-                eval_options: &eval_options,
-                expressions: &self.args.expressions,
-                schemas: &self.args.schemas,
-                independent_data_docs: self.args.placement.merge == Some(false),
-                require_schema_for_data: false,
-            },
-            &self.args.placement,
-            None,
-        )?;
+        let request = EvalRequest {
+            inputs: &self.args.inputs,
+            eval_options: &eval_options,
+            expressions: &self.args.expressions,
+            schemas: &self.args.schemas,
+            independent_data_docs: self.args.placement.merge == Some(false),
+            require_schema_for_data: false,
+        };
+        if let crate::args::OutputFormatArg::Schema(output) = encoding {
+            return super::schema::write(
+                ctx,
+                request,
+                &self.args.placement,
+                output,
+                outfile,
+                self.args.force,
+                OutputMode::Eval,
+            );
+        }
+        let mut batch = evaluate_command(ctx, &request, &self.args.placement, None)?;
 
         let mut plan = BatchRenderPlan::new(encoding, require_concrete);
         plan.evaluate_all = true;
