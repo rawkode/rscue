@@ -1135,7 +1135,9 @@ where
         VertexValue::Builtin(BuiltinTarget::CuePackage { root_vertex, .. }) => {
             FieldLookupPlan::CuePkg(*root_vertex)
         }
-        other if is_incomplete_value(other) => FieldLookupPlan::IncompleteOther,
+        VertexValue::Top | VertexValue::Bound(_) | VertexValue::Validator(_) => {
+            FieldLookupPlan::IncompleteOther
+        }
         other => FieldLookupPlan::ConflictOther(kind_label(other)),
     };
 
@@ -1828,7 +1830,10 @@ where
                 span,
             )
         }
-        other if is_incomplete_value(&other) => state.arena.alloc_val(
+        VertexValue::Top
+        | VertexValue::Bound(_)
+        | VertexValue::Validator(_)
+        | VertexValue::Disjunction(_) => state.arena.alloc_val(
             VertexValue::bottom(BottomKind::Incomplete, "incomplete index base", span),
             span,
         ),
@@ -2593,6 +2598,25 @@ where
         return state.arena.alloc_val(VertexValue::Bottom(b), span);
     }
 
+    if let Some(ty) = state.hir.expr(expr).fixed_type() {
+        let op = match op {
+            HirUnaryOp::Plus => "+",
+            HirUnaryOp::Neg => "-",
+            HirUnaryOp::Not => "!",
+        };
+        let operand = state.hir.expr(expr).span();
+        return state.arena.alloc_val(
+            VertexValue::bottom(
+                BottomKind::EvalError,
+                format!(
+                    "invalid operand {} ('{op}' requires concrete value)",
+                    ty.canonical_name()
+                ),
+                operand,
+            ),
+            operand,
+        );
+    }
     let res = match op {
         HirUnaryOp::Plus => match inner {
             VertexValue::Int {
@@ -2720,6 +2744,16 @@ where
     }
 
     if is_incomplete_value(&rhs_val) {
+        if state.hir.expr(expr).fixed_type().is_some() {
+            return state.arena.alloc_val(
+                VertexValue::bottom(
+                    BottomKind::EvalError,
+                    "bound has fixed non-concrete value",
+                    span,
+                ),
+                span,
+            );
+        }
         return state.arena.alloc_val(
             VertexValue::bottom(
                 BottomKind::Incomplete,

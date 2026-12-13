@@ -642,6 +642,26 @@ pub enum HirExpr {
     Error(Span),
 }
 
+impl HirExpr {
+    /// A direct reference to a permanently non-concrete predeclared type.
+    /// Resolve names first: a field or alias named int may be a concrete value.
+    pub fn fixed_type(&self) -> Option<UniverseSymbol> {
+        use UniverseSymbol::*;
+        match *self {
+            Self::Ref {
+                reference:
+                    ResolvedRef::Universe(
+                        symbol @ (Top | Bool | Int | Float | Number | String | Bytes | Rune | Uint
+                        | Uint8 | Uint16 | Uint32 | Uint64 | Uint128 | Int8 | Int16
+                        | Int32 | Int64 | Int128 | Float32 | Float64),
+                    ),
+                ..
+            } => Some(symbol),
+            _ => None,
+        }
+    }
+}
+
 impl Spanned for HirExpr {
     #[inline]
     fn span(&self) -> Span {

@@ -14,7 +14,7 @@ use smallvec::SmallVec;
 
 use crate::error::{
     E_DUPLICATE_BINDING, E_INVALID_ALIAS, E_INVALID_BINDING, E_INVALID_IMPORT, E_INVALID_LITERAL,
-    E_INVALID_NUMBER, E_MISPLACED_DEFAULT, E_PACKAGE_MISMATCH, E_PATTERN_SELF_REF,
+    E_INVALID_NUMBER, E_INVALID_OPERAND, E_MISPLACED_DEFAULT, E_PACKAGE_MISMATCH, E_PATTERN_SELF_REF,
     E_UNBOUND_IDENT, E_UNKNOWN_RESERVED_IDENT, emit_error,
 };
 use crate::hir::{
@@ -1987,6 +1987,25 @@ impl<R: ScopeResolver> CueCompiler<R> {
 
                 let lowered_lhs = self.lower_expr(*lhs, ctx, hir, diags);
                 let lowered_rhs = self.lower_expr(*rhs, ctx, hir, diags);
+                if *op != ast::BinaryOp::And {
+                    for (syntax, lowered) in [(*lhs, lowered_lhs), (*rhs, lowered_rhs)] {
+                        let operand = hir.expr(lowered);
+                        if operand.fixed_type().is_some()
+                            || matches!(operand, HirExpr::Bound { .. })
+                        {
+                            let value = describe_operand(ctx.ast, syntax, operand);
+                            emit_error(
+                                diags,
+                                E_INVALID_OPERAND,
+                                ctx.ast.expr(syntax).span(),
+                                format!(
+                                    "invalid operand {value} ('{}' requires concrete value)",
+                                    op.symbol()
+                                ),
+                            );
+                        }
+                    }
+                }
                 hir.alloc_expr(HirExpr::Binary {
                     op: map_binary_op(*op),
                     lhs: lowered_lhs,
@@ -2201,6 +2220,33 @@ fn infer_import_pkg_name(path: &str) -> Option<&str> {
     } else {
         None
     }
+}
+
+#[inline]
+fn describe_operand(arena: &AstArena, mut id: ast::ExprId, operand: &HirExpr) -> String {
+    let mut parens = 0;
+    while let ast::Expr::Paren { inner, .. } = arena.expr(id) {
+        id = *inner;
+        parens += 1;
+    }
+    let mut result = "(".repeat(parens);
+    if let (HirExpr::Bound { op, .. }, ast::Expr::Unary { expr, .. }) = (operand, arena.expr(id)) {
+        result.push_str(&op.to_string());
+        id = *expr;
+    }
+    result.push_str(match arena.expr(id) {
+        ast::Expr::Ident(ident) => arena.str(ident.name),
+        ast::Expr::Int(n) => arena.str(n.raw),
+        ast::Expr::Float(n) => arena.str(n.raw),
+        ast::Expr::String(s) => arena.str(s.raw),
+        ast::Expr::Bytes(b) => arena.str(b.raw),
+        ast::Expr::Null(_) => "null",
+        ast::Expr::Bool { value: true, .. } => "true",
+        ast::Expr::Bool { value: false, .. } => "false",
+        _ => "...",
+    });
+    result.push_str(&")".repeat(parens));
+    result
 }
 
 #[inline]

@@ -28,6 +28,9 @@ pub const E_MISPLACED_DEFAULT: &str = "HIR011";
 /// Diagnostic code for an alias (`X=expr`) appearing in an invalid expression position.
 pub const E_INVALID_ALIAS: &str = "HIR012";
 
+/// Diagnostic code for a fixed non-concrete operand of a binary operation.
+pub const E_INVALID_OPERAND: &str = "HIR013";
+
 /// Fatal structural error during HIR compilation setup.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum HirError {

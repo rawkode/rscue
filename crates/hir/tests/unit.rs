@@ -1107,7 +1107,7 @@ st: #{
     un: +1 - -2
     negBool: !false
     bounds: !=0 & <10 & <=9 & >1 & >=2 & =~"a" & !~"b"
-    bins: (1 + 2 - 3 * 4 / 2) == 1 && true || false & int != 0 || 1 < 2 && 2 <= 2 && 3 > 1 && 3 >= 3
+    bins: (1 + 2 - 3 * 4 / 2) == 1 && true || false & x[0] != 0 || 1 < 2 && 2 <= 2 && 3 > 1 && 3 >= 3
 }
 "#;
     let (pkg_id2, hir2, diags2) = compile_single(src2);
@@ -1187,3 +1187,39 @@ st: #{
     assert_eq!(bf_comp.fallback.unwrap().kind, FallbackKind::Fallback);
 }
 
+
+#[test]
+fn fixed_binary_operands_are_invalid_even_when_not_evaluated() {
+    for (source, operand) in [
+        ("x?: (int) + 1", "(int)"),
+        ("if false { x: string + \"!\" }", "string"),
+        ("v: (1 + <=5) | 2", "<=5"),
+        ("v: int != 0", "int"),
+        ("v: __int == 1", "__int"),
+        ("v: 1 + _", "_"),
+        ("v: 1 > int64", "int64"),
+    ] {
+        let (_, _, diags) = compile_single(source);
+        let error = diags
+            .diagnostics()
+            .iter()
+            .find(|d| d.code.as_deref() == Some(rscue_hir::E_INVALID_OPERAND))
+            .unwrap_or_else(|| panic!("{source}: {:?}", diags.diagnostics()));
+        assert!(error.message.contains(operand), "{source}: {error:?}");
+        assert_eq!(
+            &source[error.span.start as usize..error.span.end as usize],
+            operand
+        );
+    }
+    for source in [
+        "x: int, y: x + 1",
+        "int: 2, y: int + 1",
+        "let T = int\ny: T + 1",
+        "x: (int & 2) + 1",
+        "x: int & >=2",
+        "x: 1 | int",
+    ] {
+        let (_, _, diags) = compile_single(source);
+        assert!(!diags.has_errors(), "{source}: {:?}", diags.diagnostics());
+    }
+}

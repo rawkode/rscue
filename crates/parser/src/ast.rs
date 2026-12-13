@@ -712,6 +712,28 @@ pub enum BinaryOp {
 }
 
 impl BinaryOp {
+    /// CUE spelling for source diagnostics.
+    pub const fn symbol(self) -> &'static str {
+        match self {
+            Self::Or => "|",
+            Self::And => "&",
+            Self::LogOr => "||",
+            Self::LogAnd => "&&",
+            Self::Eq => "==",
+            Self::Ne => "!=",
+            Self::Lt => "<",
+            Self::Le => "<=",
+            Self::Gt => ">",
+            Self::Ge => ">=",
+            Self::Match => "=~",
+            Self::NotMatch => "!~",
+            Self::Add => "+",
+            Self::Sub => "-",
+            Self::Mul => "*",
+            Self::Div => "/",
+        }
+    }
+
     /// Returns the CUE operator precedence (`1..=7`).
     #[inline]
     pub const fn precedence(self) -> u8 {

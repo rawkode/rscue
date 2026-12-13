@@ -275,3 +275,18 @@ fn a_deferred_computation_can_disambiguate_a_read_and_still_accept_input() {
     assert!(!alternatives.has_errors());
     assert!(export_json(&alternatives.value).is_err());
 }
+
+#[test]
+fn fixed_unary_operands_fail_only_when_evaluated() {
+    for value in ["-int", "!bool", "!=string", "int[1]", "string.foo"] {
+        assert!(evaluate(&format!("x: {value}")).has_errors(), "{value}");
+        assert!(
+            !evaluate(&format!("if false {{x: {value}}}")).has_errors(),
+            "{value}"
+        );
+    }
+    assert_eq!(
+        export("#S:{n:int, x:-n}\ny:#S & {n:1}"),
+        json!({"y":{"n":1,"x":-1}})
+    );
+}
